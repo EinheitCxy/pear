@@ -79,6 +79,68 @@ Then start a Ray cluster and launch your first run:
 | [RoboDojo](https://arxiv.org/abs/2607.04434) | dual-arm ARX | Isaac Sim | training, evaluation |
 | [RoboLab-120](https://github.com/NVlabs/RoboLab) | Franka with a Robotiq gripper | Isaac Sim | evaluation |
 
+## RetailEye on HEI ReBot Lift
+
+The [HEI example](examples/hei_rebot/) covers tabletop pick-and-place, mobile MuJoCo commands
+and retail inventory programs. The tabletop experiments keep the chassis and lift stationary.
+The [retail interface](examples/hei_rebot/README.md#retail-tools) registers 16 tools on a mobile
+inspection station. A separate vacuum fixture exposes suction. The
+[supermarket scene](examples/hei_rebot/README.md#supermarket-aisle) adds dense aisles and
+an HEI walkthrough. The visual inventory pilot sends carton RGB and a product description
+to FastSAM-x. The policy estimates available stock from the resulting image.
+The [HEI project](https://github.com/lipengdong/hei-rebot-lift#-quick-setup) reports a working simulation
+pipeline for recording demonstrations, training ACT and rolling out policies. The RetailEye agent has
+not yet been validated on physical HEI hardware.
+
+### Agent and robot architecture
+
+The embedded control loop uses [RPent](https://github.com/RLinf/RPent) for skill dispatch and reviewed
+memory. [PyRUA-Lean](https://github.com/DAGroup-PKU/PyRUA-Lean) provides the robot interface and call
+ledger. The agent writes short programs that the [bounded interpreter](examples/hei_rebot/cells.py)
+executes through [registered skills](examples/hei_rebot/backend.py). After each program, the agent
+observes the cameras, measured positions, last commands and execution feedback before deciding what to do next.
+
+```text
+Astra teacher or Qwen student
+  → RPent harness and memory
+  → PyRUA call ledger and observation feedback
+    → inventory skills → transfer and FIFO verification
+    → motion tools → bounded IK and HEI MuJoCo execution
+```
+
+The [simulator](examples/hei_rebot/sim.py) uses the HEI robot model and contact scene.
+The hardware integration will use HEI's LeRobot fork for calibration, camera capture, motor I/O and recording.
+In the upstream setup, `lerobot5` names the Conda environment. The inspected
+[package metadata](https://github.com/lipengdong/hei-rebot-lift/blob/dd2bf18f6704697530ea13adf55da66ffee019d3/software/lerobot-hei-rebot-lift/pyproject.toml)
+declares version `0.6.2`.
+
+### Observation and action format
+
+Keep RGB views in the order `front`, `left_wrist`, `right_wrist`. An optional `focus` crop follows all three.
+Store measured state and commanded
+targets separately using the same 18-channel order for each.
+
+| Channels (1-based) | Quantity | Units |
+| --- | --- | --- |
+| 1–7 | Right arm joints 1–6 and gripper | rad |
+| 8–14 | Left arm joints 1–6 and gripper | rad |
+| 15–17 | Chassis x, y and yaw velocities | m/s, m/s, rad/s |
+| 18 | Lift position | mm |
+
+### Training data
+
+- **Agent SFT** — Collect demonstrations with [`gpt-6.3-astra`](examples/hei_rebot/astra.py)
+  at low reasoning effort for the tabletop or medium for inventory decisions.
+  Store the task, three RGB views, robot feedback and recent program history in `body`, with the teacher's
+  next program in `code`. Admit demonstrations after successful replay and retain failures separately.
+  [PEAR training](examples/hei_rebot/learning.py) supervises the generated response and end token.
+- **Motor trajectories** — Record synchronized images, measured states and commands in LeRobotDataset
+  for low-level policy training and execution analysis. A single program can span many motor commands.
+
+After SFT, use GRPO to compare student programs from identical simulation resets. Keep simulator-only
+object poses and contact signals in the evaluator. Score lift, transfer, release and stable placement
+independently of the agent's completion claim.
+
 ## Supported Embodiments for Deployment
 
 | Robot | Arms | Used for |
