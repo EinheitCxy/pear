@@ -1,0 +1,61 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>RetailEye · 教师代码</title>
+<style>
+body{margin:0;background:#eef3f5;color:#162531;font:15px system-ui,sans-serif}main{max-width:1190px;margin:auto;padding:18px}header{background:#10232d;padding:18px 4%;color:white;font-size:20px;font-weight:bold}a{float:right;color:#70e6b7;font-size:15px}nav,.images,.lanes{display:flex;gap:10px;align-items:center;flex-wrap:wrap}button,select{padding:9px;border-radius:8px;border:1px solid #b5c7cb;background:white;font:inherit;max-width:100%}button:enabled{cursor:pointer;color:#006448}figure{flex:1;margin:0;min-width:180px}img{width:100%;border-radius:10px}article{background:white;padding:18px;border-radius:14px;margin:14px 0}.lanes>div{padding:12px;background:#eef4f4;border-radius:8px;flex:1;min-width:130px;align-self:stretch}span{display:block;background:#096951;color:white;padding:7px;margin-top:6px;border-radius:5px;font-size:14px}span.new{background:#2a60a0}pre{white-space:pre-wrap;word-break:break-all}small{color:#576d78}#step{flex:1}h2{font-size:18px}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:14px}
+section article{margin:0;min-width:0}pre{color:#d7e8eb;background:#10232d;line-height:1.65;border-radius:8px;padding:12px;overflow:auto;word-break:normal;overflow-wrap:anywhere}
+#calls div{border-left:3px solid transparent;padding:3px 8px;color:#546674}
+#calls .active{background:#d6f4e9;border-color:#07845d;color:#084c39}
+code{white-space:pre-wrap;font-size:13px}h2{margin:5px 0 12px}
+</style>
+<header>RetailEye　/　教师代码回放<a href="./">仿真观察台 ↗</a></header>
+<main><nav><select id="choice" aria-label="选择案例"></select><b id="meta"></b></nav>
+<p id="prompt"></p>
+<div class="images"><figure><img><figcaption>前置相机</figcaption></figure><figure><img><figcaption>左腕相机</figcaption></figure><figure><img><figcaption>右腕相机</figcaption></figure></div>
+<article><nav><button id="prev">上一步</button><input id="step" aria-label="库存操作进度" type="range" min="0" value="0"><button id="next">下一步</button></nav>
+<h2 id="action"></h2><div class="lanes" id="slots"></div>
+<p><small>各列从上到下对应前排到后排。绿色是原有商品，蓝色是调拨库存。图像固定为操作前的观察，步骤只回放库存变化。</small></p></article>
+<section><article><h2>Astra 6.3 medium · 原始程序</h2><pre id="code"></pre>
+<small>模型根据三路图像生成受限 Python。每次取放只变更逻辑库存，夹取与吸取是工具选择。</small></article>
+<article><h2>RPent 调用记录</h2><div id="calls"></div></article></section></main>
+<script>
+const rows=/*ROWS*/;
+const $=id=>document.getElementById(id),slider=$('step'),choice=$('choice');
+const labels={A:'陈列 A',B:'归位 B',stock:'后仓配额',buffer:'暂存区',order:'订单'},sku={spring:'纯悦',lager:'青岛啤酒',juice:'果汁',cola:'可乐'};
+const cases=['空货位','仅剩一件','仅剩两件','前排错摆','后排错摆','满架','后仓不足','门店取货','后仓取货','订单缺货'];
+rows.forEach((r,i)=>choice.add(new Option('#'+r.index+'　'+sku[r.case.sku]+' · '+cases[r.index%10],i)));
+function draw(){
+ const r=rows[choice.value],n=+slider.value,c=r.case,slots=JSON.parse(JSON.stringify(c.slots));
+ let action='初始库存';
+ for(const t of r.trace.slice(0,n)){slots[t.target].unshift(slots[t.source].shift()); action=labels[t.source]+' → '+labels[t.target]+'　'+(t.tool==='grip'?'夹取':'吸取')+' '+sku[c.items[t.item].sku]}
+ $('action').textContent=n+' / '+r.trace.length+'　'+action;
+ let transfer=0;
+ for(const [i,el] of [...$('calls').children].entries()){
+   const tool=r.feedback.call_results[i].tool;
+   if(tool==='pick')transfer++;
+   const active=tool==='finish' ? r.ok && n===r.trace.length : (tool==='pick'||tool==='place') ? transfer===n : n===0;
+   el.classList.toggle('active',active)
+ }
+ $('prev').disabled=n===0;$('next').disabled=n===r.trace.length;
+ $('slots').replaceChildren();
+ for(const [key,name] of Object.entries(labels)){
+ const lane=document.createElement('div');lane.textContent=name;
+ for(const id of slots[key]){const b=document.createElement('span');const item=c.items[id];b.textContent=sku[item.sku]+' · 批次 '+item.lot;if(id.startsWith('stock'))b.className='new';lane.append(b)}
+ $('slots').append(lane)}
+}
+function load(){
+ const r=rows[choice.value];slider.max=r.trace.length;slider.value=0;
+ $('meta').textContent=r.split+' · '+r.seconds.toFixed(1)+' s · '+(r.ok?'回放通过':r.reason);
+ $('prompt').textContent=r.prompt;$('code').textContent=r.code;
+ $('calls').replaceChildren();
+ for(const [i,c] of r.feedback.call_results.entries()){
+   const line=document.createElement('div'),label=document.createElement('code');
+   const args=Object.entries(c.arguments).map(([key,value])=>key+'='+JSON.stringify(value));
+   label.textContent=String(i+1).padStart(2,'0')+'  robo.'+c.tool+'('+args.join(', ')+')';
+   if(!['pick','place','finish'].includes(c.tool))label.textContent+=' → '+JSON.stringify(c.result);
+   line.append(label);$('calls').append(line)
+ }
+ document.querySelectorAll('img').forEach((img,i)=>img.src=r.images[i]);draw()
+}
+choice.onchange=load;slider.oninput=draw;$('prev').onclick=()=>{slider.stepDown();draw()};$('next').onclick=()=>{slider.stepUp();draw()};choice.value=rows.findIndex(r=>r.index===2)>=0?rows.findIndex(r=>r.index===2):0;load()
+</script></html>

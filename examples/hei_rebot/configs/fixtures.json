@@ -1,0 +1,29 @@
+{
+  "drinks": {
+    "bays": 2, "bay_width": 0.9, "depth": 0.45, "height": 1.8, "front_x": 0.49,
+    "levels": [0.10, 0.50, 0.92, 1.21, 1.50],
+    "depth_offsets": [0.084, 0.206, 0.328],
+    "rows": [
+      "jug jug jug jug jug jug jug jug jug jug jug jug jug jug",
+      "- - - cola beer large large large large qoo qoo tea tea dark dark dark dark small small yellow yellow -",
+      "- yellow pink coffee tea tea tea tea tea - tea tea coffee coffee coffee redcan redcan redcan orange orange water water water",
+      "pinkcan pinkcan pinkcan brown brown brown brown brown pink pink pink pink pink yellow green tea can can coffee coffee yellow water water",
+      "yellow soda sprite tea tea tea green green green green green green green beer beer beer large cola cola cola cola cola cola"
+    ]
+  },
+  "pegboard": {
+    "bays": 1, "bay_width": 0.9, "depth": 0.45, "height": 1.8, "front_x": 0.49,
+    "levels": [0.10, 0.50, 0.92],
+    "trays": [[0.20,1.60],[-0.19,1.43],[0.23,1.32],[-0.23,1.11],[0.13,1.08]]
+  },
+  "supply": {
+    "center": [0.17, -0.76], "size": [0.46, 0.56, 0.16],
+    "contents": [
+      "cola sprite tea lager spring juice",
+      "spring juice cola beer sprite tea",
+      "lager green spring tea juice cola",
+      "juice tea beer green cola spring",
+      "sprite cola green spring lager juice"
+    ]
+  }
+}

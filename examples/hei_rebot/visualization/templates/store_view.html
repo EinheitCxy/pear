@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RetailEye · 可口可乐 · 商超饮料通道</title>
+<style>
+:root{--ink:#102d31;--muted:#597074;--line:#dce5e3;--green:#00745e;--mint:#72f5c2}
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f4;color:var(--ink);font:15px system-ui,"PingFang SC","Microsoft Yahei",sans-serif}
+header{background:#102a30;color:#fff}
+.top,main{width:min(94%,1580px);margin:auto}
+.top,.heading,.stats,.controls,.toggle,.section,footer{display:flex;align-items:center}
+.top{height:62px;gap:13px}
+.top strong{letter-spacing:-1px;font-size:22px}
+.top span{border-left:1px solid #426066;padding-left:18px;color:#c1d3d5;font-size:13px}
+code,output,.stats b{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace;font-variant-numeric:tabular-nums}
+.top code{margin-left:auto;color:#b8ccce;font-size:12px}
+.heading,.section,footer{justify-content:space-between}
+.heading{padding:24px 0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(23px,2vw,32px);font-weight:680}
+h2{font-size:16px}
+small,footer{color:var(--muted);font-size:13px}
+.stats{gap:20px;font-size:13px;color:var(--muted)}
+.stats span+span{border-left:1px solid #c8d7d5;padding-left:20px}
+.stats b{margin-right:6px;font-size:21px;color:var(--green)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(292px,24vw,356px);gap:18px;align-items:start}
+article,aside{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:white;box-shadow:0 3px 12px #123a3407}
+.stage{position:relative;background:#0e2125;overflow:hidden;aspect-ratio:16/9;display:grid;place-items:center;user-select:none;touch-action:pan-y}
+.stage[data-drag]{cursor:grab}
+.stage[data-drag]:active{cursor:grabbing}
+.stage[data-drag="pan"]{touch-action:none}
+#image{display:block;width:100%;height:100%;object-fit:contain;position:absolute;pointer-events:none}
+#caption{position:absolute;left:15px;top:15px;font-size:13px;color:#fff;background:#0c2128da;border-radius:6px;padding:7px 12px;display:flex;align-items:center;gap:9px}
+#caption::before{content:"";width:7px;height:7px;background:var(--mint);border-radius:50%}
+button{display:inline-flex;align-items:center;justify-content:center;border:none;cursor:pointer;font:inherit;color:inherit;background:none;border-radius:7px;padding:0}
+button:focus-visible,input:focus-visible{outline:3px solid #0f94c7;outline-offset:2px}
+button:disabled{opacity:.38;cursor:default}
+button:hover:enabled{color:var(--green);background:#edf6f3}
+.controls{gap:8px;padding:12px 15px;font-size:14px}
+.controls button{height:36px;min-width:34px;font-size:20px}
+.controls #play{background:var(--green);color:white;gap:7px;padding:0 15px;font-size:14px;white-space:nowrap}
+.controls #play:hover{background:#075844}
+input{min-width:35px;flex:1;accent-color:var(--green);cursor:pointer}
+output{font-size:13px;text-align:center}
+#step{padding-right:14px;border-right:1px solid var(--line);min-width:70px}
+#scale{min-width:4ch}
+article:fullscreen{display:flex;flex-direction:column;border:0;border-radius:0}
+article:fullscreen .stage{flex:1;aspect-ratio:auto}
+aside{padding:18px}
+.section small{font-size:12px}
+.thumbs{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:14px 0 20px}
+.thumbs button{display:grid;gap:6px;grid-template-columns:minmax(0,1fr);font-size:13px;overflow:hidden;border:2px solid transparent;padding-bottom:5px;background:#f0f4f4}
+.thumbs button[aria-pressed=true]{background:#e1f6ed;border-color:var(--green);color:var(--green);font-weight:650}
+.thumbs img{width:100%;aspect-ratio:16/9;object-fit:cover;display:block}
+.robot{border-top:1px solid var(--line);padding-top:16px}
+.toggle{background:#edf2f1;padding:4px;border-radius:8px;margin-top:13px}
+.toggle button{flex:1;font-size:13px;padding:7px 0}
+.toggle [aria-pressed=true]{background:white;box-shadow:0 1px 4px #0d2e2620;color:var(--green);font-weight:650}
+#cameras{grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:0}
+#cameras img{aspect-ratio:4/3}
+footer{gap:10px;margin:15px 0 24px;line-height:1.7;flex-wrap:wrap}
+@media(max-width:1000px){
+ .layout{grid-template-columns:1fr}
+ aside{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+ .robot{border:none;padding:0}
+ .thumbs{margin-bottom:0}
+ .heading{padding:16px 0}
+ .stats{gap:10px}.stats span+span{padding-left:10px}.stats b{font-size:17px}
+}
+@media(max-width:680px){
+ .top{height:50px}.top span{display:none}.top code{font-size:10px}
+ .heading{align-items:flex-start;gap:8px;flex-direction:column}
+ .stats{font-size:12px;width:100%;gap:0}
+ .stats span{flex:1}
+ .stats b{display:block;margin-bottom:2px}
+ .layout{gap:12px}
+ aside{display:block;padding:12px}
+ .robot{margin-top:14px}
+ .thumbs{grid-template-columns:repeat(4,1fr);gap:5px;margin-top:10px}
+ .thumbs button{font-size:12px}
+ .controls{flex-wrap:wrap;padding:8px;gap:3px;justify-content:center}
+ .controls #play{padding:0 9px}
+ .controls button{min-width:30px;height:32px}
+ #step{padding-right:5px;min-width:50px;font-size:11px}
+ #caption{top:8px;left:8px;font-size:11px;padding:5px 8px}
+ footer{font-size:12px;gap:3px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="top">
+  <svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="#72f5c2" stroke-width="2.4" stroke-linejoin="round" aria-hidden="true">
+   <path d="M16 2 29 9v14l-13 7-13-7V9zM3 9l13 7 13-7M16 16v14M10 6l13 7"/>
+  </svg>
+  <strong>RetailEye</strong><span>商超场景浏览</span><code id="version"></code>
+ </div>
+</header>
+<main>
+ <div class="heading">
+  <h1>可口可乐 · 商超饮料通道</h1>
+  <div class="stats">
+   <span><b id="props"></b>件静态陈列</span>
+   <span><b id="shelf"></b>件货架可动商品</span>
+   <span><b id="carton"></b>件箱内可动商品</span>
+  </div>
+ </div>
+ <div class="layout">
+  <article id="panel">
+   <div class="stage" id="stage">
+    <img draggable="false" id="image" alt="仿真场景">
+    <span id="caption"></span>
+   </div>
+   <div class="controls">
+    <button id="play"></button>
+    <input type="range" id="slider" min="0" value="0" aria-label="沿通道移动相机">
+    <output id="step" for="slider"></output>
+    <button id="minus" aria-label="缩小">−</button>
+    <output id="scale"></output>
+    <button id="plus" aria-label="放大">＋</button>
+    <button id="reset" title="回到起点" aria-label="回到起点">↺</button>
+    <button id="expand" title="全屏" aria-label="切换全屏">
+     <svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 7V1h6m6 0h6v6m0 6v6h-6m-6 0H1v-6"/></svg>
+    </button>
+   </div>
+  </article>
+  <aside>
+   <section>
+    <div class="section"><h2>环境视角</h2><small>外部相机</small></div>
+    <div class="thumbs" id="views">
+     <button data-view="wide"><img alt="">通道全景</button>
+     <button data-view="robot"><img alt="">整机近景</button>
+     <button data-view="shelf"><img alt="">可口可乐货架</button>
+     <button data-view="variety"><img alt="">混合饮料陈列</button>
+     <button data-view="promo"><img alt="">可口可乐堆头</button>
+     <button data-view="coffee"><img alt="">咖啡货架</button>
+     <button data-view="stock"><img alt="">补货纸箱</button>
+    </div>
+   </section>
+   <section class="robot">
+    <div class="section"><h2>HEI 相机</h2><small>640 × 480</small></div>
+    <div class="toggle">
+     <button data-pose="rack">朝向货架</button>
+     <button data-pose="carton">转向纸箱</button>
+    </div>
+    <div class="thumbs" id="cameras">
+     <button data-view="front"><img alt="">前置</button>
+     <button data-view="left_wrist"><img alt="">左腕</button>
+     <button data-view="right_wrist"><img alt="">右腕</button>
+    </div>
+   </section>
+  </aside>
+ </div>
+ <footer>
+  <p>左右拖动浏览通道，滚轮放大后可拖动查看细节。</p>
+  <p>MuJoCo 预渲染。静态陈列仅作视觉干扰，未执行抓取或补货。</p>
+  <p><a href="https://polyhaven.com/a/steel_frame_shelves_01">Poly Haven · Steel Frame Shelves 01</a> (CC0) · <a href="https://storage.googleapis.com/kubric-public/assets/GSO/GSO.json">Google Research · Google Scanned Objects via Kubric</a> · 网格坐标与贴图已转换，商品资产沿用 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>。</p>
+ </footer>
+</main>
+<script>
+const scene=/*SCENE*/;
+const $ = id => document.getElementById(id);
+const stage = $('stage'), image = $('image'), slider = $('slider');
+const views = document.querySelectorAll('[data-view]');
+const poses = document.querySelectorAll('[data-pose]');
+let pose = 'rack', view = 'tour', timer, drag, scale = 1, x = 0, y = 0;
+$('version').textContent = 'HEI REBOT LIFT   /   MuJoCo ' + scene.version;
+for (const [key, value] of Object.entries(scene.counts)) $(key).textContent = value.toLocaleString('zh-CN');
+slider.max = scene.tour.length - 1;
+function showFrame() {
+  image.src = scene.tour[slider.value];
+  $('step').textContent = (+slider.value + 1) + ' / ' + scene.tour.length;
+}
+function transform() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const ratio = scene[pose][view] ? 4/3 : 16/9;
+  const maxX = Math.max(0, (Math.min(w,h*ratio)*scale - w)/2);
+  const maxY = Math.max(0, (Math.min(h,w/ratio)*scale - h)/2);
+  x = Math.max(-maxX,Math.min(maxX,x));
+  y = Math.max(-maxY,Math.min(maxY,y));
+  image.style.transform = 'translate('+x+'px,'+y+'px) scale('+scale+')';
+  $('scale').textContent = Math.round(scale*100) + '%';
+  $('minus').disabled = scale === 1;
+  $('plus').disabled = scale === 4;
+  if (scale > 1 || view === 'tour') stage.dataset.drag = scale > 1 ? 'pan' : 'slide';
+  else delete stage.dataset.drag;
+}
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  $('play').textContent = '▶  漫游';
+}
+function select(next) {
+  stop();
+  view = next;
+  scale = 1;
+  x = y = 0;
+  let label = '沿通道浏览';
+  const direction = document.querySelector('[data-pose="'+pose+'"]').textContent;
+  for (const b of poses) b.setAttribute('aria-pressed', b.dataset.pose === pose);
+  for (const b of views) {
+    const key = b.dataset.view;
+    const camera = scene[pose][key];
+    b.setAttribute('aria-pressed', key === view);
+    b.querySelector('img').src = camera || scene[key];
+    if (key === view) {
+      label = camera ? direction + ' · ' + b.textContent + '相机' : b.textContent;
+      image.src = camera || scene[key];
+    }
+  }
+  if (view === 'tour') showFrame();
+  else $('step').textContent = '定点';
+  image.alt = $('caption').textContent = label;
+  transform();
+}
+for (const b of views) b.onclick = () => select(b.dataset.view);
+for (const b of poses) b.onclick = () => {
+  pose = b.dataset.pose;
+  select(scene[pose][view] ? view : 'front');
+};
+$('play').onclick = () => {
+  if (timer) return stop();
+  if (+slider.value === +slider.max) slider.value = 0;
+  select('tour');
+  $('play').textContent = 'Ⅱ  暂停';
+  timer = setInterval(() => {
+    slider.stepUp();
+    showFrame();
+    if (+slider.value === +slider.max) stop();
+  }, 180);
+};
+slider.oninput = () => {
+  if (view !== 'tour') select('tour');
+  else { stop(); showFrame(); }
+};
+$('reset').onclick = () => {
+  pose = 'rack';
+  slider.value = 0;
+  select('tour');
+};
+function zoom(delta) {
+  stop();
+  scale = Math.max(1, Math.min(4, scale + delta));
+  transform();
+}
+$('minus').onclick = () => zoom(-0.5);
+$('plus').onclick = () => zoom(0.5);
+stage.onwheel = e => {
+  e.preventDefault();
+  zoom(e.deltaY < 0 ? 0.25 : -0.25);
+};
+stage.onpointerdown = e => {
+  if (!stage.dataset.drag || !e.isPrimary) return;
+  stop();
+  stage.setPointerCapture(e.pointerId);
+  drag = {left:e.clientX, top:e.clientY, index:+slider.value, x, y};
+};
+stage.onpointermove = e => {
+  if (!drag || !e.isPrimary) return;
+  const dx = e.clientX - drag.left;
+  if (scale > 1) {
+    x = drag.x + dx;
+    y = drag.y + e.clientY - drag.top;
+    transform();
+  } else if (view === 'tour') {
+    const index = Math.round(drag.index + dx * slider.max / stage.clientWidth);
+    if (index !== +slider.value) { slider.value = index; showFrame(); }
+  }
+};
+stage.onlostpointercapture = () => drag = null;
+$('expand').hidden = !document.fullscreenEnabled;
+$('expand').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('panel').requestFullscreen();
+new ResizeObserver(transform).observe(stage);
+select('variety');
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "products": {
+    "spring": "a clear water bottle with a purple cap and purple label",
+    "lager": "a green Tsingtao beer can with a silver top and red band",
+    "juice": "an amber orange juice bottle with a yellow cap and orange label",
+    "cola": "a dark cola bottle with a red cap and red label"
+  },
+  "plans": {
+    "water": {"lanes": {"A": "spring", "B": "lager"}, "threshold": 2, "capacity": 3},
+    "beer": {"lanes": {"A": "lager", "B": "spring"}, "threshold": 2, "capacity": 3},
+    "fruit": {"lanes": {"A": "juice", "B": "cola"}, "threshold": 2, "capacity": 3},
+    "soda": {"lanes": {"A": "cola", "B": "juice"}, "threshold": 2, "capacity": 3}
+  }
+}

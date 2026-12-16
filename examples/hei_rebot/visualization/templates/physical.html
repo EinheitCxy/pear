@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HEI · 物理回放</title>
+<style>
+body{margin:0;font:16px system-ui;background:#eef3f5;color:#152935}header{padding:16px 4%;background:#10232d;color:white;font-size:20px}a{color:#71e7ba;float:right;font-size:15px}main{max-width:990px;margin:16px auto;padding:0 12px}img{width:100%;max-height:65vh;object-fit:contain;background:#d9e2ea;border-radius:10px}nav{display:flex;gap:12px;margin:12px 0}button{background:#08634e;color:white;padding:10px 22px;border:0;border-radius:8px}input{flex:1;accent-color:#08634e}output{line-height:38px}p{font-size:14px;color:#456174}
+</style>
+<header>RetailEye　/　物理回放<a href="./">观察台 ↗</a></header>
+<main><h3>地箱取瓶 → 中层上架</h3><img id="view" alt="左臂地面补货仿真"><nav><button id="play" disabled>播放</button><input id="slider" type="range" aria-label="时间" min="0" value="0"><output id="time"></output></nav><b id="status"></b>
+<p id="detail"></p><p>仿真状态采样 10 Hz · 上层净空加大 · 已知目标坐标 · 夹持辅助开启。独立控制器试验，与教师库存决策分开计分。</p></main>
+<script>
+const {frames,report}=/*RUN*/;
+const slider=document.querySelector('#slider'),btn=document.querySelector('#play');
+slider.max=frames.length-1;let timer;
+function draw(){document.querySelector('#view').src=frames[slider.value];document.querySelector('#time').textContent=((+slider.value+1)/10).toFixed(1)+' s'}
+function stop(){clearInterval(timer);timer=null;btn.textContent='播放'}
+btn.onclick=()=>{if(timer)return stop();if(slider.value===slider.max)slider.value=0;btn.textContent='暂停';timer=setInterval(()=>{slider.stepUp();draw();if(slider.value===slider.max)stop()},100)};
+slider.oninput=()=>{stop();draw()};
+document.querySelector('#status').textContent=Object.entries({supported:'承托',released:'松爪',upright:'直立',in_slot:'到位',stable:'稳定'}).map(([k,s])=>s+(report[k]?' ✓':' ×')).join('　');
+document.querySelector('#detail').textContent='MuJoCo noslip_iterations = '+report.noslip+'　'+(report.success?'验收通过':report.reason);draw()
+btn.disabled=false;
+</script></html>

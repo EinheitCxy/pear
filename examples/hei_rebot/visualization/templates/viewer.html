@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RetailEye · HEI 仿真观察台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eff2f4;color:#162531;font:15px system-ui,sans-serif}header,nav,.bar,.tools,.tabs,.row{display:flex;align-items:center;gap:10px}header{background:#10232d;color:white;padding:17px 4%;gap:16px}header strong{letter-spacing:-1px;font-size:23px}header span{font-size:13px;color:#b4c6ce}header svg{color:#59e2b1}main{max-width:1500px;margin:auto;padding:20px 3%}nav,.bar,.row{justify-content:space-between}nav{margin-bottom:17px;flex-wrap:wrap}h1{font-size:23px;margin:0}button{border:1px solid #d5dfe4;background:white;border-radius:8px;padding:9px 15px;color:#344955;font:inherit;cursor:pointer}button:hover{border-color:#148870}button[aria-pressed=true]{background:#076750;border-color:#076750;color:white}button:disabled{opacity:.45;cursor:default}.grid{display:grid;grid-template-columns:minmax(0,1fr) 295px;gap:18px}article,aside{background:white;border:1px solid #dae3e7;border-radius:15px;overflow:hidden}article{align-self:start}.bar,.tools{padding:12px 16px;flex-wrap:wrap}.tools{justify-content:center}.tools button{padding:7px 12px}.stage{height:clamp(390px,64vh,880px);background:#dbe4eb;position:relative;overflow:hidden;touch-action:none;cursor:grab;user-select:none}.stage:active{cursor:grabbing}#hero{width:100%;height:100%;object-fit:contain;pointer-events:none}#label{position:absolute;top:14px;left:14px;background:#0e2534db;color:white;padding:7px 12px;border-radius:7px;font-size:13px}aside{padding:16px;display:flex;flex-direction:column;gap:12px}aside button{overflow:hidden;padding:0;text-align:left;flex:1;min-height:110px}aside img{width:100%;object-fit:contain;background:#e4ebee;height:clamp(100px,16vh,215px);display:block}.row{padding:7px 10px;font-size:14px}small,footer{font-size:13px;color:#586f7d}footer{line-height:1.8;margin-top:14px}input{accent-color:#087758;width:min(20vw,220px)}output{font:14px monospace;min-width:4ch}#info{margin-bottom:2px}.tabs{gap:5px}#expand{margin-left:auto}#panel:fullscreen{display:flex;flex-direction:column;border:0;border-radius:0}#panel:fullscreen .stage{flex:1}#panel:fullscreen .tools{background:#fff}
+@media(max-width:900px){.grid{grid-template-columns:1fr}aside{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:10px}aside b{grid-column:1/-1}aside img{height:auto}.stage{height:auto;aspect-ratio:4/3}.row small,header span{display:none}.tabs button,.tools button{padding:7px;font-size:13px}.bar{padding:9px}.row{justify-content:center;padding:6px 0}main{padding:14px 2%}.bar small{width:100%}h1{font-size:20px}input{width:28vw}.tools{padding:8px;gap:6px}}
+nav .tabs,.bar .tabs{flex-wrap:wrap}nav .tabs button{font-size:14px;padding:8px 10px}#info{font-size:13px}</style>
+<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M16 2 29 9v14l-13 7-13-7V9zM3 9l13 7 13-7M16 16v14M10 6l13 7"/></svg><strong>RetailEye</strong><span>HEI REBOT LIFT　 /　 MuJoCo 3.5.0</span><span id="links" style="margin-left:auto"></span><button id="expand" style="margin-left:0">全屏</button></header>
+<main>
+<nav><h1>HEI 双臂仿真观察台</h1><div class="tabs"><button data-scene="drinks">01　饮料货架</button><button data-scene="pegboard">02　洞洞板原景</button><button data-scene="restock">03　补货缺口</button><button data-scene="fallen">04　倒瓶</button><button data-scene="occluded">05　纸箱遮挡</button><button data-scene="sparse">06　稀疏缺货</button></div></nav>
+<div class="grid"><article id="panel">
+<div class="bar"><div class="tabs"><button data-view="frames">整机环视</button><button data-view="top">俯视</button><button data-view="overview">货架正面</button><button data-view="stock">补货箱</button></div><small id="info"></small></div>
+<div class="stage" id="stage"><img id="hero" draggable="false" alt="HEI 仿真画面"><span id="label"></span></div>
+<div class="tools">
+<button id="spin">自动旋转</button><input type="range" min="0" max="355" step="5" value="55" aria-label="方位角" id="angle"><output id="degree"></output>
+<button id="minus" aria-label="缩小">−</button><output id="zoom"></output><button id="plus" aria-label="放大">＋</button><button id="reset">复位</button>
+</div></article>
+<aside><b>机器人相机　<small>640 × 480</small></b>
+<button data-view="front"><img alt="前置相机"><span class="row">前置相机<small>FRONT</small></span></button>
+<button data-view="left_wrist"><img alt="左腕相机"><span class="row">左腕相机<small>LEFT WRIST</small></span></button>
+<button data-view="right_wrist"><img alt="右腕相机"><span class="row">右腕相机<small>RIGHT WRIST</small></span></button>
+</aside></div>
+<footer>左右拖动环视 · 滚轮缩放 · 放大后拖动平移 · 点击相机查看大图<br>画面取自仿真静置 1 秒后的同一姿态。环视每 5° 一帧，货架正面隐藏机器人。场景尺寸按照片估计。</footer>
+</main>
+<script>
+const scenes=/*SCENES*/;
+const $=id=>document.getElementById(id), stage=$('stage'), hero=$('hero'), angle=$('angle');
+const names={stock:'地面补货箱',frames:'整机环视',top:'俯视',overview:'货架正面',front:'前置相机',left_wrist:'左腕相机',right_wrist:'右腕相机'};
+let key='drinks',view='frames',scale=1,x=0,y=0,drag=null,timer;
+function frame(){
+ const data=scenes[key], orbit=view==='frames';
+ hero.src=orbit?data.frames[angle.value/5]:data[view];
+ $('degree').textContent=orbit?angle.value+'°':'';
+ $('label').textContent=names[view];
+ $('spin').disabled=angle.disabled=!orbit;
+}
+function move(){
+ const maxX=stage.clientWidth*(scale-1)/2,maxY=stage.clientHeight*(scale-1)/2;
+ x=Math.max(-maxX,Math.min(maxX,x));y=Math.max(-maxY,Math.min(maxY,y));
+ hero.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
+ $('zoom').textContent=Math.round(scale*100)+'%';
+}
+function stop(){clearInterval(timer);timer=null;$('spin').textContent='自动旋转'}
+function select(next){
+ stop();view=next;scale=1;x=y=0;
+ for(const b of document.querySelectorAll('[data-view]')){
+  b.setAttribute('aria-pressed',b.dataset.view===view);
+  if(b.querySelector('img'))b.querySelector('img').src=scenes[key][b.dataset.view];
+ }
+ for(const b of document.querySelectorAll('[data-scene]'))b.setAttribute('aria-pressed',b.dataset.scene===key);
+ const r=scenes[key].report; $('info').textContent=(key==='drinks'?'5 层 × 3 排':'洞洞板')+' · 场内 '+(r.products-r.stock)+' 件　箱内 '+r.stock+' 件 / '+r.sku_count+' SKU';
+ frame();move();
+}
+for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>select(b.dataset.view);
+for(const b of document.querySelectorAll('[data-scene]'))b.onclick=()=>{key=b.dataset.scene;select(view)};
+$('spin').onclick=()=>{if(timer)return stop();timer=setInterval(()=>{angle.value=(+angle.value+5)%360;frame()},115)};
+angle.oninput=()=>{stop();frame()};
+$('reset').onclick=()=>{angle.value=55;select('frames')};
+function zoom(n){stop();scale=Math.min(5,Math.max(1,scale+n));move()}
+$('plus').onclick=()=>zoom(.5);$('minus').onclick=()=>zoom(-.5);
+stage.onwheel=e=>{e.preventDefault();zoom(e.deltaY<0?.25:-.25)};
+stage.onpointerdown=e=>{stop();stage.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,+angle.value,x,y]};
+stage.onpointermove=e=>{
+ if(!drag)return;
+ const dx=e.clientX-drag[0];
+ if(scale>1){x=drag[3]+dx;y=drag[4]+e.clientY-drag[1];move()}
+ else if(view==='frames'){angle.value=((drag[2]+Math.round(dx/10)*5)%360+360)%360;frame()}
+};
+stage.onlostpointercapture=()=>drag=null;
+$('expand').hidden=!document.fullscreenEnabled;
+$('expand').onclick=()=>document.documentElement.requestFullscreen();
+document.onfullscreenchange=()=>{$('expand').textContent=document.fullscreenElement?'退出全屏':'全屏';$('expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()};
+if(location.protocol!=='file:'){
+ for(const [url,title] of [['programs.html','代码示范'],['decisions.html','教师决策'],['physical.html','物理回放']]){
+  fetch(url,{method:'HEAD'}).then(res=>{if(res.ok){
+   const a=document.createElement('a');a.href=url;a.textContent=title;
+   a.style.cssText='color:#70e6b7;margin:0 10px';$('links').append(a)
+  }});
+ }
+}
+select(view);
+</script></html>
