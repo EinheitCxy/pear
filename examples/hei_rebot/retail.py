@@ -11,7 +11,7 @@ from hei_robot_mujoco_zmq_protocol import CAMERA_NAMES
 from PIL import Image
 
 from .scenes.retail import ASSETS, LAYOUTS, build
-from .sim import URDF, Station
+from .sim import URDF, Station, tabletop_model
 
 
 def audit(model, ref):
@@ -41,6 +41,7 @@ def audit(model, ref):
     )
     check("ncam", model.ncam, ref.ncam)
     compare("cam", "bodyid pos quat fovy resolution intrinsic", range(ref.ncam))
+    cad = tabletop_model()
     fields = "type size pos quat friction condim contype conaffinity solref solimp margin".split()
     for i in range(1, end):
         a = model.body(ref.body(i).name)
@@ -48,15 +49,24 @@ def audit(model, ref):
         check(b.name, a.id, i)
         check(b.name, a.geomnum, b.geomnum)
         for j in range(int(b.geomnum[0])):
+            actual = model.geom(int(a.geomadr[0]) + j)
+            expected = ref.geom(int(b.geomadr[0]) + j)
+            check(b.name + " geometry", actual.name, expected.name)
+            if expected.name.endswith("_contact_pad"):
+                expected = cad.geom(expected.name)
+                check(b.name + " CAD mesh", model.mesh(actual.dataid[0]).name, cad.mesh(expected.dataid[0]).name)
             for field in fields:
-                check(
-                    f"{b.name} {field}",
-                    getattr(model.geom(int(a.geomadr[0]) + j), field),
-                    getattr(ref.geom(int(b.geomadr[0]) + j), field),
-                )
+                check(f"{b.name} {field}", getattr(actual, field), getattr(expected, field))
     for field in "timestep gravity cone integrator solver iterations ls_iterations".split():
         check(field, getattr(model.opt, field), getattr(ref.opt, field))
-    return dict(bodies=end - 1, joints=len(joints), actuators=ref.nu, cameras=ref.ncam, timestep=model.opt.timestep)
+    return dict(
+        fingertips="HEI distal STL convex hull",
+        bodies=end - 1,
+        joints=len(joints),
+        actuators=ref.nu,
+        cameras=ref.ncam,
+        timestep=model.opt.timestep,
+    )
 
 
 def export(layout, assets, out, ref, *, compact=False):
@@ -117,7 +127,8 @@ if __name__ == "__main__":
     p.add_argument("--compact", action="store_true", help="Rebuild geometry from fixtures when viewing")
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--assets", type=Path, default=ASSETS)
+    p.add_argument("--layout", choices=(*LAYOUTS, "retail_mjcf"))
     args = p.parse_args()
     reference = physics.build_physics_mujoco_model(URDF)
-    for layout in LAYOUTS:
+    for layout in (args.layout,) if args.layout else LAYOUTS:
         export(layout, args.assets, args.out / layout, reference, compact=args.compact)

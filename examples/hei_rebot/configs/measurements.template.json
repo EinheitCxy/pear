@@ -1,0 +1,7 @@
+{
+  "cola": {"mass_g": [null, null, null], "profile_mm": [[0, null], [null, null], [null, null], [null, null], [null, null], [null, null]], "shelf_pull_n": [[null, null], [null, null], [null, null]], "pad_pull_n": [[null, null], [null, null], [null, null]]},
+  "sprite": {"mass_g": [null, null, null], "profile_mm": [[0, null], [null, null], [null, null], [null, null], [null, null], [null, null]], "shelf_pull_n": [[null, null], [null, null], [null, null]], "pad_pull_n": [[null, null], [null, null], [null, null]]},
+  "fanta": {"mass_g": [null, null, null], "profile_mm": [[0, null], [null, null], [null, null], [null, null], [null, null], [null, null]], "shelf_pull_n": [[null, null], [null, null], [null, null]], "pad_pull_n": [[null, null], [null, null], [null, null]]},
+  "can": {"mass_g": [null, null, null], "profile_mm": [[0, null], [null, null], [null, null], [null, null], [null, null], [null, null]], "shelf_pull_n": [[null, null], [null, null], [null, null]], "pad_pull_n": [[null, null], [null, null], [null, null]]},
+  "redcan": {"mass_g": [null, null, null], "profile_mm": [[0, null], [null, null], [null, null], [null, null], [null, null], [null, null]], "shelf_pull_n": [[null, null], [null, null], [null, null]], "pad_pull_n": [[null, null], [null, null], [null, null]]}
+}

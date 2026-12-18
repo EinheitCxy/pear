@@ -71,6 +71,8 @@ def _response(out, meta):
 
 
 class Astra:
+    model = _MODEL
+
     def __init__(self, out: Path, effort: str = "low"):
         if effort not in ("low", "medium"):
             raise ValueError("Astra effort must be low or medium")

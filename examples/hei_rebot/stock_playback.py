@@ -10,6 +10,7 @@ from PIL import Image
 
 from .evaluation.probe import probe_model
 from .resources import TEMPLATES
+from .scenes.cola import Package
 from .visualization.media import encode
 
 
@@ -17,7 +18,12 @@ def export(folder, viewer):
     report = json.loads((folder / "report.json").read_text())
     if not report["straight"]:
         raise ValueError("Requires --straight states")
-    m = probe_model(True, True)
+    products = None
+    # Early straight recordings used the cylinder fixture.
+    if report.get("cad"):
+        products = {sku: Package(**values) for sku, values in dict(report["measured_skus"]).items()}
+    sku = report["object"].removeprefix("hei_object_stock_").rsplit("_", 1)[0]
+    m = probe_model(True, True, products, sku)
     d = mj.MjData(m)
     frames = []
     cam = mj.MjvCamera()

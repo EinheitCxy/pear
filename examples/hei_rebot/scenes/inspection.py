@@ -13,7 +13,7 @@ def observe(case, scene, *, audit=None, layout="sparse", seed=0):
     """Record the shelf first, then turn and lower HEI for a separate carton view."""
     s = Station("left", model=build(layout, inspection=scene, mobile=True, seed=seed))
     try:
-        ids = list(s.objects)
+        ids = [i for i, name in s.objects.items() if not name.startswith("hei_object_store_product_")]
         before = s.data.xpos[ids].copy()
         for _ in range(150):
             s._step()

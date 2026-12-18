@@ -99,11 +99,17 @@ footer{gap:10px;margin:15px 0 24px;line-height:1.7;flex-wrap:wrap}
  </div>
 </header>
 <main>
+ <section id="replay" hidden style="max-width:1100px;margin:auto">
+  <div class="heading"><h1>Coke375 · 箱内抓取回放</h1><a href="#aisle">浏览商超 ↓</a></div>
+  <video id="pick" style="width:100%;display:block;border-radius:14px" controls playsinline muted autoplay loop></video>
+  <p style="margin:12px 0">独立抓取实验 · 画面标注播放倍速，闭爪按原速播放。下方商超展示新陈列，使用另一套补货箱布局。</p>
+ </section>
  <div class="heading">
-  <h1>可口可乐 · 商超饮料通道</h1>
+  <h1 id="aisle">可口可乐 · 商超饮料通道</h1>
   <div class="stats">
-   <span><b id="props"></b>件静态陈列</span>
-   <span><b id="shelf"></b>件货架可动商品</span>
+   <span id="coverage" hidden><b id="pet_displays"></b> / <b id="drink_displays"></b>饮料采用新资产</span>
+   <span><b id="props"></b>件可动陈列商品</span>
+   <span><b id="shelf"></b>件中央任务商品</span>
    <span><b id="carton"></b>件箱内可动商品</span>
   </div>
  </div>
@@ -130,6 +136,11 @@ footer{gap:10px;margin:15px 0 24px;line-height:1.7;flex-wrap:wrap}
    <section>
     <div class="section"><h2>环境视角</h2><small>外部相机</small></div>
     <div class="thumbs" id="views">
+     <button data-view="fresh"><img alt="">生鲜岛</button>
+     <button data-view="bins"><img alt="">周转筐近景</button>
+     <button data-view="market"><img alt="">生鲜通道</button>
+     <button data-view="cold"><img alt="">饮料冷柜</button>
+     <button data-view="till"><img alt="">双通道收银</button>
      <button data-view="wide"><img alt="">通道全景</button>
      <button data-view="robot"><img alt="">整机近景</button>
      <button data-view="shelf"><img alt="">可口可乐货架</button>
@@ -155,8 +166,8 @@ footer{gap:10px;margin:15px 0 24px;line-height:1.7;flex-wrap:wrap}
  </div>
  <footer>
   <p>左右拖动浏览通道，滚轮放大后可拖动查看细节。</p>
-  <p>MuJoCo 预渲染。静态陈列仅作视觉干扰，未执行抓取或补货。</p>
-  <p><a href="https://polyhaven.com/a/steel_frame_shelves_01">Poly Haven · Steel Frame Shelves 01</a> (CC0) · <a href="https://storage.googleapis.com/kubric-public/assets/GSO/GSO.json">Google Research · Google Scanned Objects via Kubric</a> · 网格坐标与贴图已转换，商品资产沿用 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>。</p>
+  <p>MuJoCo 预渲染。仿真中商品可被碰动，货架和设施参与碰撞。此页仅回放，无法直接操控。</p>
+  <p><a href="https://polyhaven.com/a/steel_frame_shelves_01">Poly Haven · Steel Frame Shelves 01</a> · 水果与周转筐 (CC0) · <a href="https://storage.googleapis.com/kubric-public/assets/GSO/GSO.json">Google Research · Google Scanned Objects via Kubric</a> · 网格坐标与贴图已转换，Google 扫描件沿用 <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>。</p>
  </footer>
 </main>
 <script>
@@ -168,6 +179,11 @@ const poses = document.querySelectorAll('[data-pose]');
 let pose = 'rack', view = 'tour', timer, drag, scale = 1, x = 0, y = 0;
 $('version').textContent = 'HEI REBOT LIFT   /   MuJoCo ' + scene.version;
 for (const [key, value] of Object.entries(scene.counts)) $(key).textContent = value.toLocaleString('zh-CN');
+if (scene.replay) {
+  $('replay').hidden = false;
+  $('pick').src = scene.replay;
+}
+$('coverage').hidden = !scene.counts.pet_displays;
 slider.max = scene.tour.length - 1;
 function showFrame() {
   image.src = scene.tour[slider.value];
@@ -273,7 +289,7 @@ stage.onlostpointercapture = () => drag = null;
 $('expand').hidden = !document.fullscreenEnabled;
 $('expand').onclick = () => document.fullscreenElement ? document.exitFullscreen() : $('panel').requestFullscreen();
 new ResizeObserver(transform).observe(stage);
-select('variety');
+select(scene.counts.pet_displays ? 'shelf' : 'fresh');
 </script>
 </body>
 </html>

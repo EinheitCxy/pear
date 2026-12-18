@@ -1,0 +1,383 @@
+import json
+
+import numpy as np
+import pytest
+
+pytest.importorskip("mujoco", minversion="3.5.0")
+pytest.importorskip("hei_robot_mujoco_physics_scene")
+
+from examples.hei_rebot.agent import Agent
+
+
+@pytest.fixture(scope="module")
+def model():
+    from examples.hei_rebot.restocking import RestockStation
+
+    scene = RestockStation()
+    scene.close()
+    return scene.model
+
+
+@pytest.fixture
+def station(model):
+    from examples.hei_rebot.restocking import RestockStation
+
+    sim = RestockStation(model=model, episode_seed=0, slot_y=0.13)
+    yield sim
+    sim.close()
+
+
+def test_aisle_matches_coke375_tour(station):
+    assert station.objects[station.obj] == "hei_object_stock_Coke375_7"
+    assert station.model.body_mass[station.obj] == pytest.approx(0.398)
+    assert len(station.objects) == 18 + 2893
+    assert sum(s.startswith("hei_object_stock_") for s in station.objects.values()) == 12
+    assert sum(station.model.geom(i).name.startswith("store_product_") for i in range(station.model.ngeom)) == 2893
+    station.start_decisions()
+    assert station.state()["restock"]["slot_mm"] == [535, 130, 605.25]
+
+
+def test_only_three_new_calls_and_receipt_reaches_next_turn(station):
+    agent = Agent(station, privileged=True)
+    tools = set(agent.cells.tools)
+    assert {"state", "tune_segment", "execute_segment", "recall", "move_delta", "set_lift"} <= tools
+    assert not tools & {"recover", "progress", "verify_segment", "pick", "place"}
+    agent.execute('p=robo.tune_segment(segment="settle")\nr=robo.execute_segment(plan_id=p["plan_id"])')
+    assert station.ticks == 150
+    assert agent.bridge.ledger.records[-1].env_steps == 150
+    assert agent.cells._locals["r"]["verified"] is True
+    assert "remaining_steps" not in station.state()["restock"]
+    body = agent.request()["messages"][-1]["content"]
+    assert len([b for b in body if b["type"] == "image"]) == 3
+    assert json.loads(body[0]["text"])["robot"]["restock"]["stage"] == "base_x"
+    assert "executed_steps" in body[0]["text"]
+
+
+def test_claim_is_recorded_without_a_score_and_plans_expire(station):
+    agent = Agent(station, privileged=True)
+    agent.execute('p=robo.tune_segment(segment="settle")\nrobo.execute_segment(plan_id=p["plan_id"])')
+    agent.execute('robo.execute_segment(plan_id=p["plan_id"])')
+    assert station.ticks == 150
+    assert agent.bridge.ledger.records[-1].env_steps == 0
+    agent.execute('robo.finish(status="success",summary="not yet")')
+    assert station.claim == "success" and not agent.success
+    assert station.tune_segment("release")["reason"] == "episode_ended"
+
+
+def test_mid_segment_stop_charged_and_latched(station, monkeypatch):
+    step = station._step
+
+    def interrupt():
+        step()
+        if station.ticks == 5:
+            raise ValueError("simulator_error")
+
+    monkeypatch.setattr(station, "_step", interrupt)
+    agent = Agent(station, privileged=True)
+    agent.execute('p=robo.tune_segment(segment="settle")\nrobo.execute_segment(plan_id=p["plan_id"])')
+    assert station.ticks == agent.bridge.ledger.records[-1].env_steps == 5
+    assert station.events_log[-1]["reason"] == "simulator_error"
+    assert station.tune_segment("settle")["status"] == "rejected"
+    assert station.move_base(dx=0.01)["status"] == "execution_failed"
+    assert station.ticks == 5
+
+
+@pytest.mark.parametrize(
+    "method,kwargs",
+    [
+        ("move_delta", dict(arm="left", dxyz=[0, 0, 0], gripper=-1)),
+        ("move_pose", dict(arm="left", xyz=[0.30659, 0.23, 1.174], gripper=-1)),
+        ("set_gripper", dict(arm="left", gripper=-1)),
+        ("home", dict(arm="left")),
+    ],
+)
+def test_primitives_do_not_use_the_segment_as_an_interlock(station, method, kwargs):
+    station.stage = "insert"
+    result = getattr(station, method)(**kwargs)
+    assert result["status"] == "completed" and station.ticks > 0
+    assert station.opening["left"] == (0 if method == "home" else 1)
+
+
+def test_snapshot_invalidation_after_old_step_limit(station):
+    agent = Agent(station, privileged=True)
+    agent.bridge.views.frames["front"] = 1, np.zeros((1, 1, 3))
+    station.ticks = 23900
+    agent.execute('p=robo.tune_segment(segment="settle")\nr=robo.execute_segment(plan_id=p["plan_id"])')
+    assert station.ticks == 24050
+    assert not agent.bridge.views.frames
+
+
+def test_episode_records_unverified_claim_and_stops(station, tmp_path):
+    from examples.hei_rebot.restock import run
+
+    out = tmp_path / "episode"
+    report = run(
+        station,
+        out,
+        cells=['robo.finish(status="success",summary="premature")', 'robo.finish(status="stuck",summary="stopped")'],
+    )
+    assert not report["success"]
+    assert report["claim"] == "success" and report["steps"] == 0
+    assert len(json.loads((out / "ledger.json").read_text())) == 1
+    with pytest.raises(FileExistsError):
+        run(station, out, cells=[])
+
+
+def test_transfer_rejects_unsafe_demo(station):
+    from examples.hei_rebot.restocking.motion import anchor, pose
+    from examples.hei_rebot.stt import Segment
+
+    station.stage = "insert"
+    station.pad_count = 2
+    start = pose(station)
+    station.demos["insert"] = Segment([0, 1], [start, start], anchor(station, "insert"), [0, 1])
+    assert station.tune_segment("insert", reference="demo")["status"] == "rejected"
+    assert station.ticks == 0
+
+
+def test_release_plan_available_without_grasp_or_support(station):
+    assert station.tune_segment("release")["status"] == "ready"
+    assert station.ticks == 0 and not station.samples
+
+
+def test_every_sample_counts_at_fixed_threshold(station):
+    station.samples.extend([(True, True, True, True, 0.001, 0.01)] * 249)
+    with pytest.raises(ValueError):
+        station.score()
+    station.samples.append((True, True, True, True, 0.01, 0.01))
+    assert not station.score()
+    assert not station.checks["stable"]
+
+
+def test_new_plan_expires_old_id(station):
+    first = station.tune_segment("settle")
+    second = station.tune_segment("settle")
+    assert station.execute_segment(first["plan_id"])["reason"] == "stale_plan"
+    assert station.execute_segment(second["plan_id"])["verified"]
+    assert station.ticks == 150
+
+
+def test_free_moves_do_not_inherit_alignment_retries(station):
+    initial_x = station.measured_base[0]
+    agent = Agent(station, privileged=True)
+    for _ in range(3):
+        agent.execute("robo.move_base(dx=-0.001)")
+    assert not station.failure and not station.corrections
+    assert station.ticks == agent.bridge.ledger.env_steps()
+    assert len(station.events_log) == 3
+    assert station.measured_base[0] == pytest.approx(initial_x - 0.003, abs=0.001)
+
+
+def test_demo_can_leave_old_stage_corridor(station):
+    from examples.hei_rebot.restocking.motion import anchor, pose
+    from examples.hei_rebot.stt import Segment
+
+    station.stage = "insert"
+    station.pad_count = 2
+    start = pose(station)
+    excursion = start.copy()
+    excursion[1] += 0.12
+    station.demos["insert"] = Segment([0, 2, 4], [start, excursion, start], anchor(station, "insert"), [0, 0, 0])
+    assert station.tune_segment("insert", reference="demo")["status"] == "ready"
+    assert station.ticks == 0
+
+
+def test_calibration_offset_does_not_first_pull_away(station):
+    from examples.hei_rebot.restocking.motion import transfer
+
+    station.base_goal[:2] = [-0.2, -0.1]
+    station.initialize_base()
+    station._apply_pose()
+    motion = transfer(station, "insert", [-0.021, 0.0, 0.0], 1.0, "script")
+    assert np.min(motion.points[:, 0]) >= -0.20
+    assert motion.points[-1, 0] == pytest.approx(0.014)
+
+
+def test_short_retry_has_distinct_record_and_slow_speed(station):
+    from examples.hei_rebot.restocking.motion import transfer
+
+    station.base_goal[:2] = [0.055, -0.1]
+    station.initialize_base()
+    station._apply_pose()
+    station.retries["insert"] = 1
+    motion = transfer(station, "insert", [0.0, 0.0, 0.0], 1.0, "script")
+    assert np.max(np.abs(np.diff(motion.points[:, 0]))) / station.dt <= 0.040001
+    assert motion.points[-1, 0] == pytest.approx(0.035)
+
+
+def test_free_opening_does_not_require_a_failed_close(station):
+    result = station.set_gripper("left", -1, steps=5)
+    assert result["executed_steps"] == 50
+    assert station.opening["left"] > 0 and station.stage == "set_gripper"
+
+
+def test_observations_do_not_consume_motion_or_prevent_finish(station):
+    agent = Agent(station, privileged=True)
+    for _ in range(25):
+        agent.execute("robo.state()")
+    agent.execute('robo.finish(status="stuck",summary="over")')
+    assert station.claim == "stuck" and not station.ticks
+
+
+@pytest.mark.parametrize("yaw", [0.0, 0.8])
+def test_world_diagonal_with_yaw_obeys_all_wheel_limits(station, yaw):
+    from examples.hei_rebot.restocking.motion import Motion, base_path, preflight
+    from examples.hei_rebot.robot.driver import wheel_speeds
+
+    station.base_goal[2] = yaw
+    station.initialize_base()
+    delta = np.array([0.1, 0.2, 0.4])
+    path = base_path(station.base_goal, delta, station.dt)
+    motion = Motion("base", path, 0, "move_base")
+    preflight(station, [motion])
+    np.testing.assert_allclose(motion.points[-1], station.base_goal + delta)
+    w = wheel_speeds(station.base_goal, motion.points, station.dt)
+    assert abs(w).max() <= 9.0
+    assert abs(np.diff(np.vstack((np.zeros(4), w, np.zeros(4))), axis=0)).max() <= 8 * station.dt + 1e-8
+
+
+def test_feedback_reports_actual_opening_and_usage(station, tmp_path):
+    from examples.hei_rebot.restock import run
+
+    out = tmp_path / "partial"
+    run(
+        station,
+        out,
+        replay_teacher=True,
+        cells=['p=robo.tune_segment(segment="settle")\nr=robo.execute_segment(plan_id=p["plan_id"])'],
+    )
+    record = json.loads((out / "events.json").read_text())[0]
+    assert record["opening_m"] == pytest.approx(station._measured_opening("left"))
+    assert record["executed_steps"] == 150
+    with np.load(out / "controls.npz") as data:
+        assert data["arm_lift"].shape == (150, 7)
+        assert data["verification"].shape == (150, 6)
+        assert data["right_arm_gripper"].shape == (150, 8)
+        assert data["gripper"].shape == (150, 2)
+        np.testing.assert_allclose(data["gripper"], 0, atol=1e-10)
+
+
+def test_raw_lift_has_no_stage_target_or_dwell(station):
+    assert station.set_lift(-2)["executed_steps"] > 0
+    assert abs(station.height_mm + 2) < 1
+    assert [m["phase"] for m in station.timeline] == ["set_lift"]
+
+
+def test_recording_separates_finger_motion_from_carriage(station):
+    from examples.hei_rebot.restocking.motion import Motion, run_motion
+
+    station.opening["left"] = 0.3
+    left, right = station.fingers["left"]
+    station.data.joint(left).qpos[0] = 0.01
+    station.data.joint(right).qpos[0] = -0.02
+    station._apply_pose()
+    move = Motion("base", np.array([[0.0002, 0.0, 0.0], [0.0004, 0.0, 0.0]]), 0, "align")
+    run_motion(station, move)
+    commanded = station.recorded["align"].poses
+    np.testing.assert_allclose(commanded[-1, :3] - commanded[0, :3], [0.0004, 0, 0], atol=1e-12)
+    station.retries["align"] = 1
+    run_motion(station, move)
+    assert len(station.attempts) == 2
+    assert "align" not in station.recorded
+
+
+def test_unassisted_cola_requires_verified_transfer(high_bay_model, tmp_path):
+    from examples.hei_rebot.restock import run
+    from examples.hei_rebot.restocking import RestockStation
+
+    station = RestockStation(model=high_bay_model, upper_z=1.20, episode_seed=0, slot_y=0.13)
+    out = tmp_path / "unassisted"
+    result = run(station, out, script=True)
+    assert not result["grasp_assist"]
+    assert result["peak_external_force_n"] == 0
+    assert result["fixture_contact_steps"] == 0
+    assert result["min_clearance_m"] > 0
+    assert result["steps"] == result["ledger_steps"]
+    assert result["success"] and all(result["checks"].values())
+    assert result["contact_steps"] > 0
+    assert result["peak_downward_n"] < 0.01
+    assert (out / "contacts.csv").is_file()
+    assert result["max_lift_m"] > 0.50
+    assert result["contact_counts"][:2] == [0, 0]
+    with np.load(out / "controls.npz") as data:
+        sample = data["verification"]
+        assert sample.shape == (250, 6)
+        assert sample[:, :4].all()
+        assert sample[:, 4].max() < 0.01
+        assert sample[:, 5].max() < 0.10
+
+
+def test_display_contact_wakes_neighboring_pet(station):
+    """Launch a stock bottle into the promo row with only initial velocity."""
+    import mujoco as mj
+
+    m, d = station.model, station.data
+    front = min(
+        (i for i, n in station.objects.items() if n.startswith("hei_object_store_product_Coke375_")),
+        key=lambda i: np.linalg.norm(d.xpos[i, :2] - [0.2495, 3.02]),
+    )
+    start = d.xpos[front].copy()
+    assert start[:2] == pytest.approx([0.2495, 3.02])
+    assert m.body_mass[front] == pytest.approx(m.body_mass[station.obj])
+    assert not d.body_awake[front]
+    assert np.count_nonzero((m.geom_bodyid == front) & (m.geom_contype == 4)) == 32
+    launch = d.joint(station.objects[station.obj] + "_free")
+    launch.qpos[:3] = start - [0, 0.08, 0]
+    launch.qvel[1] = 1.6
+    touched = set()
+    for _ in range(60):
+        mj.mj_step(m, d)
+        for a, b in m.geom_bodyid[d.contact.geom]:
+            if front in (a, b):
+                touched.add(b if a == front else a)
+    assert station.obj in touched and m.body("retail_fixture").id in touched
+    assert any(station.objects.get(i, "").startswith("hei_object_store_product_") for i in touched)
+    assert d.xpos[front, 1] - start[1] > 0.01
+    assert not d.warning.number.any()
+
+
+def test_cooler_and_chassis_contacts(station):
+    import mujoco as mj
+
+    m, d = station.model, station.data
+    door = d.joint("cooler_door_0_1")
+    mj.mj_step(m, d, nstep=60)
+    assert abs(door.qpos[0]) < 1e-6
+    door.qvel[0] = 1
+    mj.mj_step(m, d, nstep=100)
+    assert 0.1 < door.qpos[0] < 0.21
+    # A deliberate overlap probes the contact masks independently of the planner.
+    d.joint("base_x").qpos[0] = 0.32
+    mj.mj_forward(m, d)
+    pair = {m.body("retail_fixture").id, m.body("base_link").id}
+    assert any(set(m.geom_bodyid[c.geom]) == pair and c.dist < 0 for c in d.contact)
+
+
+def test_random_sku_replays_with_explicit_product(model):
+    from examples.hei_rebot.restocking import RestockStation
+
+    draw = RestockStation(model=model, episode_seed=42, sku="random")
+    replay = RestockStation(model=model, episode_seed=42, sku=draw.sku)
+    assert draw.episode == replay.episode
+
+
+def test_standard_bay_intersects_nominal_insert_path(station):
+    """Static contact probe at the known obstruction, without stepping through it."""
+    import mujoco as mj
+
+    from examples.hei_rebot.restocking.motion import LIFT, plan
+
+    model, data = station.model, station.data
+    data.joint("base_x").qpos[0], data.joint("base_y").qpos[0] = station.initial[:2] - [0.50, 0.23]
+    data.joint("lift_joint").qpos[0] = LIFT["ready"]
+    mj.mj_forward(model, data)
+    approach = plan(station, "approach", 1, np.zeros(3), "script")[0]
+    data.qpos[model.jnt_qposadr[station.arms["left"]]] = approach.points[-1]
+    data.joint("base_x").qpos[0] = -0.10
+    data.joint("base_y").qpos[0] = station.slot[1] - 0.23
+    data.joint("lift_joint").qpos[0] = LIFT["clear"]
+    mj.mj_forward(model, data)
+    shelf, elbow = model.geom("shelf_top_2").id, model.body("b_left_link4").id
+    assert any(shelf in c.geom and elbow in model.geom_bodyid[c.geom] and c.dist < 0 for c in data.contact)
+    station._contacts()
+    assert station.fixture_contact_steps == 1

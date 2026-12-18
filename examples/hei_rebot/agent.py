@@ -41,11 +41,20 @@ Inspection sites are calibrated at the initial viewing pose only. Observe again 
 
 
 class Agent:
-    def __init__(self, sim, experience=None, *, segment=None):
+    def __init__(self, sim, experience=None, *, segment=None, privileged=False):
         self.sim = sim
-        self.bridge = Bridge(sim, experience.manager if experience else None, segment=segment)
+        self.bridge = Bridge(sim, experience.manager if experience else None, segment=segment, privileged=privileged)
         self.notes = experience.read() if experience else ""
         self.cells = Cells(self.bridge.tools)
+        self.history = []
+        self.decisions = getattr(self.bridge.restock, "decisions", None)
+        if self.decisions:
+            from .restocking.decision import GRASP_PROMPT, PROMPT, STUDENT_PROMPT
+
+            self.system = PROMPT if privileged else STUDENT_PROMPT + "\n" + VISION_PROMPT
+            if "propose_grasps" in self.cells.tools:
+                self.system += "\n" + GRASP_PROMPT
+            return
         rules = [
             SYSTEM if "ground" in self.cells.tools else RETAIL_SYSTEM,
             VISION_PROMPT,
@@ -56,25 +65,46 @@ class Agent:
             rules.append("robo.locate(query=...) uses the same front RGB table calibration as ground.")
         if "move_base" in self.cells.tools:
             rules.append(MOBILE_PROMPT)
+        if "execute_segment" in self.cells.tools:
+            rules.append(sim.policy_prompt)
         if "scan_sku" in self.cells.tools:
             rules.append(
                 STOCK_PROMPT.replace("the whole carton", "the live front view, which may not include the carton")
             )
         self.system = "\n".join(rules)
-        self.history = []
 
     def request(self):
+        system = self.system
+        if self.bridge.student:
+            from .restocking.decision import student_task
+
+            task = student_task(self.sim)
+            robot = self.bridge.student.state()
+        else:
+            task = self.sim.task
+            robot = self.sim.state()
+        prior = self.history
+        if self.decisions:
+            prior = self.decisions.prior(self.history)
+        if self.decisions and not self.bridge.student:
+            robot = dict(
+                ticks=self.sim.ticks,
+                lift_mm=round(robot["measured"][-1], 2),
+                base_xyyaw=[round(x, 5) for x in robot["base_xyyaw"]],
+                left_tcp_mm=[round(x * 1000, 2) for x in robot["arms"]["left"]["xyz"]],
+                right_tcp_mm=[round(x * 1000, 2) for x in robot["arms"]["right"]["xyz"]],
+                restock=robot["restock"],
+            )
         text = json.dumps(
-            dict(task=self.sim.task, robot=self.sim.state(), prior=self.history, reviewed_notes=self.notes),
+            dict(task=task, robot=robot, prior=prior, reviewed_notes=self.notes),
             allow_nan=False,
+            separators=(",", ":") if self.decisions else None,
         )
         blocks = [dict(type="text", text=text)]
         for cam in CAMERAS:
             blocks.extend([dict(type="text", text=cam), dict(type="image", image=png(self.sim.rgb(cam)))])
         self.bridge.views.attach(blocks)
-        return dict(
-            messages=[dict(role="system", content=self.system), dict(role="user", content=blocks)], max_tokens=512
-        )
+        return dict(messages=[dict(role="system", content=system), dict(role="user", content=blocks)], max_tokens=512)
 
     def execute(self, code):
         if self.sim.claim is not None:

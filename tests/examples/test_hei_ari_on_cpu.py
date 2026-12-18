@@ -171,6 +171,7 @@ def test_mobile_pose_feedback_limits_and_ik_follow_base():
         "get_inventory",
         "get_sku",
         "scan_sku",
+        "propose_grasps",
         "move_pose",
         "move_delta",
         "set_gripper",

@@ -1,0 +1,49 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HEI · 可乐瓶接触分析</title>
+<style>
+body{max-width:1080px;margin:auto;padding:24px;background:#101822;color:#eef4fa;font:16px system-ui}h1{font-size:26px}
+select,button{font:inherit;background:#1f3245;color:white;border:1px solid #466078;padding:8px;border-radius:7px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:15px}svg,section{background:#172433;border-radius:14px;width:100%}
+section{box-sizing:border-box;padding:20px}input{width:100%;accent-color:#4edbc3}p{line-height:1.7;color:#bacedf}pre{font:14px/1.7 monospace;white-space:pre-wrap}strong{color:#ffbf74;font-size:23px}
+@media(max-width:740px){main{grid-template-columns:1fr}}
+</style>
+<h1>HEI　/　可乐瓶接触分析</h1>
+<select id="cases"></select> <button id="play">播放</button> <button id="peak">最大下压力</button> <button id="axis">切换 XZ / YZ</button>
+<p id="time"></p><input id="slider" type="range" min="0" step="1" value="0">
+<main><svg viewBox="0 0 440 466" id="plot"></svg>
+<section><p>所有接触点的向下法向分量之和</p><strong id="force"></strong>
+<p><span style="color:#ffad69">● 法向力</span>　<span style="color:#5ce9c2">● 摩擦力</span>　<span style="color:#cf9fff">● 相对速度</span></p>
+<pre id="details"></pre></section></main>
+<p>白点为真实接触点。轮廓为直立 CAD 参考，原点跟随瓶身中心，坐标轴与世界平行。向量按各自比例显示，读数为世界 XYZ 分量。相对速度取指尖减瓶身。只回放有接触的时刻，约每 20 ms 采样，另保留最大下压力帧。</p>
+<script>
+const runs=__DATA__,profile=__PROFILE__,el=id=>document.getElementById(id);
+let frames,ax=1,timer;
+const slider=el("slider"),cases=el("cases"),down=f=>f[2].reduce((s,p)=>s+Math.max(0,-p[6]),0);
+for(const name of Object.keys(runs)) cases.add(new Option(name,name));
+function draw(){
+ const [time,phase,points]=frames[+slider.value];
+ el("time").textContent=time.toFixed(3)+" s　·　"+phase+"　·　"+(ax===1?"XZ":"YZ")+"　·　"+points.length+" 个接触点";
+ el("force").textContent=down(frames[+slider.value]).toFixed(6)+" N";
+ let path=[...profile,...profile.slice().reverse().map(([x,z])=>[-x,z])].map(([x,z])=>[220+1.7*x,233-1.7*z].join(",")).join(" ");
+ let svg='<polygon fill="#243f53" stroke="#a4bace" points="'+path+'"/><path stroke="#446177" stroke-dasharray="4" d="M220 8V458 M10 233H430"/>';
+ let lines=[];
+ for(const p of points){
+  const x=220+1.7*p[ax],y=233-1.7*p[3];
+  lines.push((p[0]?"R":"L")+"　相对坐标 mm　"+p.slice(1,4).map(a=>a.toFixed(2)).join(" "));
+  for(const [k,scale,color,label] of [[4,2,"#ffad69","法向 N"],[7,4,"#5ce9c2","摩擦 N"],[10,900,"#cf9fff","速度 mm/s"]]){
+   const u=scale*p[k+ax-1],v=-scale*p[k+2],a=Math.atan2(v,u)*180/Math.PI;
+   svg+='<g transform="translate('+x+' '+y+') rotate('+a+')" stroke="'+color+'" fill="'+color+'"><path stroke-width="2.6" d="M0 0H'+Math.hypot(u,v)+'"/>'+(Math.hypot(u,v)>5?'<path transform="translate('+Math.hypot(u,v)+' 0)" d="M0 0L-7 -3V3Z"/>':'')+'</g>';
+   lines.push(label+"　"+p.slice(k,k+3).map(n=>(n*(k===10?1000:1)).toFixed(5)).join(" "));
+  }
+  lines.push("");svg+='<circle fill="white" r="3" cx="'+x+'" cy="'+y+'"/>';
+ }
+ el("plot").innerHTML=svg;el("details").textContent=lines.join("\n");
+}
+function stop(){clearInterval(timer);timer=null;el("play").textContent="播放"}
+cases.onchange=()=>{stop();frames=runs[cases.value];slider.max=frames.length-1;slider.value=0;ax=cases.value.startsWith("restock")?2:1;draw()};
+slider.oninput=draw;
+el("axis").onclick=()=>{ax=3-ax;draw()};
+el("peak").onclick=()=>{stop();slider.value=frames.reduce((i,f,j)=>down(f)>down(frames[i])?j:i,0);draw()};
+el("play").onclick=()=>{if(timer)return stop();if(slider.value===slider.max)slider.value=0;el("play").textContent="暂停";timer=setInterval(()=>{slider.value=+slider.value+1;draw();if(slider.value===slider.max)stop()},40)};
+cases.onchange();
+</script></html>

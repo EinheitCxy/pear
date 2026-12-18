@@ -1,0 +1,427 @@
+"""One live episode, one outstanding motion plan, and automatic postconditions."""
+
+import hashlib
+import json
+import random
+import secrets
+
+import numpy as np
+
+from ..restock_memory import RestockMemory
+from ..robot import driver
+from ..robot.grasps import propose_grasps
+from ..robot.gripper import DEFAULT_DRIVE
+from ..scenes import retail_mjcf
+from ..scenes.retail import build
+from .decision import Decisions
+from .motion import (
+    CARRIAGE,
+    DOWN,
+    LIFT,
+    NOMINAL_SLOT,
+    STAGES,
+    TRANSFER,
+    Motion,
+    base_path,
+    duration,
+    lift_motion,
+    plan,
+    preflight,
+    ramp,
+    run_motion,
+)
+from .physics import CartonPhysics
+
+
+class RestockStation(CartonPhysics):
+    restock = True
+    policy_prompt = """Single PET bottle transfer in MuJoCo. The host uses privileged anchors and contact feedback.
+Read robo.state()["restock"] and the last receipt. Use one current segment at a time.
+robo.recall(segment=...) suggests speed_scale, offset_xyz (local metres) and version.
+p=robo.tune_segment(segment=...,reference="script",speed_scale=1.0,offset_xyz=[0,0,0])
+if p["status"] == "ready": r=robo.execute_segment(plan_id=p["plan_id"])
+A plan expires on the next plan or motion. Only clear_carton, align, insert and lower take offsets or a
+registered demo. Horizontal changes for carriage, vertical for lower. Max 30 mm each and speed 0.5 to 1.2.
+For needs_recovery use fresh evidence to retry the same segment with corrected TOTAL offsets, or use a
+raw primitive. Release opens and withdraws. Check the measurements and choose whether to continue.
+Stages: """ + ", ".join(STAGES)
+
+    def __init__(
+        self,
+        *,
+        model=None,
+        drive=DEFAULT_DRIVE,
+        slot_y=None,
+        episode_seed=None,
+        sku="Coke375",
+        scene_seed=0,
+        upper_z=0.92,
+        registration=0.0,
+        memory=None,
+        develop=False,
+        demos=None,
+    ):
+        seed = secrets.randbits(32) if episode_seed is None else episode_seed
+        rng = random.Random(seed)
+        # Always draw the slot, so overriding only the destination preserves the starting scene.
+        sampled_y = rng.randint(-160, 160) / 1000
+        override = slot_y
+        if slot_y is None:
+            slot_y = sampled_y
+        if not -0.16 <= slot_y <= 0.16 or not -0.025 <= registration <= 0.025:
+            raise ValueError("Slot or registration outside the configured aisle experiment")
+        catalog = retail_mjcf.catalog()
+        if sku not in catalog and sku != "random":
+            raise ValueError("Unknown RetailMJCF SKU")
+        self.scene_seed = scene_seed
+        super().__init__(
+            model
+            if model is not None
+            else build("supermarket", mobile=True, retail_pet=True, seed=scene_seed, upper_z=upper_z),
+            drive,
+            [NOMINAL_SLOT[0], slot_y],
+        )
+        self.base_goal[:2] = rng.randint(-300, -50) / 1000, rng.randint(-75, 275) / 1000
+        self.initialize_base()
+        # Choose an existing bottle before any contact samples, motion plans or memory lookups.
+        stock = sorted(
+            (i for i, name in self.objects.items() if name.startswith("hei_object_stock_")),
+            key=lambda i: int(self.objects[i].rsplit("_", 1)[1]),
+        )
+        if sku == "random":
+            sku = random.Random(f"sku:{seed}").choice(sorted(catalog))
+        self.sku = sku
+        self.obj = rng.choice([i for i in stock if self.objects[i].startswith(f"hei_object_stock_{sku}_")])
+        self.source_index = stock.index(self.obj)
+        self.slot_z = self.shelf_top + catalog[sku] / 2
+        self.lower_m = LIFT["lower"]
+        # The tip-to-bottom offset follows the SKU profile. The same grasp is
+        # carried through transfer, so lift travel between supports is unchanged.
+        options = propose_grasps(
+            sku, [0, 0, self.stock_top], approach="top", top_k=1, pad_limit_n=drive.pad_force(drive.current_limit)
+        )["candidates"]
+        self.approach_z = options[0]["xyz"][2] + LIFT["ready"] - LIFT["descend"] if options else None
+        self.log.obj = self.obj
+        self.initial = self.data.xpos[self.obj].copy()
+        self.neighbors = [i for i in self.objects if i != self.obj]
+        self.origins = self.data.xpos[self.neighbors].copy()
+        self.episode = dict(
+            seed=seed,
+            scene_seed=scene_seed,
+            upper_z=upper_z,
+            sku=sku,
+            source_index=self.source_index,
+            base_xyyaw=self.base_goal.tolist(),
+            object=self.objects[self.obj],
+            object_xyz_m=self.initial.tolist(),
+            slot_xyz_m=[*self.slot.tolist(), self.slot_z],
+            slot_y_override_m=override,
+        )
+        self.registration = registration
+        self.demos = demos or {}
+        if self.demos.keys() - set(TRANSFER):
+            raise ValueError("Unknown demonstration segment")
+        self.recorded, self.attempts = {}, {}
+        self.recalled = {}
+        self.stage = STAGES[0]
+        self.decisions = None
+        self.task = (
+            f"Move the designated {sku} ({self.objects[self.obj]}) from the floor carton to the middle shelf slot. "
+            "object_mm tracks that bottle and slot_mm is its destination."
+        )
+        self.retries = {}  # Misses since this segment last succeeded.
+        self.corrections = {}  # Retries that actually moved the robot.
+        self.pending = None
+        self.plan_number = 0
+        self.events_log = []
+        self.failure = None
+        self.timeline = []
+        # Replacing a file at the same path must invalidate the associated motor corrections.
+        versions = {"script": "cad-top-dynamic-v3"}
+        for name, demo in self.demos.items():
+            digest = hashlib.sha256()
+            for data in (demo.anchor, demo.times, demo.poses, demo.gripper):
+                digest.update(data.tobytes())
+            versions[name] = digest.hexdigest()
+        context = dict(
+            task="single-PET-v3",
+            source=self.objects[self.obj],
+            fixture=f"supermarket-retail-pet-seed-{scene_seed}",
+            shelf="middle",
+            upper_z=upper_z,
+            robot="hei-rebot-lift",
+            impratio=self.model.opt.impratio,
+            product=sku,
+            reference=versions,
+            gripper_drive=drive.describe(),
+            sensing="privileged",
+            registration=registration,
+            driver_profile="hei-sdk-v1",
+            dt=self.dt,
+            solver=int(self.model.opt.solver),
+            noslip=self.model.opt.noslip_iterations,
+        )
+        initial = json.dumps([self.episode[k] for k in ("base_xyyaw", "object_xyz_m", "slot_xyz_m")])
+        self.memory = RestockMemory(memory, context=context, initial=initial, develop=develop)
+
+    def start_decisions(self):
+        if self.ticks or self.pending or self.decisions is not None:
+            raise ValueError("Expected a fresh station")
+        self.decisions = Decisions()
+        self.stage = "start"
+
+    @property
+    def success(self):
+        return bool(self.checks) and all(self.checks.values())
+
+    def state(self):
+        state = super().state()
+        if self.decisions:
+            state["restock"] = self.decisions.observation(self)
+            return state
+        state["restock"] = dict(
+            stage=self.stage,
+            failure=self.failure,
+            references=["script"] + (["demo"] if self.stage in self.demos else []),
+            pads=self.pad_count,
+            supported=self.supported,
+            verified=self.success,
+        )
+        return state
+
+    def finish(self, status, summary):
+        if len(self.samples) == self.samples.maxlen:
+            self.score()
+        if self.success:
+            self.stage = "done"
+        return super().finish(status, summary)
+
+    def recall(self, segment):
+        if segment not in STAGES:
+            raise ValueError("Unknown segment")
+        result = self.memory.recall(segment)
+        self.recalled[segment] = result["version"]
+        return dict(**result, reference="demo" if segment in self.demos else "script")
+
+    def _guard(self):
+        if self.failure or self.claim:
+            raise ValueError(self.failure or "episode_ended")
+
+    def _at_placement_target(self):
+        p = self.data.xpos[self.obj]
+        return (
+            self.pad_count == 2
+            and self.supported
+            and np.linalg.norm(p[:2] - self.slot) <= 0.014
+            and abs(p[2] - self.slot_z) <= 0.012
+            and self.data.xmat[self.obj, 8] > 0.98
+        )
+
+    def tune_segment(self, segment, reference="script", speed_scale=1.0, offset_xyz=None):
+        self.pending = None
+        offset = [0.0, 0.0, 0.0] if offset_xyz is None else offset_xyz
+        try:
+            self._guard()
+            if segment not in STAGES:
+                raise ValueError("unknown_segment")
+            if reference != "script" and not (reference == "demo" and segment in self.demos):
+                raise ValueError("unknown_reference")
+            if not 0.5 <= speed_scale <= 1.2 or len(offset) != 3 or not all(abs(v) <= 0.03 for v in offset):
+                raise ValueError("invalid_adjustment")
+            self.base_goal[:] = self.measured_base
+            if segment == "approach" and self.approach_z is None:
+                raise ValueError("no_top_grasp_candidate")
+            motions = plan(self, segment, speed_scale, offset, reference)
+            preflight(self, motions)
+        except ValueError as exc:
+            return dict(
+                status="rejected", reason=str(exc), stage=segment if self.decisions else self.stage, executed_steps=0
+            )
+        self.plan_number += 1
+        self.pending = (segment, motions, dict(speed_scale=speed_scale, offset_xyz=offset), reference)
+        return dict(
+            status="ready",
+            plan_id=self.plan_number,
+            stage=segment,
+            reference=reference,
+            expected_steps=sum(m.steps for m in motions),
+        )
+
+    def execute_segment(self, plan_id):
+        if not self.pending or plan_id != self.plan_number:
+            return self._reject("stale_plan")
+        name, motions, params, reference = self.pending
+        return self._execute(name, motions, params, reference)
+
+    def _reject(self, reason):
+        if self.decisions:
+            return dict(status="execution_failed", reason=reason, executed_steps=0)
+        return dict(
+            status="execution_failed",
+            reason=reason,
+            stage=self.stage,
+            verified=False,
+            executed_steps=0,
+        )
+
+    def _execute(self, name, motions, params=None, reference="primitive"):
+        self.pending = None
+        try:
+            self._guard()
+            if params is None:
+                preflight(self, motions)
+        except ValueError as exc:
+            return self._reject(str(exc))
+        begin = self.ticks
+        self.stage = name
+        self.checks = {}
+        if hasattr(self, "tail_peak"):
+            del self.tail_peak
+        before_overlap, before_other = self.overlap_steps, self.other_pad_steps
+        self.lost_steps = self.longest_contact_gap = 0
+        try:
+            for motion in motions:
+                self.timeline.append(dict(start=self.ticks, phase=motion.phase))
+                run_motion(self, motion)
+            reason = self._verify(name)
+            if name in self.retries and self.ticks > begin:
+                self.corrections[name] += 1
+            if reason:
+                self.retries[name] = self.retries.get(name, 0) + 1
+                self.corrections.setdefault(name, 0)
+                status = "uncertain" if reason == "support_unknown" else "needs_recovery"
+            else:
+                self.retries.pop(name, None)
+                status = "completed"
+            if self.decisions and name in STAGES:
+                self.decisions.record(name, status == "completed")
+            elif not reason and name in STAGES:
+                self.stage = (*STAGES, "done")[STAGES.index(name) + 1]
+            if name == "release" and self.success:
+                self.stage = "done"
+        except ValueError as exc:
+            reason = self.failure = str(exc)
+            status = "execution_failed"
+        finally:
+            self.base_velocity[:] = 0
+            # A blocked base can finish short. The next delta starts at the measured pose.
+            self.base_goal[:] = self.measured_base
+            self.lift_velocity = 0.0
+            for velocity in self.arm_velocity.values():
+                velocity[:] = 0
+            self._apply_pose()
+        result = dict(
+            receipt_id=len(self.events_log) + 1,
+            arm=motions[0].arm if motions[0].channel in ("arm", "hold") else None,
+            right_pads=self.right_pad_count,
+            overlap_steps=self.overlap_steps - before_overlap,
+            other_pad_steps=self.other_pad_steps - before_other,
+            max_zero_pad_steps=self.longest_contact_gap,
+            stage=name,
+            status=status,
+            reason=reason,
+            verified=status == "completed",
+            executed_steps=self.ticks - begin,
+            pads=self.pad_count,
+            supported=self.supported,
+            opening_m=self._measured_opening("left"),
+        )
+        if not self.decisions:
+            result["allowed_next"] = "stuck" if self.failure else self.stage
+        if not self.decisions and reason == "misaligned":
+            result["correction_xyz"] = [*np.round(self.slot - self.data.xpos[self.obj, :2], 3).tolist(), 0.0]
+        if name == "release":
+            result["checks"] = self.checks
+        registered = "demo" if name in self.demos else "script"
+        if params is not None and reference == registered:
+            result["version"] = self.recalled.get(name, "default")
+            self.memory.record(name, **params, receipt=result)
+        self.events_log.append(
+            dict(
+                **result,
+                start=begin,
+                end=self.ticks,
+                reference=reference,
+                measurements=self._measurements(),
+                params=params,
+            )
+        )
+        if self.decisions:
+            # Keep full scoring evidence in the host log, even on a failed release.
+            if status == "execution_failed":
+                return {key: result[key] for key in ("status", "reason", "stage", "receipt_id", "executed_steps")}
+            return dict(status="moved", stage=name, receipt_id=result["receipt_id"], executed_steps=self.ticks - begin)
+        return result
+
+    def _measurements(self):
+        p = self.data.xpos[self.obj]
+        return dict(
+            object_xyz=p.tolist(),
+            slot_error_m=float(np.linalg.norm(self.slot - p[:2])),
+            lift_m=float(p[2] - self.initial[2]),
+            opening_m=self._measured_opening("left"),
+            upright=float(self.data.xmat[self.obj, 8]),
+        )
+
+    def _verify(self, name):
+        p = self.data.xpos[self.obj]
+        if name in CARRIAGE[:2]:
+            axis = int(name == "base_y")
+            if abs(self.measured_base[axis] - self.initial[axis] + [0.5, 0.23][axis]) > 0.001:
+                return "base_alignment"
+        if name == "approach":
+            xyz, rot = self.pose("left")
+            if (
+                np.linalg.norm(xyz - [*self.initial[:2], self.approach_z]) > 0.002
+                or (rot * DOWN.inv()).magnitude() > 0.01
+            ):
+                return "approach_alignment"
+        if name in ("ready", "descend") and abs(self.measured_height_mm / 1000 - LIFT[name]) > 0.001:
+            return "height"
+        if name == "close" and self.pad_count != 2:
+            if self.in_carton:
+                return "empty_grip"
+            return "unsupported_grip"
+        if name in ("test_lift", "clear", *TRANSFER):
+            if self.pad_count != 2 or p[2] - self.initial[2] < 0.20:
+                return "lost_grasp"
+        if name == "clear" and p[2] < 0.625:
+            return "insufficient_clearance"
+        if name == "clear_carton" and abs(p[1] - self.slot[1]) > 0.014:
+            return "lateral_alignment"
+        if name == "align" and abs(p[0] - 0.30) > 0.014:
+            return "shelf_approach"
+        if name == "insert" and np.linalg.norm(p[:2] - self.slot) > 0.014:
+            return "misaligned"
+        if name == "lower" and not self._at_placement_target():
+            return "support_unknown" if not self.supported else "outside_release_window"
+        if name == "release" and not self.score():
+            return "shelf_verification_failed"
+        return None
+
+    def move_base(self, dx=0.0, dy=0.0, dyaw=0.0):
+        delta = np.array([dx, dy, dyaw])
+        if not np.isfinite(delta).all():
+            return self._reject("invalid_base_motion")
+        self.base_goal[:] = self.measured_base
+        path = base_path(self.base_goal, delta, self.dt)
+        return self._execute("move_base", [Motion("base", path, self.opening["left"], "move_base")])
+
+    def set_lift(self, height_mm):
+        if not driver.lift_min_height_mm <= height_mm <= driver.lift_max_height_mm:
+            return self._reject("invalid_lift_height")
+        return self._execute("set_lift", [lift_motion(self, "set_lift", height_mm, self.opening["left"])])
+
+    def _opening(self, arm, gripper):
+        return self.opening[arm] if gripper in ("hold", 0) else float(gripper < 0)
+
+    def _drive(self, arm, q1, gripper, n):
+        start = self.goals[arm]
+        travel = abs(q1 - start)
+        seconds = max(1.5 * max(travel / driver.arm_velocity_limit_rad_s), np.sqrt(6 * max(travel / driver.arm_acc)))
+        path = ramp(start, q1, duration(seconds, self.dt))
+        return self._execute("move_arm", [Motion("arm", path, self._opening(arm, gripper), "move_arm", arm)])
+
+    def set_gripper(self, arm, gripper, steps=55):
+        motion = Motion("hold", np.zeros((steps * 10, 0)), self._opening(arm, gripper), "set_gripper", arm)
+        return self._execute("set_gripper", [motion])

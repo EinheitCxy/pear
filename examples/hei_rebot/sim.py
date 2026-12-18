@@ -8,26 +8,58 @@ import numpy as np
 from hei_robot_mujoco_zmq_protocol import CAMERA_NAMES, STATE_NAMES
 from scipy.spatial.transform import Rotation
 
+from .robot.grasps import propose_grasps
+from .robot.gripper import DEFAULT_DRIVE, OPEN_M, RADIUS, TRAVEL_RAD, cad_fingers, configure, couple
 from .robot.kinematics import solve_ik
 
 PREFIX = {"right": "a_right", "left": "b_left"}
 URDF = Path(physics.__file__).parent / "model/HEI_robot_urdf/urdf/HEI_robot_urdf.urdf"
 HIGH = 0.905
 DEFAULT_ARM_Q = np.array([0, -0.6, -0.6, 0.6, 0, 0])
-OPEN_M = 0.05
 BASE = ("base_x", "base_y", "base_yaw")
+
+
+def tabletop_model():
+    spec = mj.MjSpec.from_file(str(URDF))
+    for setup in (
+        physics._add_robot_cameras,
+        physics._add_floor_and_sky,
+        physics._add_lights,
+        physics._add_floor_markings,
+        physics._add_world_axes,
+        physics._add_table,
+        physics._add_graspable_objects,
+    ):
+        setup(spec)
+    physics._configure_environment_contacts(spec, 1.0)
+    cad_fingers(spec, URDF.parents[1] / "meshes", PREFIX.values())
+    physics._add_robot_position_actuators(spec, 18.0)
+    couple(spec, PREFIX.values())
+    spec.option.timestep = 0.002
+    spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
+    spec.option.cone = mj.mjtCone.mjCONE_ELLIPTIC
+    spec.option.iterations = 80
+    spec.option.ls_iterations = 20
+    model = spec.compile()
+    physics._apply_physics_contact_masks(model)
+    for i in range(1, model.nbody):
+        if not model.body(i).name.startswith("hei_object_"):
+            model.body_gravcomp[i] = 1
+    return model
 
 
 class Station:
     height_mm = -100
 
-    def __init__(self, side, variant=0, model=None, *, records=None):
+    def __init__(self, side, variant=0, model=None, *, records=None, drive=DEFAULT_DRIVE, tracking_path=None):
+        self.drive = drive
+        self.current = {}
         self.sim = self
         self.side = side
         self.tabletop = model is None
         if not self.tabletop:
             self.height_mm = 0
-        self.model = m = physics.build_physics_mujoco_model(URDF) if self.tabletop else model
+        self.model = m = tabletop_model() if self.tabletop else model
         self.records = records
         self.mobile = mj.mj_name2id(m, mj.mjtObj.mjOBJ_JOINT, "base_yaw") >= 0
         self.base_goal = np.zeros(3)
@@ -48,11 +80,6 @@ class Station:
         self.goals = {}
         self.fingers = {}
         self.opening = {}
-        self.command = {}
-        self.hold = dict.fromkeys(PREFIX)
-        self.anchors = dict.fromkeys(PREFIX)
-        self.lost = dict.fromkeys(PREFIX, 0)
-        self.finger_bodies = {}
         self.objects = {
             int(m.jnt_bodyid[j]): m.body(m.jnt_bodyid[j]).name
             for j in range(m.njnt)
@@ -65,17 +92,23 @@ class Station:
             self.arms[s] = np.array([m.joint(f"{prefix}_joint{i}").id for i in range(1, 7)])
             self.pads[s] = [m.geom(f"{prefix}_end_link_{finger}_finger_contact_pad").id for finger in "LR"]
             self.fingers[s] = [f"{prefix}_end_joint_{finger}_finger" for finger in "LR"]
-            for pad in self.pads[s]:
-                self.finger_bodies[int(m.geom_bodyid[pad])] = s
+            configure(m, prefix, self.fingers[s], drive)
             self.goals[s] = DEFAULT_ARM_Q.copy()
             if self.tabletop:
                 self.goals[s] = np.array([0, -2.8, -2.4, 1.2, 0, 0])
                 self.goals[s] = self.ik(s, [0.585, 0.36 if s == "left" else -0.36, HIGH])
             self.opening[s] = float(self.tabletop)
-            self.command[s] = OPEN_M * self.opening[s]
             for finger, sign in zip(self.fingers[s], [1, -1], strict=True):
-                d.joint(finger).qpos[0] = sign * self.command[s]
+                d.joint(finger).qpos[0] = sign * OPEN_M * self.opening[s]
+        mj.mj_setConst(m, self.fk)
         self.home_q = {arm: q.copy() for arm, q in self.goals.items()}
+        self.tracking = None
+        if tracking_path is not None:
+            from .robot.tracking import ArmTracking
+
+            self.tracking = ArmTracking(tracking_path, self.goals, m.opt.timestep)
+        self.previous_q = {arm: q.copy() for arm, q in self.goals.items()}
+        self.arm_velocity = {arm: np.zeros_like(q) for arm, q in self.goals.items()}
         if not self.tabletop:
             self.task = f"Inspect the retail fixture using the {side} arm."
             self._apply_pose()
@@ -104,9 +137,10 @@ class Station:
                 d.joint(name).qvel[0] = self.base_velocity[i]
         for s, ids in self.arms.items():
             # Match HEI's kinematic arm tracking. The finger actuators and free objects remain dynamic.
-            d.qpos[m.jnt_qposadr[ids]] = self.goals[s]
-            d.qvel[m.jnt_dofadr[ids]] = 0
-            for j, q in zip(ids, self.goals[s], strict=True):
+            position = self.tracking.position[s] if self.tracking else self.goals[s]
+            d.qpos[m.jnt_qposadr[ids]] = position
+            d.qvel[m.jnt_dofadr[ids]] = self.tracking.velocity[s] if self.tracking else self.arm_velocity[s]
+            for j, q in zip(ids, position, strict=True):
                 d.actuator("hei_physics_" + m.joint(j).name).ctrl[0] = q
         d.joint("lift_joint").qpos[0] = self.height_mm / 1000
         d.joint("lift_joint").qvel[0] = self.lift_velocity
@@ -114,89 +148,45 @@ class Station:
         mj.mj_forward(m, d)
 
     def _step(self):
+        # Moving contacts need joint velocity even with ideal trajectory tracking.
+        if not self.tracking:
+            for arm, q in self.goals.items():
+                self.arm_velocity[arm] = (q - self.previous_q[arm]) / self.model.opt.timestep
+                self.previous_q[arm] = q.copy()
         self._apply_pose()
-        contacts = {}
-        for c in self.data.contact:
-            a, b = self.model.geom_bodyid[c.geom]
-            for finger, obj in ((a, b), (b, a)):
-                if finger in self.finger_bodies and obj in self.objects:
-                    key = self.finger_bodies[finger], self.objects[obj]
-                    contacts.setdefault(key, set()).add(finger)
+        if self.data.xfrc_applied.any() or self.data.qfrc_applied.any():
+            raise RuntimeError("External force injection is disabled")
         for side in PREFIX:
-            self._gripper(side, contacts)
-        self.data.xfrc_applied[list(self.objects)] = 0
-        for side, anchor in self.anchors.items():
-            if anchor is not None:
-                self._assist(side, anchor)
-        mj.mj_step(self.model, self.data)
+            self._gripper(side)
+        self._integrate()
+        if self.tracking:
+            self.tracking.step(self.goals)
         self._apply_pose()
+
+    def _integrate(self):
+        mj.mj_step(self.model, self.data)
 
     def _measured_opening(self, side):
         a, b = (self.data.joint(name).qpos[0] for name in self.fingers[side])
         return float(np.clip(0.5 * (a - b), 0, OPEN_M))
 
-    def _gripper(self, side, contacts):
-        # HEI physics controller with grasp assist enabled, commanded each physics substep.
-        if self.opening[side] > 0:
-            self.anchors[side] = self.hold[side] = None
-            self.lost[side] = 0
-            self.command[side] = OPEN_M * self.opening[side]
-        else:
-            obj = self.hold[side]
-            if obj is not None:
-                if self.anchors[side] is not None or contacts.get((side, obj)):
-                    self.lost[side] = 0
-                else:
-                    self.lost[side] += 1
-                    if self.lost[side] >= 6:
-                        self.hold[side] = None
-            if self.hold[side] is None:
-                obj = next((o for (s, o), fingers in contacts.items() if s == side and len(fingers) == 2), None)
-                if obj is None:
-                    dt = min(self.model.opt.timestep, 0.05)
-                    self.command[side] = max(0, self.command[side] - 0.04 * dt)
-                else:
-                    self.command[side] = self._measured_opening(side)
-                    self.hold[side] = obj
-                    self.lost[side] = 0
-                    if not any(a is not None and a[0] == obj for a in self.anchors.values()):
-                        tcp = self.data.body(PREFIX[side] + "_tcp")
-                        rot = Rotation.from_matrix(tcp.xmat.reshape(3, 3))
-                        body = self.data.body(obj)
-                        self.anchors[side] = (
-                            obj,
-                            rot.inv().apply(body.xpos - tcp.xpos),
-                            rot.inv() * Rotation.from_matrix(body.xmat.reshape(3, 3)),
-                        )
-        for name, sign in zip(self.fingers[side], [1, -1], strict=True):
-            self.data.actuator("hei_physics_" + name).ctrl[0] = sign * self.command[side]
-
-    def _assist(self, side, anchor):
-        """HEI contact-triggered spring, with no attachment or object teleport."""
-        d = self.data
-        tcp = d.body(PREFIX[side] + "_tcp")
-        rot = Rotation.from_matrix(tcp.xmat.reshape(3, 3))
-        name, delta, relative = anchor
-        body = d.body(name)
-        error = tcp.xpos + rot.apply(delta) - body.xpos
-        if np.linalg.norm(error) > 0.03:
-            self.anchors[side] = self.hold[side] = None
-            return
-        vel = d.joint(name + "_free").qvel
-        force = 600 * error - 12 * vel[:3] - self.model.body_mass[body.id] * self.model.opt.gravity
-        torque = (
-            0.12 * (rot * relative * Rotation.from_matrix(body.xmat.reshape(3, 3)).inv()).as_rotvec() - 0.01 * vel[3:]
-        )
-        d.xfrc_applied[body.id, :3] = force / max(1, np.linalg.norm(force) / 12)
-        d.xfrc_applied[body.id, 3:] = torque / max(1, np.linalg.norm(torque) / 0.01)
+    def _gripper(self, side):
+        left, right = [self.data.joint(name) for name in self.fingers[side]]
+        angle = (right.qpos[0] - left.qpos[0]) / (2 * RADIUS)
+        speed = (right.qvel[0] - left.qvel[0]) / (2 * RADIUS)
+        current = self.drive.command(-TRAVEL_RAD * self.opening[side], angle, speed)
+        self.current[side] = current
+        force = self.drive.pad_force(current)
+        for name, sign in zip(self.fingers[side], (-1, 1), strict=True):
+            self.data.actuator("hei_physics_" + name).ctrl[0] = sign * force
 
     def state(self):
         measured, target = [], []
         for s, ids in self.arms.items():
             measured.extend(self.data.qpos[self.model.jnt_qposadr[ids]].tolist())
-            measured.append(-90 * self._measured_opening(s))
+            measured.append(-self._measured_opening(s) / RADIUS)
             target.extend(self.goals[s].tolist())
-            target.append(-4.5 * self.opening[s])
+            target.append(-TRAVEL_RAD * self.opening[s])
         speed = [float(self.data.joint(j).qvel[0]) for j in BASE] if self.mobile else [0, 0, 0]
         measured.extend([*speed, float(self.data.joint("lift_joint").qpos[0] * 1000)])
         target.extend([*self.base_velocity.tolist(), self.height_mm])
@@ -270,6 +260,9 @@ class Station:
         a, b = [self.data.body(self.model.geom_bodyid[i]) for i in self.pads[arm]]
         rot = Rotation.from_matrix(a.xmat.reshape(3, 3))
         return (a.xpos + b.xpos) / 2 + rot.apply([0, 0, 0.012]), rot
+
+    def propose_grasps(self, **kwargs):
+        return propose_grasps(**kwargs, pad_limit_n=self.drive.pad_force(self.drive.current_limit))
 
     def ground(self, query, camera="front"):
         if not self.tabletop:
@@ -361,6 +354,7 @@ class Station:
         fixture = m.body("retail_fixture").id
         robot = np.flatnonzero((m.geom_bodyid > 0) & (m.geom_bodyid < fixture))
         rack = np.flatnonzero((m.geom_bodyid == fixture) & (m.geom_contype != 0))
+        rack_half = np.einsum("ijk,ik->ij", abs(self.data.geom_xmat[rack].reshape(-1, 3, 3)), m.geom_size[rack])
         aabb = m.geom_aabb[robot]
         d.qpos[:] = self.data.qpos
         ids = m.jnt_qposadr[joints]
@@ -371,7 +365,7 @@ class Station:
             axes = d.geom_xmat[robot].reshape(-1, 3, 3)
             center = d.geom_xpos[robot] + np.einsum("ijk,ik->ij", axes, aabb[:, :3])
             half = np.einsum("ijk,ik->ij", abs(axes), aabb[:, 3:])
-            gap = abs(center[:, None, :] - d.geom_xpos[rack]) - half[:, None, :] - m.geom_size[rack]
+            gap = abs(center[:, None, :] - d.geom_xpos[rack]) - half[:, None, :] - rack_half
             for i, j in np.argwhere(gap.max(axis=2) <= 0):
                 if mj.mj_geomDistance(m, d, int(robot[i]), int(rack[j]), 0.05, None) <= 0:
                     return False
@@ -418,7 +412,7 @@ class Station:
         start, rot = self.pose(arm)
         xyz = np.asarray(xyz if xyz is not None else start)
         lo, hi = (0.818, 0.98) if self.tabletop else (0.05, 1.8)
-        if not lo <= xyz[2] <= hi or np.linalg.norm(xyz - start) > 0.30:
+        if not getattr(self, "restock", False) and (not lo <= xyz[2] <= hi or np.linalg.norm(xyz - start) > 0.30):
             return dict(status="execution_failed", reason="outside_workspace")
         if quaternion_xyzw is not None:
             if abs(np.linalg.norm(quaternion_xyzw) - 1) > 0.01:
@@ -426,7 +420,7 @@ class Station:
             rot = Rotation.from_quat(quaternion_xyzw)
         q = self.ik(arm, xyz, rot)
         n = max(42, int(np.ceil(np.max(np.abs(q - self.goals[arm])) / 0.018)))
-        if n > 90:
+        if not getattr(self, "restock", False) and n > 90:
             return dict(status="execution_failed", reason="joint_travel")
         return self._drive(arm, q, gripper, n)
 
@@ -438,12 +432,34 @@ class Station:
             rot = Rotation.from_rotvec(rotation_vector_world) * rot
         return self.move_pose(arm, xyz + (dxyz or [0, 0, 0]), quaternion_xyzw=rot.as_quat(), gripper=gripper)
 
+    def _update_store_camera(self, camera):
+        """Cull offscreen PET visual meshes before drawing the dense aisle."""
+        model, data = self.model, self.data
+        cam = model.camera(camera).id
+        ids = np.flatnonzero((model.geom_group == 2) & (model.geom_type == mj.mjtGeom.mjGEOM_MESH))
+        local = (data.geom_xpos[ids] - data.cam_xpos[cam]) @ data.cam_xmat[cam].reshape(3, 3)
+        slopes = np.tan(np.deg2rad(model.cam_fovy[cam]) / 2) * np.array([4 / 3, 1])
+        # Pad each plane by the mesh bounding sphere. A centre outside the
+        # image alone does not imply the whole package is outside the view.
+        limit = model.geom_rbound[ids, None] * np.sqrt(1 + slopes**2)
+        culled = ids[(abs(local[:, :2]) + local[:, 2:] * slopes > limit).any(axis=1)]
+        option = mj.MjvOption()
+        option.geomgroup[5] = 0
+        try:
+            model.geom_group[culled] = 5
+            self.renderer.update_scene(data, camera=camera, scene_option=option)
+        finally:
+            model.geom_group[culled] = 2
+
     def rgb(self, camera):
         if camera not in CAMERA_NAMES:
             raise ValueError(camera)
         if self.renderer is None:
             self.renderer = mj.Renderer(self.model, height=480, width=640, max_geom=max(10000, self.model.ngeom + 100))
-        self.renderer.update_scene(self.data, camera=camera)
+        if getattr(self, "restock", False):
+            self._update_store_camera(camera)
+        else:
+            self.renderer.update_scene(self.data, camera=camera)
         if not self.tabletop:
             return self.renderer.render()
         scene = self.renderer.scene

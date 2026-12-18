@@ -45,7 +45,7 @@ uv run --no-project python -m pytest -q pear/tests/examples/test_hei*py
 ### Retail tools
 
 The [RGB tools](ari/views.py) and [typed dispatch](ari/dispatch.py) are shared by the inventory and motion programs.
-Tools are registered by capability. The mobile inspection station below exposes 16 operations.
+Tools are registered by capability. The mobile inspection station below exposes 17 operations.
 Suction runs in a separate vacuum fixture. No camera calibration tool is exposed.
 
 | Area | Calls | Behavior |
@@ -53,8 +53,10 @@ Suction runs in a separate vacuum fixture. No camera calibration tool is exposed
 | Observation | `state`, `image`, `show` | Read motor feedback on the station or hand state in planning. Capture a frame and optionally sample a pixel. Request a single full image or crop for the next turn. |
 | Vision | `segment`, `locate` | Find visible color marker polygons. Locate a unique visible SKU or specify its zero-based depth index within the tagged facings. |
 | Inventory | `get_planogram`, `get_inventory`, `get_sku`, `scan_sku` | Read the store plan, request raw carton RGB, request a prompted visual hint, or scan a selected facing from front RGB. |
+| Grasp geometry | `propose_grasps` | Return candidate poses for a caller-localized upright package without moving the robot. |
 | HEI motion | `move_pose`, `move_delta`, `set_gripper`, `home` | Move the selected arm or return it to the initial joint targets while keeping the gripper command. |
 | Mobile model | `move_base`, `set_lift` | Apply world-frame XY and yaw deltas or a lift height in mm. |
+| Single-bottle restocking | `recall`, `tune_segment`, `execute_segment` | Read a frozen hint, plan one interval and execute it once with automatic verification. Only available on RestockStation. |
 | Vacuum fixture | `set_suction` | Activate or vent one simulated cup in a standalone contact experiment. |
 | Completion | `finish` | Submit an inventory finding or end a motion episode. Independent checks decide acceptance. |
 
@@ -134,7 +136,7 @@ After transfer, opening with −1, withdrawal and visual verification, use
 The program can ground and offset a surface with move_pose target={query, camera, offset_xyz}.
 See [agent.py](agent.py) for the motion prompt and [schemas](ari/schemas.py) for argument constraints.
 
-Grounding matches red, blue and yellow in front RGB at four calibrated table sites. It returns surface XYZ and pixel coordinates or fails on ambiguity. It uses neither depth nor object state. This is a restricted color detector, with no MolmoPoint weights. Contact scoring, object poses and the grasp spring stay inside the simulation. Both wrist views are available to the policy. The wrist FOV and gripper calibration are simulated. No serial, network robot or VR bridge is activated.
+Grounding matches red, blue and yellow in front RGB at four calibrated table sites. It returns surface XYZ and pixel coordinates or fails on ambiguity. It uses neither depth nor object state. This is a restricted color detector, with no MolmoPoint weights. Contact scoring and object poses stay inside the simulation. Both wrist views are available to the policy. The wrist FOV and gripper calibration are simulated. No serial, network robot or VR bridge is activated.
 
 ## Collect and replay
 
@@ -151,7 +153,7 @@ uv run --no-project python -m examples.hei_rebot.dataset --out runs/sft runs/lef
 
 The dataset builder checks teacher metadata and code, resets each simulation, and compares replay receipts and full input including images. A single initial state cannot be repeated. Variant 0 goes to train and variant 1 to validation. Failed cells remain in subsequent context and are excluded from supervision. Raw events, turns, ledger, motor traces and verifier results stay in the episode directory. Motor arrays use [tick, measured/target, 18] with the upstream STATE_NAMES ordering. Each tick runs ten 2 ms physics steps. The fixed fixture and prompted motion heights make this a pilot for code generation and visual feedback.
 
-The simulation uses HEI's contact pads, kinematic arm tracking and a local implementation of the bilateral-contact spring capped at 12 N and 0.01 Nm. The object remains a free body. The spring releases on opening or displacement over 3 cm. Scoring requires bilateral lift over 35 mm, held transfer over 25 mm high, then release within 25 mm of the target center. For 15 ticks the cube must rest on any face within 1 mm position and 0.5 degree rotation drift, with table contact on at least 10 ticks. Only an explicit success claim plus the final physical score earns reward.
+HEI uses coupled dynamic fingers, free objects and kinematic arm tracking. Scoring requires bilateral lift over 35 mm, held transfer over 25 mm high, then release within 25 mm of the target center. For 15 ticks the cube must rest on any face within 1 mm position and 0.5 degree rotation drift, with table contact on at least 10 ticks. Only an explicit success claim plus the final physical score earns reward.
 
 Specify --memory PATH to read reviewed notes. Add --draft-tag TAG on collect to save a successful replay as an inbox draft. Review it before running `uv run --no-project python -m examples.hei_rebot.memory publish --root PATH --tag TAG --reviewed`. The dataset builder above expects a clean memory corpus. Keep validation episodes out of training memory.
 
@@ -172,7 +174,7 @@ FP8 deployment stack has not been qualified for training by this recipe.
 
 ### Student inference on saved shelf observations
 
-Use a local vLLM service on port 5599 with the Qwen checkpoint described above.
+Use the [existing vLLM service](../so_arm/QWEN_MTP.md#closed-loop-planner-and-visual-verifier).
 Pass an absolute checkpoint path so the student can read its quantization config
 even if the client runs in another directory. From the workspace root, with
 the HEI environment above, run the following against a fresh output path.
@@ -243,8 +245,7 @@ five trays, fixed cartons and cups, free standing and fallen products.
 The exporter compares robot and solver fields against the upstream physics
 builder, then checks product displacement after 500 substeps. This only tests
 static settling. HEI compensates robot gravity and suppresses coarse arm mesh
-collisions. The gripper uses bilateral contact, closure rate limiting and
-spring assistance updated at physics frequency. Actual mass, camera calibration,
+collisions. The gripper closes at a bounded rate without an object spring. Actual mass, camera calibration,
 motor response, VR cadence and shelf reach still require hardware measurements.
 
 The pilot above predates this change and used MuJoCo 3.3.7 with a simplified
@@ -275,21 +276,323 @@ The aisle layout is procedural. It has no surveyed registration to an entire sto
 The HEI model and onboard cameras come from the same simulator as the smaller fixtures.
 The viewer uses case 35 with three Coca-Cola bottles in the inspection lane and
 three in the stock carton. The 224 mm contour bottle reuses the local shelf photo
-and the existing cylindrical collision proxies. Its shape is approximate.
-The two adjacent racks use six levels of grouped facings based on IMG_0186.JPG (drinks.jpg). The 12 by 3 display has 24 original and 12 zero sugar bottles. These additional packaging variants are visual distractors only. The inspection and carton SKU sets are unchanged.
+and an estimated profile shared with the collision meshes. Inspection rows now use 90 mm pitch to clear the hanging tray.
+The two adjacent racks use six levels of grouped facings based on IMG_0186.JPG (drinks.jpg). The 12 by 3 display has 24 original and 12 zero sugar bottles. These facings use independent rigid bodies. The inspection and carton SKU sets are unchanged.
 [Steel shelves and scanned coffee and cereal packages](store_assets/README.md)
-are visual meshes. The first five decks align with the collision shelves.
-With seed 0 and case 35 there are 2,753 fixed display products, 12 movable shelf products
-and 30 movable carton products. Racks have contact geometry. Background merchandise
-is visual only. Vary `seed` for packing and labels and the scenario index for stock.
+use separate deck colliders for steel shelving and convex mesh contact for scanned products.
+The cross aisle includes a 12-crate fresh island, two checkout counters and
+four hinged cooler doors on two beverage bays. Five [Poly Haven produce meshes](store_assets/README.md)
+share textures across instances. Seeds rotate the six pairs of bins and vary fruit yaw.
+Screens, belts, crate walls, shelf rails and the room have fixed contact surfaces.
+The four cooler doors and their handles rotate about vertical hinges (0–90 degrees).
+Door masses, damping, fruit masses (180 g) and boxed goods (500 g) are estimates.
+The compact layout draws on [Walmart](https://corporate.walmart.com/news/2026/12/rapid-remodel),
+[ALDI UK](https://www.aldi.co.uk/corporate/property/typical-store-layout) and
+[FairPrice](https://www.fairpricegroup.com.sg/our-group/cheers-fairprice-xpress/).
+It represents one fictional shop. The Coca-Cola packaging still uses local photography.
+
+With seed 0 and case 35 there are 2,893 movable display products, 12 movable shelf products
+and 30 movable carton products. Each display item has a free joint and starts at rest with MuJoCo sleep enabled.
+Contact wakes products individually. Task and stock bottles remain awake for support scoring.
+The supermarket enables the HEI chassis and arm collision meshes against fixtures and products.
+The coarse wrist and wrist camera collide with fixtures while CAD fingers handle grasp contact.
+Prescribed base or joint trajectories can still drive through obstacles. Contact does not override
+commands or guarantee that tracking stops. The viewer is prerecorded. Vary `seed` for packing and labels and the scenario index for stock.
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.store_view --seed 0 --out _assets/runs/hei-retail-stock/viewer/supermarket.html
 ```
 
-Open `supermarket.html` in the local viewer. The 41-frame tour and six external views
+Open `supermarket.html` in the local viewer. The 41-frame tour and twelve external views
 are for inspection. The six robot frames show the three cameras before and after
 turning to the box. These are recorded views. The web controls do not drive the robot.
+
+### Parametric beverage geometry and physical measurements
+
+All retail layouts use [25 SKU profiles](scenes/cola.py) by default. The same SI
+dimensions generate revolved STEP solids (mm), display meshes and movable
+32-sided convex collision sections with mass distributed by exterior volume.
+Static aisle stock remains visual. [Exports](store_assets) include cola/zero
+(224 × 62 mm, 520 g), sprite (224 × 64 mm, 520 g), fanta (219 × 66 mm,
+525 g) and four can sizes (can, redcan, lager, qoo). These are nominal
+approximations, some shared across SKUs. Fanta uses a synthetic label.
+No threads, cavity, PET compliance or fluid motion. Exterior volume cannot be
+used as capacity. The large jug is a visual proxy with an undersized envelope.
+Images from earlier cylinder fixtures will differ on replay.
+
+Copy [the blank measurement sheet](configs/measurements.template.json) and
+keep only sampled SKUs. For each sealed product record at least three loaded
+mass readings in grams. Record [height above base, outside diameter] in mm
+at bottom (z=0), waist, shoulder, neck, cap and top, in increasing order.
+For each surface separately, use at least three [steady tangential pull N,
+normal load N] pairs using the same contact material and representative load.
+Test the base against a shelf sample and the sidewall against a single finger
+pad sample. Exclude rolling, tipping and the initial breakaway peak.
+The median force ratio sets effective sliding friction for that material pair.
+Explicit pairs bypass MuJoCo's default maximum mixing. Carton friction,
+torsional and rolling coefficients remain nominal.
+
+From the PEAR root, CAD dependencies are only needed for STEP export.
+
+```bash
+uv run --no-project --python 3.11 --with-requirements pear/examples/hei_rebot/configs/constraints.txt python -m examples.hei_rebot.export_cola runs/sprite.step --sku sprite
+uv run --no-project --python 3.11 --with-requirements pear/examples/hei_rebot/configs/constraints.txt python -m examples.hei_rebot.scenes.measurements readings.json --step-dir runs/measured
+```
+
+Use build("supermarket", products=load_products("readings.json")) with
+load_products from scenes.measurements. Missing SKUs retain nominal values.
+
+### HEI arm tracking
+
+The passive recorder needs the HEI protocol on PYTHONPATH. In an existing
+acquisition loop, log feedback at cycle k and the applied target for k to k+1.
+Use monotonic seconds, synchronized 18-channel STATE_NAMES dictionaries and
+arm angles in radians. The recorder never issues hardware commands.
+
+```python
+from examples.hei_rebot.robot.tracking import TrackingLog
+
+with TrackingLog("real.jsonl") as log:
+    for time_s, applied_target, feedback in synchronized_cycles:
+        log.record(time_s, applied_target, feedback)
+```
+
+```bash
+uv run --no-project python -m examples.hei_rebot.robot.fit_tracking real.jsonl --max-lag 10 > fit.json
+uv run --no-project python -m examples.hei_rebot.reach --sku cola --measurements readings.json --tracking fit.json --out runs/calibrated
+```
+
+Uniform sampling tolerance is 1%. For jittered 50 Hz recordings pass
+--resample-dt 0.02 to hold commands and interpolate feedback. Gaps longer
+than two periods fail. Excite every joint during both the first 70% and last
+30%. Each joint fits a delay and first-order response. Station(tracking_path="fit.json")
+requires all 12 held-out rollout errors to beat direct tracking. The delay is
+additional to a single update. Gains are converted to the 2 ms simulation step.
+The model prescribes arm positions and velocities. It does not identify
+torques, finger dynamics, base or lift. Without a fit, tracking is ideal.
+
+### DM4310 gripper
+
+All HEI Station, reach and restock episodes use contact only. Object springs,
+contact-triggered preload, payload feedforward and the noslip override have been removed.
+External force arrays must stay zero. Only the two finger joints on each hand are
+coupled. The separate suction experiment is outside this robot.
+
+[HEI position-force encoding](https://github.com/lipengdong/hei-rebot-lift/blob/dd2bf18f6704697530ea13adf55da66ffee019d3/software/lerobot-hei-rebot-lift/src/lerobot/motors/damiao_u2can/dm_can.py#L203-L224)
+sets a speed ceiling of 1000/100 rad/s and current limit of 500/10000 times
+the driver's power-on maximum. The [Seeed B601 DM BOM](https://github.com/Seeed-Projects/reBot-DevArm/blob/main/hardware/reBot_B601_DM/readme_zh.md#L111-L143)
+and HEI STEP (5-GEAR-1M16C, 2-RACK-1M) give pitch radius r = 8 mm.
+Shaft range −4.5 to 0 rad gives 36 mm travel per rack and 72 mm change in
+aperture. The upstream boxes left a 13.6 mm gap at zero. The current
+collision model uses the convex hull of each of the four HEI finger STL
+meshes distal to local z = 6.1 mm, excluding the rack. The inward face
+at |x| = 19.8275 mm tapers from 39.21 mm wide to a narrow tip at z =
+70.91 mm. With 19.8 mm joint offsets the nominal faces overlap by 0.055 mm
+at zero. There is no separately identified fingertip rubber solid in the
+assembly. Friction (3, .05, .005) and compliance remain uncalibrated proxies.
+The trace opening column measures one rack's travel in metres.
+
+[Controller](robot/gripper.py) uses a proportional position loop, speed clamp,
+proportional speed loop and symmetric current saturation every 2 ms.
+Output torque = signed phase current × output Kt, including the reducer once.
+Each rack receives opposite force of magnitude efficiency × |torque| / (2r).
+This predicts balanced static pad force. Individual transient contact forces
+depend on constraints and geometry. reach trace.csv records commanded phase A,
+output Nm, closing force per rack N and both measured contact normals N at 50 Hz.
+restock controls.npz gripper contains signed rack forces in N.
+
+The [V1.2 manual mirror](https://wiki.aifitlab.com/damiao-docs/dm-j4310-2ec-v12-motor-instruction-manual)
+provides a proxy at 24 V. Assume Imax equals peak phase current 20 A and
+approximate output Kt by rated 3.5 Nm / 4.9 A. The Seeed BOM lists V4.
+Firmware, phase-current convention, inertia, gains, zero offset and losses
+are unverified. Ideal efficiency yields 1 A, 0.714 Nm, 44.64 N per finger.
+These limits are simulation assumptions. The actual current may be lower.
+
+Use --drive with a JSON object of Drive fields for reach or restock.
+For static calibration, supply readings.json with imax_a from the driver
+and rows containing at least three distinct positive closing phase currents.
+Each row is [measured phase A, independent gearbox output torque Nm,
+single compression load cell N between parallel pads] at steady state,
+zeroed and within the linear operating range. Supply current and commanded
+limit do not substitute for measured phase current. A load cell alone identifies
+only the combined gain. The fit assumes zero intercept and reports in-sample
+residuals. Validate with separate readings. Dynamic gains remain nominal.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.robot.fit_gripper readings.json --out drive.json
+uv run --no-project python -m examples.hei_rebot.reach --drive drive.json --driver-limits --out runs/bench-cola
+```
+
+### Read-only grasp proposals
+
+[The planner](robot/grasps.py) borrows candidate generation and perturbation
+testing from [Dex-Net 2.0](https://arxiv.org/abs/1703.09312). It uses the
+nominal upright axisymmetric package profiles, without depth, learned GQ-CNN
+weights or simulator object state. The caller supplies a known SKU and estimated
+world bottom center in metres. Passing a pixel coordinate is invalid. The
+station provides its configured pad force limit. No grasp prompt or macro is
+installed. Proposals do not restrict the order of restocking actions.
+
+Example bounded cell for a general motion station with an already localized
+target. This example assumes the base, lift and arm are in range.
+
+```python
+p = robo.propose_grasps(sku="cola", bottom_xyz=[0.50,0.23,0.40], approach="top", top_k=2)
+if p["count"] > 0:
+    g = p["candidates"][0]
+    robo.set_gripper(arm="left", gripper=-1)
+    robo.move_pose(arm="left", xyz=g["pre_xyz"], quaternion_xyzw=g["quaternion_xyzw"])
+    robo.move_pose(arm="left", xyz=g["xyz"], quaternion_xyzw=g["quaternion_xyzw"])
+    robo.set_gripper(arm="left", gripper=1)
+    robo.move_delta(arm="left", dxyz=[0,0,0.03])
+```
+
+The caller verifies the lift separately. `contact_xyz` is the intended midpoint
+between contacts. `xyz` and `pre_xyz` are TCP targets. `width_m` is the expected
+contact diameter, not a motor command. With yaw_rad=0, top points down and
+side points toward −Y. Yaw rotates about world Z. The default auto mode
+ranks both approaches and prefers lateral access in a tie. top_k is 1–3.
+Optional obstacles are up to 32 world boxes [xmin,ymin,zmin,xmax,ymax,zmax]
+excluding the target. An expanded open-jaw box sweeps the straight approach.
+Missing boxes leave clutter unchecked. Actual joint interpolation, IK, wrist
+clearance and final stability require downstream validation.
+
+The planner evaluates parallel bands, rejects wider intervening features on
+top insertion and checks width and static friction. `passed` counts combinations
+of ±2 mm or zero height and centering errors and assumed friction 0.2, 0.4,
+0.6 (27 combinations). Nominal centered contact at 0.4 must pass. The count
+does not predict success probability, torque stability or measured normal
+forces. A valid call with no feasible candidate returns count=0.
+
+In `_assets/runs/hei-proposals-aiAyZQ` four first-choice top heights were
+tested with the privileged driver-limited reach probe, using its own XY and
+a 170 mm descent. Final rises for cola, sprite and fanta were 216.79,
+216.75 and 217.38 mm. Without wall input the red can hit the carton.
+With the left wall supplied the API rejects that case and preserves all three
+bottle TCP targets. Of 25 catalog entries 17 returned a top candidate at that
+location. Only those four heights were physically probed.
+
+### CAD finger contact experiments
+
+From the PEAR root with the HEI environment above, run the following.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.reach --driver-limits --out runs/jaw/neck
+uv run --no-project python -m examples.hei_rebot.reach --driver-limits --approach-z .417 --out runs/jaw/shoulder
+uv run --no-project python -m examples.hei_rebot.reach --driver-limits --prescribed --out runs/jaw/prescribed
+uv run --no-project python -m examples.hei_rebot.evaluation.height_sweep --out runs/jaw/bench
+uv run --no-project python -m examples.hei_rebot.restock --out runs/jaw/restock
+uv run --no-project python -m examples.hei_rebot.visualization.grasp runs/jaw neck shoulder prescribed bench/{neck,shoulder,middle,lower} restock
+```
+
+Open runs/jaw/grasp.html locally. The nominal cola outline is an upright
+reference. Contact and force arrows use world axes relative to the package
+origin. The CSV stores every active contact at solver time before the next
+forward computation. Positions are in metres, n and t are normal and
+tangential forces on the package in N, v is jaw minus package point velocity,
+s followed by an axis denotes its tangential component in m/s and u is
+the unit normal. The first column is seconds. The peak downward load sums
+max(0, −nz) across contacts per step before taking the maximum. Opposing
+forces never cancel this diagnostic. Zero contacts cannot establish a grasp.
+
+For the top pick probe, --approach-z sets world TCP height in metres at
+the −480 mm lift command. At .430 the final descent to −650 mm targets a
+260 mm TCP above ground. The tip reaches the neck ring. The arm and lift
+track native MuJoCo actuator targets from descent onwards. --prescribed
+restores pose overwrites for comparison. The separate reach transfer
+modes (--place, --open-bay, --straight) and tracking-log mode retain their
+prescribed paths. --driver-limits uses the HEI lift command profile.
+--dt selects .002, .001 or .0005 s. --ratio sets elliptic impratio (default
+10). --firm selects pad solref .004 1 and solimp .99 .999 .001 .5 2,
+including explicit pairs. The default is .01 1 and .90 .95 .001 .5 2.
+
+Nominal single-case results in `_assets/runs/hei-jaw-v1`, relative to spawn.
+The solver sweep uses the same driver-limited top pick and final 0.5 s hold.
+
+| dt (ms) | Default lift (mm) | Firm lift (mm) |
+|---|---:|---:|
+| 2 | 216.800 | 221.121 |
+| 1 | 216.798 | 221.120 |
+| 0.5 | 216.782 | 221.099 |
+
+At 2 ms the neck trial peaked at 0.000485 N downward. The shoulder trial
+reached 207.895 mm with 43.59 N downward. With prescribed poses at the neck
+the peak rise was only 3.02 mm. Setting impratio back to 1 with native
+actuators lost the bottle after 171.51 mm. Keep the original compliance
+until the pad is measured.
+
+Height sweep uses an isolated 400 mm stand and horizontal open-jaw starts
+because the 160 mm carton wall blocks lower grasps. Targets are millimetres
+above the support. These evaluate closure and lift only.
+
+| Target | Final rise (mm) | Peak downward (N) |
+|---|---:|---:|
+| Neck 196 | 205.405 | 42.569 |
+| Shoulder 176 | 189.436 | 55.918 |
+| Middle 122 | 208.913 | 0.0218 |
+| Lower 45 | 196.458 | 13.273 |
+
+The historical accelerated restock script used .419 m at −480 mm, descended to
+−637 mm and settled for 0.6 s before closing. The initial .417 m trial
+without that pause failed the original stability test. In restock3 all five
+checks passed with 1.438 mm slot error and 0.009171 N peak downward load.
+The nominal regression test checks <0.01 N, not mathematical zero. The
+same sweep failed stability at .420 and .421 m. No robustness or hardware
+success estimate follows from this run.
+
+### Historical rectangular pads
+
+In _assets/runs/hei-dm4310 the nominal cola probe rose 106.55 mm with accelerated
+lift and 1.16 mm with driver limits, relative to spawn. Both lost the bottle.
+The restock script lost contact at test_lift after 94.02 mm peak rise.
+Peak applied external force was zero in each run.
+
+### Historical floor-carton baseline before DM4310
+
+The retired controller used contact-triggered preload. --cylinders selects
+the old sparse cola geometry with the current controller.
+The fixed pick trajectory requires two pads and 20 cm lift after a 0.5 s hold.
+Nominal MuJoCo 3.5.0 runs in _assets/runs/hei-contact-v2 used one identical
+carton slot per SKU, no motor fit and noslip_iterations=0.
+
+| SKU | Peak rise (mm) | Result |
+|---|---:|---|
+| cola | 21.47 | slipped |
+| sprite | 26.58 | slipped |
+| fanta | 19.24 | slipped |
+| redcan | 0.80 | no bilateral contact |
+| can | 0.84 | no bilateral contact |
+
+All five had zero injected force. The assisted cola control reached 225.89 mm
+with 10.11 N peak applied force. The cylinder control slipped at 28.41 mm.
+The separate straight-route CAD cola run lost contact during lift at 13.72 mm
+peak. The two shorter cans share the bottle approach height in this control.
+These fixtures test a fixed controller, with no real-world calibration or policy inference.
+
+### Public HEI settings control
+
+[HEI hardware](https://github.com/lipengdong/hei-rebot-lift/tree/dd2bf18f6704697530ea13adf55da66ffee019d3/hardware)
+provides the BOM and assembly STEP. MuJoCo continues to load the upstream
+URDF. See [driver defaults](https://github.com/lipengdong/hei-rebot-lift/blob/dd2bf18f6704697530ea13adf55da66ffee019d3/software/lerobot-hei-rebot-lift/src/lerobot/robots/hei_rebot_lift/config_hei_rebot_lift.py)
+and [simulation profile](robot/driver.py).
+
+```bash
+uv run --no-project python -m examples.hei_rebot.reach --driver-limits --sku cola --out runs/driver-cola
+```
+
+This comparison checks the probe's left-arm IK against the software limits
+and replaces the accelerated lift trajectory with the nominal position loop.
+The 10 mm/rev lead and 18 rad/s limit imply 28.65 mm/s. The controller
+updates every 17 physics steps (34 ms, host ceiling 30 Hz), starting at rest,
+with an ideal shaft response, 30 rad/s² acceleration bound and 1 mm tolerance.
+The approach peaks at 0.9 rad/s, below all six limits. Chassis tracking stays
+prescribed. Arm KP_APR, ACC and DEC remain reference values.
+
+In hei-contact-v2/driver-cola the 51.298 s simulation failed the hold.
+At 38.44 and 39.88 s both pads contacted the bottle. Over that interval
+the lift advanced 23.0 mm while the object center rose only 0.018 mm.
+The initial free-body settling shift accounts for almost all the reported
+0.86 mm peak relative to spawn. No hardware observations were used.
 
 ### Visual stock and the FastSAM-x interface
 
@@ -329,7 +632,7 @@ image shows the full carton with the candidate outlined. In motion programs it s
 the live front view. `get_inventory()` requests an unmarked carton photo and reports
 unknown when there is no snapshot. Request only one focus image per turn.
 
-- [ ] **Deployment TODO for `get_inventory()`** Integrate the SKU classifier on
+- [ ] **Deployment task for `get_inventory()`** Integrate the SKU classifier on
   product regions from the real carton camera. Supply candidate SKUs and confidence
   alongside the image so the policy can judge available stock. Keep uncertain
   matches unknown and exclude simulator counts and lot IDs from policy inputs.
@@ -402,7 +705,6 @@ the CLI response and includes only accepted rows in SFT. The optional HTML inclu
 uv run --no-project python -m examples.hei_rebot.stock_teacher --layout supermarket --seed 0 runs/stock 2 14 7 18 0 11 3 15 6 19
 uv run --no-project python -m examples.hei_rebot.stock_dataset runs/stock runs/stock-sft --viewer runs/stock-sft
 uv run --no-project python -m examples.hei_rebot.reach --out runs/reach
-uv run --no-project python -m examples.hei_rebot.reach --no-assist --out runs/reach-control
 uv run --no-project python -m examples.hei_rebot.reach --place --out runs/place
 ```
 
@@ -445,20 +747,157 @@ The placement probe uses privileged object locations and moves the simulated bas
 Its outcomes are separate from logical replay. The suction module tests an idealized
 standalone cup. It is not a tool on the stock HEI robot.
 
+### Single-bottle restocking with Python cells
+
+Run from the workspace root in the HEI environment. Use fresh output directories.
+[Single-bottle restocking](restock.py) defaults to local Qwen3.8-27B-FP8, MTP-3,
+thinking off. Start the [loopback service](../so_arm/QWEN_MTP.md) first. Use
+`--port` to change port 5599. A model error ends the run with diagnostic files.
+The runner never switches to Astra or a script on failure.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.restock --out runs/cola
+uv run --no-project python -m examples.hei_rebot.restock --registration-mm 18 --out runs/cola-bias
+uv run --no-project python -m examples.hei_rebot.restock --script --upper-z 1.20 --episode-seed 0 --slot-y-mm 130 --out runs/cola-transfer
+```
+
+The default Qwen policy and offline `--cells file.json` (a list of Python strings)
+receive a work order with SKU, carton row/column and shelf XY, measured and target
+motor channels, control ticks, three RGB views and public tool feedback. They can
+request a crop, segmentation, CAD grasp proposals and individual motion commands.
+The evaluator keeps object poses, contacts, named trajectories and scores private.
+
+Choose one controller per run. The two explicit Astra modes send observations
+to GPT-6.3-Astra medium via Codex CLI.
+
+- `--teacher-sft` uses the Qwen interface. Only physically successful episodes with
+  a matching success claim can export `sft.jsonl`. Each row pairs the original
+  request with the teacher's Python code. Failed cells are excluded.
+- `--teacher-data` uses privileged diagnostics and named segments. Replay these
+  cells with `--cells file.json --replay-teacher`. Privileged trajectories are
+  excluded from student export.
+- `--script` runs a deterministic diagnostic controller with host verification
+  and retry logic. Demo and motion memory references are privileged.
+
+The default task requests Coke375 in the [mixed supermarket aisle](http://127.0.0.1:5187/coke375-tour.html#aisle)
+(`supermarket`, `retail_pet=True`, scene seed 0). The embedded pick clip and older 520 g
+trials use different scenes. Their outcomes do not establish success in this aisle.
+
+Each episode independently samples the starting chassis X (−300 to −50 mm) and
+Y (−75 to 275 mm), a matching bottle already in the carton, and
+the target Y (−160 to 160 mm) on the middle shelf. Coordinates use a 1 mm grid.
+Yaw stays zero, shelf X stays at 535 mm, and height comes from the shelf and
+bottle. Sampling is with replacement. Selecting the same bottle twice is valid.
+The task names the selected bottle. Observations, contact logs, motion anchors
+and the independent score all refer to that bottle. Motion memory is scoped
+to the source bottle in this version.
+
+The runner writes `episode.json` before the first decision and copies it to
+`report.json` under `episode`. Reuse its `seed` with `--episode-seed` to reproduce
+the task draw in the same scene. The top-level `report.json` seed is the scene seed.
+An explicit `--slot-y-mm` overrides just the destination. Repeat that override
+when replaying a run that used it. Replaying the draw does not fix model output.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.restock --episode-seed 732142759 --out runs/cola-repeat
+```
+
+Set `--sku` to a RetailMJCF product key or `random`. Reuse the selected SKU
+and episode seed to reproduce the draw. Keep `--scene-seed` (display layout)
+and `--upper-z` (upper shelf height in metres, 0.90–1.22, default 0.92) fixed
+between comparisons. The middle shelf stays at 0.50 m. A seed-0, slot Y 130 mm
+Coke375 trial with only two carton bottles and the local fixture hit the upper
+shelf at 0.92 m. At 1.20 m the same motion passed all five physical checks.
+This is an isolated clearance test, not a full supermarket success rate.
+
+Restock uses actuator commands after reset. The planar traction limits of 25 N
+per axis and 4 Nm yaw torque are estimates. A contact can stop the chassis short.
+The next relative movement starts at the measured pose. The control archive
+includes `base_velocity` and `base_force`, and the trace contains measured poses.
+
+#### Privileged reference and diagnostic runs
+
+A segment name is a string argument. For example, a cell can use an available
+demonstration and a parameter hint as follows.
+
+```python
+h = robo.recall(segment="insert")
+p = robo.tune_segment(segment="insert", reference=h["reference"],
+                      speed_scale=h["speed_scale"], offset_xyz=h["offset_xyz"])
+if p["status"] == "ready":
+    r = robo.execute_segment(plan_id=p["plan_id"])
+```
+
+A new plan or motion invalidates the old plan. A cell may chain several calls.
+New camera views arrive on the next turn. It can compare `object_mm` and
+`slot_mm` in `robo.state()["restock"]` and choose a revised total offset in metres.
+The live model receives no correction vector, prescribed next action or score.
+The single-segment reference named `script` is available to privileged controllers.
+The offline controller selected by `--script` uses detailed host receipts and
+fixed retry logic for comparison. See the [walkthrough](../../knowledge/hei_task_loop.md).
+
+The online segment sequence is a suggestion. The model can repeat completed
+segments and adjust alignment based on the latest measurements. `completed`
+contains each successfully completed name once. A new miss removes that
+name. `retries_used` records executed corrections without imposing a retry cap.
+Raw base, lift, arm and gripper calls do not inherit a task stage. For example,
+`robo.set_gripper(arm="left", gripper=-1)` opens the gripper without a withdrawal.
+The framework records fixture overlap, contact loss and support without blocking
+motion or stopping the episode on those grounds. Underlying actuator and IK
+limits still apply. See the [rule inventory](../../knowledge/hei_sim2real_rules.md).
+
+Restock has no episode-wide cell or physics-step cap. Repeated observations or
+rejected plans may keep requesting the model until interrupted. This also applies
+to explicit teacher collection. Interrupting while waiting for the model saves
+completed actions and re-raises the interrupt. The last request may have no reply.
+Individual cells and STT resampling remain bounded.
+The simulation advances by 2 ms per physical step. The four transferable
+intervals are clear_carton, align, insert and lower. Offsets are in metres, XY for
+carriage and Z for lift, up to 30 mm per axis. Nominal speed scale is 1.
+The named `release` reference includes opening, withdrawal and a 2.5 s observation.
+The model can keep acting after release. Any new motion invalidates the previous
+score. `finish` ends the episode even when the model claims success too early.
+Passing requires a complete 250-sample window that satisfies all five checks.
+Compare `claim`, `physical_success` and `claim_matches_physics` in `report.json`.
+Overall success requires a success claim and a physical pass. The online log
+`requests.jsonl` contains images and prompts. Qwen replies are recorded before
+parsing in `responses.jsonl`, and teacher responses live under `astra/`.
+
+To exercise numeric memory with a controlled 18 mm shelf-depth calibration error,
+use the explicit script control with two distinct development slots, then freeze
+the file by omitting `--develop`. Use `--teacher-data` for privileged online adjustments.
+Only a successful correction and a second successful episode using it can publish
+an active version. A failed development use disables it. Evaluation is read-only.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --registration-mm 18 --slot-y-mm 130 --memory runs/params.json --develop --out runs/discover
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --registration-mm 18 --slot-y-mm 134 --memory runs/params.json --develop --out runs/confirm
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --registration-mm 18 --slot-y-mm 142 --memory runs/params.json --out runs/frozen
+```
+
+Exit status 1 denotes an unsuccessful episode. Check `report.json` for the
+physical verdict, `events.json` for stage evidence, `ledger.json` and `turns.json`
+for calls and code, and `memory.json` for actual parameter use. `trace.csv` samples
+every ten substeps. `controls.npz` stores the arm and lift targets, finger forces,
+right-arm and gripper channels (`right_arm_gripper`),
+and the terminal window in support, release, upright, in-slot, linear speed and
+angular speed order. `attempts.json` stores measured transfer paths.
+`segments.json` exports only commanded robot paths from successful, unretried
+intervals of a successful run. An interrupted or corrected interval stays diagnostic.
+
 ### Recorded pilot and motion replay
 
 The 40 medium-effort decisions in `_assets/runs/hei-stock-medium` yielded 72 inventory
 transfers across 20 training and 20 validation examples in `_assets/runs/hei-stock-sft`.
 This measures replay of constrained decisions on four product/layout groups. The
-teacher did not command the motors. Expiry recognition and unassisted shelf execution
+teacher did not command the motors. Expiry recognition and teacher-controlled shelf execution
 remain unverified.
 
 For a separate controller experiment, the straight route adds two prescribed chassis
 translation joints so contact dynamics see base velocity. It first clears the carton
 laterally. Both straight and open-bay experiments raise the upper shelf to 1.31 m.
 The baseline --place uses the original 0.92 m upper shelf. Use the default solver for
-the recorded straight run. The optional --noslip and --release-offset change physics
-and release height respectively and must be reported separately.
+the recorded straight run. Report --release-offset separately when changing release height.
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.reach --straight --out runs/straight
@@ -470,3 +909,38 @@ and spring assistance. It achieved shelf contact, release, upright pose and slot
 accuracy. Final half-second peak linear and angular speeds of 0.01389 m/s and
 0.13094 rad/s exceeded 0.01 m/s and 0.10 rad/s. The probe failed the stability
 criterion and is excluded from the teacher positives.
+
+## RetailMJCF 2 bottles
+
+Keep the package at `robotics/_assets/RetailMJCF 2`, including its catalog and per-SKU directories.
+Run from the configured HEI environment using the same MuJoCo 3.5.0 setup as above.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.retail --layout retail_mjcf --compact --out _assets/runs/hei-retail-mjcf-v1
+uv run --no-project python -m examples.hei_rebot.reach --sku Coke375 --driver-limits --approach-z 0.423459 --out _assets/runs/hei-retail-mjcf-v1/pick375
+```
+
+The opt-in layout uses five shelves three bottles deep (189 bottles) and 12 loose bottles in the floor carton.
+Use `build("retail_mjcf")` for simulation. Each instance has an independent free joint.
+The importer shares meshes and textures by SKU, shifts geometry and inertia together to a mid-height body frame,
+and keeps the package's estimated mass, contact settings and 32 hulls per bottle. The HEI solver still runs at 2 ms.
+After recalibration restart the process to refresh cached geometry.
+
+Use catalog IDs verbatim with `robo.propose_grasps(sku="Coke375", bottom_xyz=bottom, approach="top")`.
+Supply a world-frame bottom estimate and visible obstacles. The scorer approximates the hulls with a rotational
+envelope sampled at 1 mm and rounded outward to 0.5 mm. Local slopes and noncircular sections can differ.
+Only simulation uses the full collision meshes. The separate reach probe uses known XY and a sparse fixture
+with 3 × 4 mixed stock. The example adds 0.170 m of carriage travel to the candidate TCP z for the default
+pick trajectory. Its success measures a two-finger lift and hold, without testing perception or shelf placement.
+
+For a mixed supermarket, use `build("supermarket", mobile=True, retail_pet=True)`.
+This variant uses a 12-bottle RetailMJCF carton and keeps the central pick lanes clear.
+The 70 mm background slots use Coke375 and two 500 ml Fanta variants with the same mass, inertia and 32 collision hulls per bottle as the carton. Cans and other products remain mixed in.
+It does not use labeled inspection scenarios. The default inspection layout is unchanged.
+
+```bash
+uv run --no-project python -m examples.hei_rebot.store_view --retail-pet --out _assets/runs/hei-retail-mjcf-v1/supermarket.html
+```
+
+Add `--pick-replay _assets/runs/hei-retail-mjcf-v1/pick375/Coke375.mp4` to embed
+the separately rendered pick experiment in the offline tour when the MP4 is available.

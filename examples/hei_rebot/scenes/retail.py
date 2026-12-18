@@ -11,8 +11,10 @@ from PIL import Image, ImageOps
 
 from ..resources import ASSETS as WORKSPACE_ASSETS
 from ..resources import FIXTURES
-from ..sim import URDF
-from ..supermarket import DRINKS, add_supermarket
+from ..robot.gripper import cad_fingers, couple
+from ..sim import PREFIX, URDF
+from ..supermarket import DRINKS, add_package_mesh, add_supermarket
+from . import cola, retail_mjcf
 from .geometry import WHITE, box
 
 ASSETS = WORKSPACE_ASSETS / "datasets/hei-retail"
@@ -46,7 +48,6 @@ LABELS = {
     "lager": (1488, 1531, 1565, 1651),
     "juice": (1292, 2207, 1340, 2332),
 }
-CANS = {"beer", "can", "redcan", "orange", "qoo", "pinkcan", "lager"}
 COLORS = {
     "cola": (0.18, 0.055, 0.03),
     "sprite": (0.04, 0.71, 0.26),
@@ -94,13 +95,55 @@ def label_mesh(spec, key, r, h):
     )
 
 
-def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=False, seed=0):
+def _measured_pair(spec, geom, other, mu):
+    # A pair overrides MuJoCo's max friction rule for this material pair only.
+    # Preserve the original HEI solver parameters, summed margins and rolling friction.
+    twist, roll = np.maximum(geom.friction, other.friction)[1:]
+    spec.add_pair(
+        geomname1=geom.name,
+        geomname2=other.name,
+        condim=6,
+        solref=geom.solref,
+        solimp=geom.solimp,
+        margin=geom.margin + other.margin,
+        friction=[mu, mu, twist, roll, roll],
+    )
+
+
+def build(
+    layout,
+    assets=ASSETS,
+    fixtures=FIXTURES,
+    *,
+    inspection=None,
+    mobile=False,
+    seed=0,
+    products=None,
+    cad=True,
+    bench=False,
+    retail_pet=False,
+    upper_z=0.92,
+):
+    if retail_pet and (layout != "supermarket" or inspection is not None):
+        raise ValueError("Mixed PET supermarket requires its own carton and no inspection labels")
+    if not cad and (products is not None or layout != "sparse"):
+        raise ValueError("Cylinder control only available for nominal sparse probe")
+    if products is not None and products.keys() - cola.PRODUCTS.keys():
+        raise ValueError("Unknown SKU")
+    catalog = cola.PRODUCTS if products is None else cola.PRODUCTS | products
     if mj.__version__ != "3.5.0":
         raise RuntimeError("HEI requires MuJoCo 3.5.0 for retail scenes")
-    if layout not in (*LAYOUTS, "supermarket"):
+    if layout not in (*LAYOUTS, "supermarket", "retail_mjcf"):
         raise ValueError(layout)
     settings = json.loads(fixtures.read_text())
-    cfg = settings["drinks" if layout == "drinks" else "pegboard"]
+    cfg = settings["drinks" if layout in ("drinks", "retail_mjcf") else "pegboard"]
+    if upper_z != 0.92:
+        if not retail_pet or not 0.90 <= upper_z <= 1.22:
+            raise ValueError("Mixed PET upper shelf height must be 0.90 to 1.22 m")
+        delta = upper_z - cfg["levels"][2]
+        cfg["levels"][2] = upper_z
+        cfg["trays"] = [(y, z + delta) for y, z in cfg["trays"]]
+        cfg["height"] += delta
     supply = settings["supply"]
     spec = mj.MjSpec.from_file(str(URDF))
     for setup in [
@@ -112,8 +155,9 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
     ]:
         setup(spec)
     physics._configure_environment_contacts(spec, 1.0)
+    cad_fingers(spec, URDF.parents[1] / "meshes", PREFIX.values())
     physics._add_robot_position_actuators(spec, 18.0)
-    # Preserve upstream pad and actuator definitions. Replace the debug props.
+    # Replace the debug props.
     for name in ["hei_table", *(o.body_name for o in scene.GRASPABLE_OBJECTS)]:
         spec.delete(spec.body(name))
     env = spec.worldbody.add_body(name="retail_fixture")
@@ -134,8 +178,9 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
     box(env, [back, 0, height / 2], [0.016, width, height])
     for y in np.linspace(-width / 2, width / 2, cfg["bays"] + 1):
         box(env, [back - 0.02, y, height / 2], [0.05, 0.022, height])
-    for z in cfg["levels"]:
-        box(env, [x + depth / 2, 0, z - 0.012], [depth, width, 0.024])
+    shelves = []
+    for i, z in enumerate(cfg["levels"]):
+        shelves.append(box(env, [x + depth / 2, 0, z - 0.012], [depth, width, 0.024], name=f"shelf_top_{i}"))
         box(env, [x - 0.004, 0, z - 0.02], [0.009, width, 0.038], GREEN)
         box(env, [x - 0.010, 0, z - 0.004], [0.004, width, 0.004], (0.53, 1, 0.62, 1), False)
     # A repeated geometric dot pattern shows the peg grid without thousands of colliders.
@@ -160,43 +205,84 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
         for direction in [-1, 1]:
             box(env, [back - 0.085, y + direction * 0.10, z + 0.026], [0.15, 0.008, 0.055])
     photos = {}
-    for source in ("drinks", "pegboard"):
+    for source in () if layout == "retail_mjcf" else ("drinks", "pegboard"):
         with Image.open(assets / (source + ".jpg")) as photo:
             photos[source] = ImageOps.exif_transpose(photo).convert("RGB")
     created = set()
     count = 0
 
-    def item(key, px, py, z, fallen=False, stock=False):
+    sections = {}
+
+    def prepare(key, package):
+        if key != "fanta":
+            label_texture(spec, key, photos)
+        add_package_mesh(spec, key, package)
+        created.add(key)
+
+    def contacts(key, package):
+        if key not in sections:
+            sections[key] = []
+            for i, section in enumerate(package.convex_sections()):
+                mesh = f"{key}_section_{i}"
+                spec.add_mesh(name=mesh, uservert=[v for point in package.rings(section) for v in point])
+                sections[key].append((mesh, package.volume(section) / package.volume()))
+        return sections[key]
+
+    imported = []
+    displays = []
+
+    def item(key, px, py, z, fallen=False, stock=False, *, display="", yaw=0):
         nonlocal count
-        can = key in CANS
+        if key not in catalog:
+            if not cad or fallen:
+                raise ValueError("Imported bottles require upright CAD placement")
+            count += 1
+            prefix = "hei_object_stock_" if stock else "hei_object_"
+            if display:
+                displays.append((key, display, px, py, z, yaw))
+            else:
+                imported.append((key, f"{prefix}{key}_{count}", px, py, z))
+            return
+        can = key in cola.CANS
         r, h, mass = {
             "jug": (0.054, 0.322, 4.1),
             "large": (0.043, 0.302, 1.55),
             "qoo": (0.027, 0.105, 0.25),
             "spring": (0.028, 0.175, 0.32),
         }.get(key, (0.031, 0.144, 0.34) if can else (0.031, 0.224, 0.52))
+        package = catalog[key]
+        if cad:
+            r, h, mass = package.radius, package.height, package.mass
         label_h = h * (
             0.86 if can else 0.69 if key in {"pink", "green", "yellow", "coffee", "water", "brown", "juice"} else 0.41
         )
         if key not in created:
-            label_texture(spec, key, photos)
-            label_mesh(spec, key, r, label_h)
-            created.add(key)
+            if cad:
+                prepare(key, package)
+            else:
+                label_texture(spec, key, photos)
+                label_mesh(spec, key, r, label_h)
+                created.add(key)
         count += 1
         name = ("hei_object_stock_" if stock else "hei_object_") + f"{key}_{count}"
+        if display:
+            name = "hei_object_" + display
         body = spec.worldbody.add_body(
             name=name,
             pos=[px, py, z + (0.001 + r if fallen else 0.001 + h / 2)],
-            quat=[0.70710678, 0.70710678, 0, 0] if fallen else [1, 0, 0, 0],
+            quat=[0.70710678, 0.70710678, 0, 0] if fallen else [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)],
         )
         body.add_freejoint(name=name + "_free")
+
+        if layout == "supermarket":
+            body.sleep = mj.mjtSleepPolicy.mjSLEEP_INIT if display else mj.mjtSleepPolicy.mjSLEEP_NEVER
 
         def cyl(radius, length, center, color, weight=0):
             g = body.add_geom(
                 type=mj.mjtGeom.mjGEOM_CYLINDER,
                 size=[radius, length / 2, 0],
                 pos=[0, 0, center],
-                rgba=[*color, 0 if contour else 1],
+                rgba=[*color, 1],
                 mass=weight,
                 contype=0,
                 conaffinity=0,
@@ -204,8 +290,26 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
             if weight:
                 physics._enable_contact(g, friction=(1.0, 0.02, 0.002), condim=6)
 
-        contour = layout == "supermarket" and key == "cola"
-        if can:
+        if cad:
+            for mesh, fraction in contacts(key, package):
+                g = body.add_geom(
+                    name=f"{name}_{mesh}",
+                    type=mj.mjtGeom.mjGEOM_MESH,
+                    meshname=mesh,
+                    pos=[0, 0, -h / 2],
+                    rgba=[0, 0, 0, 0],
+                    mass=mass * fraction,
+                )
+                physics._enable_contact(g, friction=(1.0, 0.02, 0.002), condim=6)
+                if package.friction is not None:
+                    for shelf in shelves:
+                        _measured_pair(spec, g, shelf, package.friction)
+                if package.pad_friction is not None:
+                    for prefix in PREFIX.values():
+                        for finger in "LR":
+                            pad = spec.geom(f"{prefix}_end_link_{finger}_finger_contact_pad")
+                            _measured_pair(spec, g, pad, package.pad_friction)
+        elif can:
             cyl(r, h, 0, (0.67, 0.69, 0.7), mass)
             cyl(r * 0.94, 0.003, h * 0.5, (0.45, 0.47, 0.5))
         else:
@@ -225,18 +329,28 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
             cyl(0.016, 0.017, 0.5 * h - 0.0075, cap)
         body.add_geom(
             type=mj.mjtGeom.mjGEOM_MESH,
-            meshname="store_cola" if contour else key,
-            material="store_cola" if contour else key,
+            name=display,
+            meshname="store_" + key if cad else key,
+            material="store_" + key if cad else key,
             contype=0,
             conaffinity=0,
             mass=0,
-            pos=[0, 0, -h / 2 if contour else 0 if can else -0.01 * h],
+            pos=[0, 0, -h / 2 if cad else 0 if can else -0.01 * h],
         )
 
-    if layout == "drinks":
+    if layout == "retail_mjcf":
+        skus = list(retail_mjcf.catalog())
+        # Tall bottles fit below the first two shelves or on the top deck.
+        small = ["Coke375", "REN2304-00381", "REN2305-00065"]
+        for level, z in enumerate(cfg["levels"]):
+            row = small * 5 if level in (2, 3) else skus
+            for y, key in zip(np.linspace(0.78, -0.78, len(row)), row, strict=True):
+                for offset in cfg["depth_offsets"]:
+                    item(key, x + offset, y, z)
+    elif layout == "drinks":
         for z, row in zip(cfg["levels"], cfg["rows"], strict=True):
             products = row.split()
-            radii = [{"jug": 0.054, "large": 0.043, "qoo": 0.027}.get(k, 0.031) for k in products]
+            radii = [catalog[k].radius if k != "-" else 0.031 for k in products]
             gap = (width - 0.05 - 2 * sum(radii)) / (len(products) - 1)
             if gap < 0:
                 raise ValueError("shelf over capacity")
@@ -290,8 +404,9 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
                 lateral = 0.07 if inspection["left"] == name else -0.07
                 box(env, [x - 0.014, lateral, high - 0.02], [0.004, 0.05, 0.026], color, False)
             target_y = 0.07 if inspection["target"] == inspection["left"] else -0.07
+            # Keep the third bottle clear of the hanging tray at x=0.780 m.
             for position, key in enumerate(inspection["lane"]):
-                item(key, x + 0.075 + 0.095 * position, target_y, high)
+                item(key, x + 0.075 + 0.090 * position, target_y, high)
             for y, key in inspection["neighbors"]:
                 item(key, x + 0.1, y, high)
             for y in [-0.25, 0, 0.25]:
@@ -331,22 +446,35 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
     length, width, height = supply["size"]
     t = 0.008
     kraft = (0.63, 0.40, 0.21, 1)
-    box(env, [cx, cy, t / 2], [length, width, t], kraft, name="stock_floor")
-    for sign in (-1, 1):
-        box(env, [cx + sign * (length - t) / 2, cy, height / 2], [t, width, height], kraft)
-        box(env, [cx, cy + sign * (width - t) / 2, height / 2], [length - 2 * t, t, height], kraft)
-    rows = inspection.get("carton", supply["contents"]) if inspection is not None else supply["contents"]
-    for i, row in enumerate(rows):
-        keys = row.split()
-        for j, key in enumerate(keys):
-            px = cx + ((i + 0.5) / len(rows) - 0.5) * (length - 2 * t)
-            py = cy + (0.5 - (j + 0.5) / len(keys)) * (width - 2 * t)
-            item(key, px, py, t, stock=True)
+    if bench:
+        if layout != "sparse" or mobile:
+            raise ValueError("Bench requires the parked sparse scene")
+        box(env, [cx, cy, 0.2], [0.3, 0.3, 0.4], name="stock_floor")
+        item("cola", cx, cy, 0.4, stock=True)
+    else:
+        box(env, [cx, cy, t / 2], [length, width, t], kraft, name="stock_floor")
+        for sign in (-1, 1):
+            box(env, [cx + sign * (length - t) / 2, cy, height / 2], [t, width, height], kraft)
+            box(env, [cx, cy + sign * (width - t) / 2, height / 2], [length - 2 * t, t, height], kraft)
+        rows = inspection.get("carton", supply["contents"]) if inspection is not None else supply["contents"]
+        if layout == "retail_mjcf" or retail_pet:
+            rows = retail_mjcf.carton()
+        for i, row in enumerate(rows):
+            keys = row.split()
+            for j, key in enumerate(keys):
+                px = cx + ((i + 0.5) / len(rows) - 0.5) * (length - 2 * t)
+                py = cy + (0.5 - (j + 0.5) / len(keys)) * (width - 2 * t)
+                item(key, px, py, t, stock=True)
     if layout == "supermarket":
         for key in DRINKS:
             if key not in created:
-                label_texture(spec, key, photos)
-        add_supermarket(spec, env, seed=seed)
+                prepare(key, catalog[key])
+        spec.option.enableflags |= mj.mjtEnableBit.mjENBL_SLEEP
+        if mobile:
+            spec.body("base_footprint").sleep = mj.mjtSleepPolicy.mjSLEEP_NEVER
+        add_supermarket(spec, env, item, seed=seed, retail_pet=retail_pet, upper_z=upper_z)
+    if imported:
+        retail_mjcf.attach(spec, imported, displays=displays)
     spec.option.timestep = 0.002
     spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mj.mjtCone.mjCONE_ELLIPTIC
@@ -357,15 +485,39 @@ def build(layout, assets=ASSETS, fixtures=FIXTURES, *, inspection=None, mobile=F
         for axis, name in (([1, 0, 0], "base_x"), ([0, 1, 0], "base_y")):
             spec.body("base_footprint").add_joint(name=name, type=mj.mjtJoint.mjJNT_SLIDE, axis=axis)
         spec.body("base_footprint").add_joint(name="base_yaw", type=mj.mjtJoint.mjJNT_HINGE, axis=[0, 0, 1])
+        if layout == "supermarket":
+            from ..restocking.drive import add_base_motors
+
+            add_base_motors(spec)
+    couple(spec, PREFIX.values())
     model = spec.compile()
+    original = model.geom_contype != 0
     physics._apply_physics_contact_masks(model)
     for i in range(1, model.nbody):
         name = model.body(i).name
         if not name.startswith("hei_object_"):
             model.body_gravcomp[i] = 1.0
+        if name.startswith("cooler_door_"):
+            start = model.body_geomadr[i]
+            geoms = slice(start, start + model.body_geomnum[i])
+            model.geom_contype[geoms] = 16
+            model.geom_conaffinity[geoms] = 1 | 2 | 4 | 8 | 16
         if name == "retail_fixture":
             for geom in np.flatnonzero(model.geom_bodyid == i):
                 if model.geom_condim[geom] == 4:
                     model.geom_contype[geom] = 1
                     model.geom_conaffinity[geom] = 6
+    if layout == "supermarket":
+        # Restore only URDF collision meshes. Keep the CAD fingers and avoid
+        # robot self-collision or double contacts with the duplicate visual meshes.
+        for i in np.flatnonzero(
+            original & (model.geom_bodyid > 0) & (model.geom_bodyid < model.body("retail_fixture").id)
+        ):
+            link = model.body(model.geom_bodyid[i]).name
+            if link not in physics.FINGER_BODIES:
+                model.geom_contype[i] = 8
+                model.geom_conaffinity[i] = 1 if link.endswith(("_link6", "_wrist_camera_link")) else 5
+        for body, geom in [(model.body_contype, model.geom_contype), (model.body_conaffinity, model.geom_conaffinity)]:
+            body[:] = 0
+            np.bitwise_or.at(body, model.geom_bodyid, geom)
     return model

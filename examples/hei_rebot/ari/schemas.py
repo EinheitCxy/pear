@@ -111,10 +111,48 @@ class _Base(Args):
     dyaw: float = Field(default=0, ge=-1.571, le=1.571)
 
 
+class _RestockBase(Args):
+    """Pass finite world deltas to the restocking backend without inspection-step limits."""
+
+    dx: float = 0
+    dy: float = 0
+    dyaw: float = 0
+
+
 class _Lift(Args):
     height_mm: float
 
 
+class _Reference(Args):
+    segment: str = Field(min_length=1, max_length=48)
+
+
+class _Tune(_Reference):
+    reference: str = Field(default="script", min_length=1, max_length=48)
+    speed_scale: float = Field(default=1, ge=0.5, le=1.2)
+    offset_xyz: XYZ = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+
+
+class _Execute(Args):
+    plan_id: int = Field(ge=1)
+
+
+RESTOCK = {"recall": _Reference, "tune_segment": _Tune, "execute_segment": _Execute, "move_base": _RestockBase}
 TABLETOP = {"ground": _Ground}
 MOTION = {"move_pose": _Pose, "move_delta": _Delta, "set_gripper": _Gripper, "home": _Home, "finish": _Finish}
 MOBILE = {"move_base": _Base, "set_lift": _Lift}
+
+
+_Bounds = Annotated[list[float], Field(min_length=6, max_length=6)]
+
+
+class _Grasps(Args):
+    obstacles: list[_Bounds] = Field(default_factory=list, max_length=32)
+    sku: str = Field(min_length=1, max_length=32)
+    bottom_xyz: XYZ
+    approach: Literal["top", "side", "auto"] = "auto"
+    yaw_rad: float = Field(default=0, ge=-3.141592653589793, le=3.141592653589793)
+    top_k: int = Field(default=3, ge=1, le=3)
+
+
+GRASPS = {"propose_grasps": _Grasps}

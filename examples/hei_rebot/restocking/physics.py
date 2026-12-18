@@ -1,0 +1,225 @@
+"""Privileged sensing for the mixed HEI supermarket aisle and supply carton."""
+
+from collections import deque
+
+import mujoco as mj
+import numpy as np
+
+from ..evaluation.contacts import ContactLog
+from ..evaluation.probe import CartonProbe, contact_settings
+from .drive import BaseDrive
+
+
+class FixtureBounds:
+    """Exact minimum signed AABB gap against the static fixture geometry."""
+
+    def __init__(self, center, half):
+        self.center = center
+        self.half = half
+        self.anchor = None
+
+    def minimum(self, center, half):
+        # Each robot box face may move by at most the margin between refreshes.
+        # A pair more than two margins above the minimum cannot become the closest.
+        margin = 0.025
+        if self.anchor is None or (abs(center - self.anchor) + abs(half - self.radius)).max() > margin:
+            self.anchor, self.radius = center.copy(), half.copy()
+            low = (center - half).min(axis=0)
+            high = (center + half).max(axis=0)
+            lower = (np.maximum(low - self.center, self.center - high) - self.half).max(axis=1)
+            nearest = lower.argmin()
+            bound = (abs(center - self.center[nearest]) - half - self.half[nearest]).max(axis=1).min()
+            subset = np.flatnonzero(lower <= bound + 2 * margin)
+            gap = (abs(center[:, None] - self.center[subset]) - half[:, None] - self.half[subset]).max(axis=2)
+            self.robot, local = np.nonzero(gap <= gap.min() + 2 * margin)
+            self.static = subset[local]
+            return float(gap.min())
+        gap = abs(center[self.robot] - self.center[self.static]) - half[self.robot] - self.half[self.static]
+        return float(gap.max(axis=1).min())
+
+
+class CartonPhysics(CartonProbe):
+    """A physical step includes contact checks, metering and evidence collection."""
+
+    def __init__(self, model, drive, slot):
+        self.chassis = None
+        super().__init__("left", model=model, drive=drive)
+        self.chassis = BaseDrive(model)
+        m, d = self.model, self.data
+        contact_settings(m, m.opt.timestep, 10, False)
+        self.dt = m.opt.timestep
+        self.obj = next(i for i, name in self.objects.items() if name.startswith("hei_object_stock_"))
+        self.initial = d.xpos[self.obj].copy()
+        self.log = ContactLog(self.pads["left"], self.obj)
+        self.slot = np.asarray(slot)
+        self.neighbors = [i for i in self.objects if i != self.obj]
+        self.origins = d.xpos[self.neighbors].copy()
+        fixture = m.body("retail_fixture").id
+        self.fixture_body = fixture
+        self.fixture_contact_steps = 0
+        self.robot = np.flatnonzero((m.geom_bodyid > 0) & (m.geom_bodyid < fixture))
+        self.fixtures = np.flatnonzero((m.geom_bodyid == fixture) & (m.geom_contype != 0))
+        self.fixture_half = np.einsum(
+            "ijk,ik->ij", abs(d.geom_xmat[self.fixtures].reshape(-1, 3, 3)), m.geom_size[self.fixtures]
+        )
+        self.bounds = FixtureBounds(d.geom_xpos[self.fixtures], self.fixture_half)
+        self.aabb = m.geom_aabb[self.robot]
+        self.shelf = m.geom("shelf_top_1").id
+        top = d.geom_xpos[self.shelf, 2] + m.geom_size[self.shelf, 2]
+        self.shelf_top = float(top)
+        self.floor = m.geom("stock_floor").id
+        self.stock_top = float(d.geom_xpos[self.floor, 2] + m.geom_size[self.floor, 2])
+        self.arm_act = [
+            m.actuator("hei_physics_" + m.joint(j).name).id for j in [*self.arms["left"], m.joint("lift_joint").id]
+        ]
+        self.clearance = np.inf
+        self.max_lift = self.peak_external_force = 0.0
+        self.lost_steps = self.pad_count = 0
+        self.overlap_steps = self.other_pad_steps = self.longest_contact_gap = 0
+        self.other_pad_contact = False
+        self.right_pad_count = 0
+        self.right_controls = []
+        self.right_act = [m.actuator("hei_physics_" + m.joint(j).name).id for j in self.arms["right"]]
+        self.right_act += [m.actuator("hei_physics_" + name).id for name in self.fingers["right"]]
+        self.supported = self.in_carton = False
+        self.phase = "start"
+        self.samples = deque(maxlen=250)
+        self.window_measurements = deque(maxlen=self.samples.maxlen)
+        self.checks = {}
+        self.base_controls = []
+        self.base_forces = []
+        self.controls = []
+        self.grip_controls = []
+        self.grip_act = [m.actuator("hei_physics_" + name).id for name in self.fingers["left"]]
+        self.contact_counts = [0, 0, 0]
+        self.traces = []
+
+    def initialize_base(self):
+        """Set the sampled initial pose before physics starts."""
+        if self.ticks or self.data.time:
+            raise ValueError("Cannot initialize an active chassis")
+        self.data.qpos[self.chassis.positions] = self.base_goal
+        mj.mj_forward(self.model, self.data)
+
+    @property
+    def measured_base(self):
+        return self.data.qpos[self.chassis.positions]
+
+    @property
+    def measured_height_mm(self):
+        return self.data.joint("lift_joint").qpos[0] * 1000
+
+    def _apply_pose(self):
+        if self.chassis is None:
+            # Station.__init__ sets the starting arm configuration before simulation.
+            super()._apply_pose()
+            return
+        self.chassis.command(self.data, self.base_goal, self.base_velocity)
+        self.data.ctrl[self.arm_act[:-1]] = self.goals["left"]
+        self.data.ctrl[self.arm_act[-1]] = self.height_mm / 1000
+        self.data.ctrl[self.right_act[:-2]] = self.goals["right"]
+
+    def _integrate(self):
+        super()._integrate()
+        # Save the command actually integrated and its solved traction before
+        # refreshing the feedback controller at the next state.
+        self.base_controls.append(self.data.ctrl[self.chassis.motors])
+        self.base_forces.append(self.data.actuator_force[self.chassis.motors])
+
+    def _gripper(self, side):
+        super()._gripper(side)
+        if side == "right":
+            self.right_controls.append(self.data.ctrl[self.right_act].copy())
+        else:
+            self.controls.append(self.data.ctrl[self.arm_act].copy())
+            self.grip_controls.append(self.data.ctrl[self.grip_act].copy())
+
+    def clearance_at(self, data):
+        axes = data.geom_xmat[self.robot].reshape(-1, 3, 3)
+        center = data.geom_xpos[self.robot] + np.einsum("ijk,ik->ij", axes, self.aabb[:, :3])
+        half = np.einsum("ijk,ik->ij", abs(axes), self.aabb[:, 3:])
+        return self.bounds.minimum(center, half)
+
+    def _contacts(self):
+        touched = set()
+        fixture_contact = False
+        pads = self.pads["left"] + self.pads["right"]
+        self.other_pad_contact = False
+        self.supported = self.in_carton = False
+        for c in self.data.contact:
+            if c.efc_address < 0:
+                continue
+            a, b = c.geom
+            if a in pads or b in pads:
+                pad, other = (a, b) if a in pads else (b, a)
+                if self.model.geom_bodyid[other] != self.obj:
+                    self.other_pad_contact = True
+                else:
+                    touched.add(pad)
+            bodies = self.model.geom_bodyid[c.geom]
+            if self.fixture_body in bodies and 0 < min(bodies) < self.fixture_body:
+                fixture_contact = True
+            if self.obj in bodies:
+                self.supported |= self.shelf in c.geom
+                self.in_carton |= self.floor in c.geom
+        self.fixture_contact_steps += int(fixture_contact)
+        self.pad_count = len(touched.intersection(self.pads["left"]))
+        self.right_pad_count = len(touched.intersection(self.pads["right"]))
+        self.other_pad_steps += int(self.other_pad_contact)
+
+    def _step(self):
+        self.log.phase = self.phase
+        super()._step()
+        # mj_step leaves Cartesian state at the pre-integration pose.
+        mj.mj_forward(self.model, self.data)
+        self.ticks += 1
+        d, obj = self.data, self.obj
+        self.max_lift = max(self.max_lift, float(d.xpos[obj, 2] - self.initial[2]))
+        self.peak_external_force = max(self.peak_external_force, float(np.linalg.norm(d.xfrc_applied[obj, :3])))
+        gap = self.clearance_at(d)
+        self.clearance = min(self.clearance, gap)
+        self.overlap_steps += int(gap <= 0)
+        self._contacts()
+        if self.phase in ("test_lift", "clear", "clear_carton", "align", "insert", "lower"):
+            self.contact_counts[self.pad_count] += 1
+        self.lost_steps = 0 if self.pad_count else self.lost_steps + 1
+        self.longest_contact_gap = max(self.longest_contact_gap, self.lost_steps)
+        velocity = d.joint(self.objects[obj] + "_free").qvel
+        upright = d.xmat[obj, 8]
+        distance = np.linalg.norm(d.xpos[obj, :2] - self.slot)
+        self.window_measurements.append((upright, distance))
+        self.samples.append(
+            (
+                self.supported,
+                not (self.pad_count or self.right_pad_count),
+                upright > 0.98,
+                distance < 0.035,
+                np.linalg.norm(velocity[:3]),
+                np.linalg.norm(velocity[3:]),
+            )
+        )
+        if self.ticks % 10 == 0:
+            self.traces.append(
+                [
+                    d.time,
+                    *self.measured_base,
+                    self.measured_height_mm / 1000,
+                    *d.qpos[self.model.jnt_qposadr[self.arms["left"]]],
+                    self._measured_opening("left"),
+                    *d.xpos[obj],
+                    self.pad_count,
+                    self.supported,
+                    self.peak_external_force,
+                ]
+            )
+
+    def score(self):
+        if len(self.samples) != 250:
+            raise ValueError("incomplete_window")
+        window = np.asarray(self.samples)
+        self.tail_peak = window[:, 4:].max(axis=0).tolist()
+        self.checks = dict(
+            zip(("supported", "released", "upright", "in_slot"), window[:, :4].all(axis=0).tolist(), strict=True)
+        )
+        self.checks["stable"] = self.tail_peak[0] < 0.01 and self.tail_peak[1] < 0.10
+        return all(self.checks.values())

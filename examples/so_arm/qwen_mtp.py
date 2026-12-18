@@ -15,7 +15,13 @@ def main():
     parser.add_argument("--global-image", type=Path, required=True)
     parser.add_argument("--wrist-image", type=Path, required=True)
     parser.add_argument("--prompt", required=True)
-    parser.add_argument("--draft", type=int, choices=(0, 1), default=1)
+    parser.add_argument(
+        "--draft",
+        type=int,
+        choices=(0, 1, 3, 4),
+        default=3,
+        help="Draft tokens per round (default %(default)s, 0 disables MTP)",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.output.exists():
@@ -23,7 +29,7 @@ def main():
     from vllm import LLM, SamplingParams
 
     images = [Image.open(p).convert("RGB") for p in (args.global_image, args.wrist_image)]
-    spec = {"method": "mtp", "num_speculative_tokens": 1} if args.draft else None
+    spec = {"method": "mtp", "num_speculative_tokens": args.draft} if args.draft else None
     start = time.perf_counter()
     engine = LLM(
         model=str(args.model.resolve()),

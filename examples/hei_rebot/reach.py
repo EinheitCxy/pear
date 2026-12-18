@@ -2,25 +2,52 @@
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import mujoco as mj
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .evaluation.probe import CartonProbe, probe_model
+from .evaluation.contacts import ContactLog
+from .evaluation.probe import CartonProbe, contact_settings, probe_model
+from .robot.gripper import DEFAULT_DRIVE, Drive, pad_normals
+from .scenes import retail_mjcf
 
 
-def trial(assist=True, place=False, open_bay=False, straight=False, record=None, noslip=0, release_offset=0.0):
+def trial(
+    drive=DEFAULT_DRIVE,
+    place=False,
+    open_bay=False,
+    straight=False,
+    record=None,
+    release_offset=0.0,
+    tracking_path=None,
+    measurements=None,
+    cad=True,
+    sku="cola",
+    driver_limits=False,
+    dt=0.002,
+    ratio=10,
+    firm=False,
+    prescribed=False,
+    approach_z=None,
+    out=None,
+):
     open_bay = open_bay or straight
-    model = probe_model(open_bay, straight)
-    model.opt.noslip_iterations = noslip
-    s = CartonProbe("left", model=model)
-    s.track = open_bay
-    s.prev_center = None
+    if measurements is not None and not cad:
+        raise ValueError("Measurements require CAD geometry")
+    products = {} if cad else None
+    if measurements is not None:
+        from .scenes.measurements import load_products
+
+        products = load_products(measurements)
+    if not cad and sku != "cola":
+        raise ValueError("Historical cylinder control requires cola")
+    model = probe_model(open_bay, straight, products, sku)
+    contact_settings(model, dt, ratio, firm)
+    s = CartonProbe("left", model=model, drive=drive, tracking_path=tracking_path)
     m, d = s.model, s.data
-    s.assist = assist
-    s.preload = 0.012 if place or open_bay else 0.005
     contacts = [0, 0, 0]
     root = m.body("base_footprint")
     fixture = m.body("retail_fixture").id
@@ -31,6 +58,10 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
         (idx for idx, name in s.objects.items() if name.startswith("hei_object_stock_")),
         key=lambda i: np.linalg.norm(d.xpos[i, :2]),
     )
+    if not s.objects[obj].startswith(f"hei_object_stock_{sku}_"):
+        raise ValueError("Nearest carton object does not match selected SKU")
+    log = ContactLog(s.pads["left"], obj)
+    peak_force = 0.0
     target = d.xpos[obj].copy()
     trace = []
     clearance = np.inf
@@ -54,8 +85,10 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
     mid = int(next(g for g in shelf if np.isclose(d.geom_xpos[g, 2], 0.488) and m.geom_size[g, 0] > 0.20))
 
     def step():
-        nonlocal clearance, max_lift, touched, no_contact
+        nonlocal clearance, max_lift, touched, no_contact, peak_force
+        log.phase = phase
         s._step()
+        peak_force = max(peak_force, float(np.linalg.norm(d.xfrc_applied[obj, :3])))
         # World-space bounds of all HEI meshes, including links ignored by HEI physics.
         axes = d.geom_xmat[robot].reshape(-1, 3, 3)
         center = d.geom_xpos[robot] + np.einsum("ijk,ik->ij", axes, aabb[:, :3])
@@ -90,7 +123,7 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
             history.append(
                 (
                     support,
-                    not touched and s.anchors["left"] is None,
+                    not touched,
                     d.xmat[obj, 8] > 0.98,
                     np.linalg.norm(d.xpos[obj, :2] - slot) < 0.035,
                     np.linalg.norm(vel[:3]) < 0.01 and np.linalg.norm(vel[3:]) < 0.10,
@@ -101,7 +134,7 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
         s.ticks += 1
         if record is not None and s.ticks % 50 == 0:
             record.append(d.qpos.copy())
-        if s.ticks % 10 == 0:
+        if s.ticks % round(0.020 / dt) == 0:
             trace.append(
                 [
                     d.time,
@@ -111,6 +144,10 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
                     s._measured_opening("left"),
                     *d.xpos[obj],
                     len(touched),
+                    s.current["left"],
+                    s.current["left"] * s.drive.kt_output_nm_a,
+                    s.drive.pad_force(s.current["left"]),
+                    *pad_normals(m, d, s.pads["left"], obj),
                 ]
             )
 
@@ -123,7 +160,7 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
                 apply(i / n)
             step()
 
-    def drive(destination, name="drive"):
+    def drive_base(destination, name="drive"):
         start = base.copy()
         delta = destination - start
 
@@ -146,6 +183,16 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
             s.velocity[:] = 0
 
     def lift(z):
+        nonlocal phase
+        if driver_limits:
+            from .robot.driver import lift_path
+
+            phase = "lift"
+            for height, speed in lift_path(s.height_mm, 1000 * z, m.opt.timestep):
+                s.height_mm = height
+                s.vertical_speed = speed / 1000
+                step()
+            return
         if not m.joint("lift_joint").range[0] <= z <= m.joint("lift_joint").range[1]:
             raise ValueError("lift out of range")
         initial = s.height_mm / 1000
@@ -164,14 +211,17 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
         stage("lift", abs(z - initial) / 0.2, lambda t: setattr(s, "height_mm", 1000 * (initial + t * (z - initial))))
         s.vertical_speed = 0.0
 
+    dynamic = not (prescribed or place or open_bay or tracking_path)
+    if approach_z is None:
+        approach_z = 0.401 if place else 0.396 if open_bay else 0.430
     try:
         stage("settle", 0.3)
         if straight:
-            drive(np.array([target[0] - 0.50, 0, 0]))
-            drive(np.array([base[0], target[1] - 0.23, 0]))
+            drive_base(np.array([target[0] - 0.50, 0, 0]))
+            drive_base(np.array([base[0], target[1] - 0.23, 0]))
         else:
-            drive(np.array([target[0] - 0.23, target[1] + (0.48 if place else 0.5), 0]))
-            drive(np.array([*base[:2], -np.pi / 2]))
+            drive_base(np.array([target[0] - 0.23, target[1] + (0.48 if place else 0.5), 0]))
+            drive_base(np.array([*base[:2], -np.pi / 2]))
         lift(-0.48)
         s.fk.qpos[:] = d.qpos
         start = s.goals["left"].copy()
@@ -182,13 +232,20 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
             rotation = Rotation.from_euler("z", 90, degrees=True) * rotation
         if place:
             rotation = Rotation.from_euler("x", -60, degrees=True) * rotation
-        q = s.ik("left", [*target[:2], 0.401 if place else 0.396 if open_bay else 0.417], rotation)
-        s.opening["left"] = 0.68
+        q = s.ik("left", [*target[:2], approach_z], rotation)
+        if driver_limits:
+            from .robot import driver
+
+            if np.any(q < driver.left_arm_min_rad[:6]) or np.any(q > driver.left_arm_max_rad[:6]):
+                raise ValueError("IK outside driver limits")
+        s.opening["left"] = 1.0
 
         def arm(t):
             s.goals["left"] = start + (q - start) * t * t * (3 - 2 * t)
 
         stage("approach", 1.5 * max(abs(q - start)) / 0.9, arm)
+        s.dynamic = dynamic
+        s.log = log
         lift(-0.65)
         s.opening["left"] = 0
         stage("close", 0.95)
@@ -203,11 +260,11 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
             carrying = True
             lift(-0.137 if open_bay else -0.151)
             if not straight:
-                drive(np.array([*base[:2], 0]), "turn_to_shelf")
+                drive_base(np.array([*base[:2], 0]), "turn_to_shelf")
             if straight:
-                drive(np.array([base[0], slot[1] - 0.23, 0]), "clear_carton")
-            drive(np.array([-0.20, slot[1] - 0.23, 0]), "align")
-            drive(np.array([slot[0] - (0.50 if open_bay else 0.48), slot[1] - 0.23, 0]), "insert")
+                drive_base(np.array([base[0], slot[1] - 0.23, 0]), "clear_carton")
+            drive_base(np.array([-0.20, slot[1] - 0.23, 0]), "align")
+            drive_base(np.array([slot[0] - (0.50 if open_bay else 0.48), slot[1] - 0.23, 0]), "insert")
             lift(-0.155 + release_offset)
             if (
                 len(touched) != 2
@@ -232,7 +289,15 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
                 raise ValueError("shelf verification failed")
     except ValueError as error:
         reason = str(error)
+    if out is not None:
+        log.save(out)
     return dict(
+        **log.summary(),
+        approach_z=approach_z,
+        dynamic=dynamic,
+        timestep=dt,
+        impratio=ratio,
+        firm=firm,
         success=reason is None,
         straight=straight,
         release_offset=release_offset,
@@ -253,7 +318,14 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
         elapsed_s=d.time,
         contacts=len(touched),
         neighbor_shift_m=float(np.linalg.norm(d.xpos[neighbors] - centers, axis=1).max()),
-        grasp_assist=assist,
+        grasp_assist=False,
+        gripper_drive=s.drive.describe(),
+        driver_limits=driver_limits,
+        cad=cad,
+        peak_external_force_n=peak_force,
+        object_mass_kg=float(m.body_mass[obj]),
+        measured_skus={key: asdict(product) for key, product in (products or {}).items()},
+        tracking_path=str(tracking_path) if tracking_path else None,
         noslip=m.opt.noslip_iterations,
     ), np.array(trace)
 
@@ -261,23 +333,56 @@ def trial(assist=True, place=False, open_bay=False, straight=False, record=None,
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--no-assist", action="store_true")
+    parser.add_argument(
+        "--sku",
+        choices=[
+            "cola",
+            "zero",
+            "sprite",
+            "fanta",
+            "redcan",
+            "can",
+            "lager",
+            "qoo",
+            *(retail_mjcf.catalog() if retail_mjcf.ROOT.is_dir() else ()),
+        ],
+        default="cola",
+    )
+    parser.add_argument("--driver-limits", action="store_true")
+    parser.add_argument("--dt", type=float, default=0.002)
+    parser.add_argument("--ratio", type=float, default=10)
+    parser.add_argument("--firm", action="store_true")
+    parser.add_argument("--prescribed", action="store_true")
+    parser.add_argument("--approach-z", type=float)
+    parser.add_argument("--drive", type=Path)
+    parser.add_argument("--cylinders", action="store_true")
+    parser.add_argument("--tracking", type=Path)
+    parser.add_argument("--measurements", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--place", action="store_true")
     mode.add_argument("--open-bay", action="store_true")
     mode.add_argument("--straight", action="store_true")
-    parser.add_argument("--noslip", type=int, default=0)
     parser.add_argument("--release-offset", type=float, default=0.0)
     args = parser.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
     record = [] if args.straight else None
     report, trace = trial(
-        assist=not args.no_assist,
+        sku=args.sku,
+        dt=args.dt,
+        ratio=args.ratio,
+        firm=args.firm,
+        prescribed=args.prescribed,
+        approach_z=args.approach_z,
+        out=args.out,
+        driver_limits=args.driver_limits,
+        drive=Drive.load(args.drive),
+        cad=not args.cylinders,
+        tracking_path=args.tracking,
+        measurements=args.measurements,
         place=args.place,
         open_bay=args.open_bay,
         straight=args.straight,
         record=record,
-        noslip=args.noslip,
         release_offset=args.release_offset,
     )
     if record:
@@ -288,5 +393,5 @@ if __name__ == "__main__":
         args.out / "trace.csv",
         trace,
         delimiter=",",
-        header="seconds,x,y,yaw,lift,q1,q2,q3,q4,q5,q6,opening,obj_x,obj_y,obj_z,pads",
+        header="seconds,x,y,yaw,lift,q1,q2,q3,q4,q5,q6,opening,obj_x,obj_y,obj_z,pads,cmd_phase_a,cmd_output_nm,cmd_pad_n,left_normal_n,right_normal_n",
     )

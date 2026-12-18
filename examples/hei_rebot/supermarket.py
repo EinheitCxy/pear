@@ -1,4 +1,4 @@
-"""Static merchandise and contact shelving around the HEI restocking bay."""
+"""Free merchandise and contact shelving around the HEI restocking bay."""
 
 from io import BytesIO
 from math import cos, pi, sin
@@ -8,24 +8,47 @@ import mujoco as mj
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .scenes import cola
 from .scenes.geometry import box
 
 STEEL = (0.73, 0.74, 0.73, 1)
 BLUE = (0.015, 0.27, 0.65, 1)
 YELLOW = (0.91, 0.66, 0.055, 1)
 DARK = (0.18, 0.19, 0.21, 1)
-CANS = {"lager": 0.14, "beer": 0.14, "pinkcan": 0.15, "redcan": 0.12, "orange": 0.12, "qoo": 0.112, "can": 0.15}
-CAPS = {"green":"#ffda18","sprite":"#20965c","tea":"#292625","water":"#123c92","pink":"#bc932b","yellow":"#d8ac26","brown":"#75412f","soda":"#ffaf12","dark":"#f9eeee"}
-DRINKS = ("cola", "zero", "spring", "juice", *CAPS, *CANS)
+CAPS = {
+    "green": "#ffda18",
+    "sprite": "#20965c",
+    "fanta": "#1462a3",
+    "spring": "#3d1a92",
+    "juice": "#f2bd0d",
+    "tea": "#292625",
+    "water": "#123c92",
+    "pink": "#bc932b",
+    "yellow": "#d8ac26",
+    "brown": "#75412f",
+    "soda": "#ffaf12",
+    "dark": "#f9eeee",
+}
+DRINKS = ("cola", "zero", *CAPS, *cola.CANS)
 
 # Four adjacent facings per block, bottom to top. The two bays flank the robot.
 BAYS = (
-    (("dark","tea","sprite","cola"), ("orange","redcan","water","qoo"),
-     ("cola","zero","pink","yellow"), ("zero","cola","sprite","green"),
-     ("pinkcan","brown","can","water"), ("soda","tea","green","sprite")),
-    (("sprite","cola","dark","tea"), ("tea","qoo","redcan","orange"),
-     ("water","zero","cola","green"), ("sprite","cola","zero","soda"),
-     ("brown","pink","yellow","pinkcan"), ("green","beer","zero","cola")),
+    (
+        ("dark", "tea", "sprite", "cola"),
+        ("orange", "redcan", "water", "qoo"),
+        ("cola", "zero", "pink", "yellow"),
+        ("zero", "cola", "sprite", "green"),
+        ("pinkcan", "brown", "can", "water"),
+        ("fanta", "tea", "green", "sprite"),
+    ),
+    (
+        ("sprite", "cola", "dark", "tea"),
+        ("tea", "qoo", "redcan", "orange"),
+        ("water", "zero", "cola", "green"),
+        ("sprite", "cola", "zero", "soda"),
+        ("brown", "pink", "yellow", "pinkcan"),
+        ("green", "beer", "zero", "cola"),
+    ),
 )
 
 
@@ -79,15 +102,20 @@ def _package(key, color, index):
     return image
 
 
-def _bottle(spec, key, can):
+def add_package_mesh(spec, key, package):
+    can = key in cola.CANS
     # One mesh per SKU, reused at every facing. UVs wrap a photographed
     # label around the middle, leaving a coloured shoulder and cap above.
-    label = Image.open(BytesIO(spec.assets[key + ".png"])).convert("RGB")
+    if key == "fanta":
+        # Synthetic label. The source photo shows a barcode facing the camera.
+        label = _card("ORANGE", "FANTA", "#f7860b", "#122f86")
+    else:
+        label = Image.open(BytesIO(spec.assets[key + ".png"])).convert("RGB")
     color = label.resize((1, 1)).getpixel((0, 0))
     image = Image.new("RGB", (96, 192), color)
     image.paste(label.resize((96, 174 if can else 120)), (0, 9 if can else 54))
     draw = ImageDraw.Draw(image)
-    if key in ("cola", "zero"):
+    if key in cola.SKUS:
         # Contour PET bottle. Keep the photographed Chinese label on the front.
         image = Image.new("RGB", (128, 384), "#351718")
         draw = ImageDraw.Draw(image)
@@ -96,52 +124,24 @@ def _bottle(spec, key, can):
         draw.rectangle((0, 0, 127, 28), fill=cap)
         draw.rectangle((0, 32, 127, 35), fill=cap)
         image.paste(label.resize((128, 95)), (0, 135))
-        profile = [
-            (0, 0.80),
-            (0.018, 0.94),
-            (0.055, 1),
-            (0.15, 0.96),
-            (0.28, 0.82),
-            (0.34, 0.85),
-            (0.40, 0.98),
-            (0.43, 1),
-            (0.66, 1),
-            (0.72, 0.965),
-            (0.76, 0.88),
-            (0.82, 0.61),
-            (0.86, 0.44),
-            (0.89, 0.44),
-            (0.895, 0.54),
-            (0.905, 0.54),
-            (0.91, 0.44),
-            (0.925, 0.44),
-            (0.93, 0.49),
-            (0.99, 0.49),
-            (1, 0.45),
-        ]
     elif can:
-        draw.rectangle((0, 0, 95, 8), fill="#b8b8b8")
+        draw.rectangle((0, 0, 95, 8), fill="#737880")
         draw.rectangle((0, 183, 95, 191), fill="#a8a8a8")
-        profile = [(0, 0.88), (0.04, 1), (0.92, 1), (0.965, 0.90), (1, 0.91)]
     else:
         draw.rectangle((0, 0, 95, 16), fill=CAPS.get(key, "#eae9de"))
-        profile = [(0, 0.9), (0.05, 1), (0.72, 1), (0.8, 0.88), (0.89, 0.41), (0.92, 0.48), (1, 0.48)]
     name = "store_" + key
     _texture(spec, name, image, specular=0.32, shininess=0.45)
-    vertices, uv, faces = [], [], []
-    height = (
-        CANS[key] if can else {"cola": 0.224, "zero":0.224, "spring": 0.175, "juice": 0.20, "green": 0.245, "tea": 0.215}.get(key, 0.22)
-    )
-    n = 32 if key in ("cola","zero") else 16
-    for j, (z, radius) in enumerate(profile):
+    uv, faces = [], []
+    n = cola.SIDES
+    vertices = [v for point in package.rings() for v in point]
+    for j, (z, _) in enumerate(package.profile):
         for i in range(n):
             a = i * 2 * pi / n
-            vertices.extend([-0.031 * radius * cos(a), -0.031 * radius * sin(a), height * z])
             uv.extend([0.5 + 0.49 * sin(a), 0.992 - 0.984 * z])
             if j:
                 p, q = n * (j - 1) + i, n * (j - 1) + (i + 1) % n
                 faces.extend([p, q, p + n, q, q + n, p + n])
-    top = (len(profile) - 1) * n
+    top = (len(package.profile) - 1) * n
     for i in range(1, n - 1):
         faces.extend([0, i + 1, i, top, top + i, top + i + 1])
     spec.add_mesh(name=name, uservert=vertices, userface=faces, usertexcoord=uv)
@@ -151,9 +151,12 @@ WALL_LEVELS = (0.08, 0.55, 0.87, 1.15, 1.43, 1.79)
 SCANS = ("pods", "coffee", "mocha", "cereal")
 
 
+PRODUCE = ("apple", "lemon", "lime", "avocado", "bananas")
+
+
 def _display_assets(spec):
     root = Path(__file__).with_name("store_assets")
-    for key in ("steel", *SCANS):
+    for key in ("steel", "crate", *PRODUCE, *SCANS):
         name = "display_" + key
         with Image.open(root / (key + ".jpg")) as image:
             _texture(spec, name, image, specular=0.16, shininess=0.42)
@@ -175,7 +178,7 @@ def _display_assets(spec):
             )
 
 
-def add_supermarket(spec, env, *, seed=0):
+def add_supermarket(spec, env, item, *, seed=0, retail_pet=False, upper_z=0.92):
     """Extend the sparse bay using the photographed drink labels."""
 
     _display_assets(spec)
@@ -184,8 +187,6 @@ def add_supermarket(spec, env, *, seed=0):
     spec.visual.headlight.diffuse = [0.29, 0.29, 0.29]
     spec.light("hei_key_light").diffuse = [0.36, 0.36, 0.37]
     drinks = DRINKS
-    for key in drinks:
-        _bottle(spec, key, key in CANS)
     packs = ("SOFT", "PURE", "BLOOM", "FRESH", "CLEAN", "LIME", "MILK", "OATS", "COCOA", "MINT")
     colors = (
         "#225593",
@@ -226,29 +227,44 @@ def add_supermarket(spec, env, *, seed=0):
             mass=0,
         )
 
+    # 70 mm facing pitch permits the 375 and 500 ml bottles. Large bottles
+    # stay in the wider carton. Keep cans and the central inspection lanes.
+    replacements = dict.fromkeys(("cola", "zero", "dark", "brown"), "Coke375")
+    replacements.update(dict.fromkeys(("fanta", "juice", "pink", "soda"), "REN2304-00381"))
+    replacements.update(dict.fromkeys(("yellow", "green", "water"), "REN2305-00065"))
+
     def product(key, x, y, z, yaw=0):
         nonlocal count
         count += 1
         name = f"store_product_{key}_{count}"
         a = yaw + (rng.uniform(-0.33, 0.33) if key in drinks else rng.uniform(-0.068, 0.068))
-        quat = [cos(a / 2), 0, 0, sin(a / 2)]
-        if key in SCANS:
-            display(key, [x, y, z], yaw - pi / 2, name)
-        elif key in drinks:
-            env.add_geom(
-                type=mj.mjtGeom.mjGEOM_MESH,
+        if key in drinks:
+            if retail_pet and key in replacements and not (0.49 <= x <= 0.9 and abs(y) < 0.45):
+                key = replacements[key]
+                name = f"store_product_{key}_{count}"
+            item(key, x, y, z, display=name, yaw=a)
+            return
+
+        scanned = key in PRODUCE or key in SCANS
+        if scanned:
+            a = yaw if key in PRODUCE else yaw - pi / 2
+        body = spec.worldbody.add_body(
+            name="hei_object_" + name, pos=[x, y, z + 0.001], quat=[cos(a / 2), 0, 0, sin(a / 2)]
+        )
+        body.add_freejoint(name=body.name + "_free")
+        body.sleep = mj.mjtSleepPolicy.mjSLEEP_INIT
+        if scanned:
+            body.add_geom(
                 name=name,
-                meshname="store_" + key,
-                material="store_" + key,
-                pos=[x, y, z],
-                quat=quat,
-                contype=0,
-                conaffinity=0,
-                mass=0,
+                type=mj.mjtGeom.mjGEOM_MESH,
+                meshname="display_" + key,
+                material="display_" + key,
+                mass=0.18 if key in PRODUCE else 0.5,
+                condim=4,
             )
         else:
             h = (0.159, 0.207, 0.182, 0.235)[packs.index(key) % 4]
-            panel(x, y, z + h / 2, 0.14, 0.168, h, a, key, name=name)
+            box(body, [0, 0, h / 2], [0.168, h, 0.14], material=key, quat=[0.5, 0.5, -0.5, -0.5], name=name, mass=0.5)
 
     def panel(x, y, z, depth, width, height, a, mat, **kwargs):
         # Box 2D UVs lie on the local XY plane. Local +Z faces out of the shelf.
@@ -257,7 +273,7 @@ def add_supermarket(spec, env, *, seed=0):
             env,
             [x, y, z],
             [width, height, depth],
-            contact=False,
+            contact=True,
             material=mat,
             quat=[c + s, c + s, s - c, s - c],
             **kwargs,
@@ -272,7 +288,7 @@ def add_supermarket(spec, env, *, seed=0):
         def point(d, u):
             return x + c * d - s * u, y + s * d + c * u
 
-        def beam(d, u, z, depth, width, height, color=STEEL, solid=False):
+        def beam(d, u, z, depth, width, height, color=STEEL, solid=True):
             nonlocal fixtures
             dims = (depth, width) if c else (width, depth)
             if solid:
@@ -305,25 +321,26 @@ def add_supermarket(spec, env, *, seed=0):
                     d = (0.051 + k * 0.091 if bottles else 0.09 + k * 0.174) + rng.uniform(-0.008, 0.012)
                     if low and kinds[0] == "MILK":
                         key = ("pods", "coffee", "mocha")[i % 3]
-                    product(key, *point(d, u + rng.uniform(-0.002, 0.002)), z, yaw)
+                    product(key, *point(d, u + rng.uniform(-0.0005, 0.0005)), z, yaw)
         title = "DRINKS" if kinds[0] in drinks else "CARE" if kinds[0] == "SOFT" else "FOOD"
-        panel(*point(0.42, 0), height + 0.1, 0.025, 1.17, 0.20, yaw, title)
+        if x != 3.88 or y > 0:
+            panel(*point(0.42, 0), height + 0.1, 0.025, 1.17, 0.20, yaw, title)
         if low:
             for u in (-0.59, 0.59):
                 beam(0.21, u, height / 2, 0.42, 0.02, height, BLUE, True)
 
     # Leave the three central inspection slots and both front pick lanes clear.
     for y in np.arange(-0.385, 0.39, 0.07):
-        product("beer" if y < 0 else "lager", 0.850, y, 0.92)
+        product("beer" if y < 0 else "lager", 0.850, y, upper_z)
         if abs(y + 0.22) > 0.072 and abs(y) > 0.065:
             key = "sprite" if y > 0.18 else "spring" if y > 0.05 else "cola"
-            product(key, rng.uniform(0.712, 0.738), y, 0.92)
+            product(key, rng.uniform(0.712, 0.738), y, 0.50 if abs(y) < 0.14 else upper_z)
         for z in (0.10, 0.50):
             product(rng.choice(drinks), 0.815, y, z)
     for y in (-0.397, 0.397):
         for x in (0.55, 0.637):
-            product("green" if y > 0 else "juice", x, y, 0.92)
-    for z in (0.10, 0.50, 0.92):
+            product("green" if y > 0 else "juice", x, y, upper_z)
+    for z in (0.10, 0.50, upper_z):
         for y in (-0.37, -0.18, 0.04, 0.24, 0.39):
             panel(0.476, y, z - 0.021, 0.003, 0.082, 0.036, 0, f"price{rng.integers(8)}")
 
@@ -342,30 +359,113 @@ def add_supermarket(spec, env, *, seed=0):
         x, y = 0.21, sign * 3.45
         fixtures += 1
         box(env, [x, y, 0.35], [1.1, 1.1, 0.70], BLUE, name=f"store_rack_{fixtures}")
-        box(env, [x, y, 0.691], [1.12, 1.12, 0.02], STEEL, False)
+        box(env, [x, y, 0.691], [1.12, 1.12, 0.02], STEEL)
         for a in (sign * pi / 2, 0, pi):
             panel(x - 0.555 * cos(a), y - 0.555 * sin(a), 0.37, 0.008, 0.98, 0.42, a, "SAVE")
         if sign == 1:
             for row in range(3):
                 for col in range(12):
-                    product("cola" if col < 8 else "zero", x + (col - 5.5) * 0.079, y - 0.43 + row * 0.088, 0.701, pi / 2)
+                    product(
+                        "cola" if col < 8 else "zero", x + (col - 5.5) * 0.079, y - 0.43 + row * 0.088, 0.701, pi / 2
+                    )
         else:
             for i in range(5):
                 for j in range(6):
-                    product("cereal" if i < 3 else "pods", x + (i - 2) * 0.21, y + (j - 2.5) * 0.166, 0.701, 0)
+                    product("cereal" if i < 3 else "pods", x + (i - 2) * 0.21, y + (j - 2.5) * 0.166, 0.701, pi / 2)
         for u in (-0.27, 0.27):
-            box(env, [x + u, y, 2.84], [0.008, 0.008, 1.12], DARK, False)
+            box(env, [x + u, y, 2.84], [0.008, 0.008, 1.12], DARK)
         panel(x, y, 2.11, 0.028, 0.90, 0.39, sign * pi / 2, "price6")
         box(env, [sign * 2.64, 0, 1.75], [0.34, 0.34, 3.5], STEEL, name=f"store_pillar_{sign}")
 
+    def produce_island(x, y):
+        wood = (0.53, 0.30, 0.14, 1)
+        box(env, [x, y, 0.36], [1.34, 1.28, 0.72], wood, name="store_produce")
+        for i in range(6):
+            box(env, [x, y, 0.08 + i * 0.115], [1.36, 1.30, 0.105], wood)
+        box(env, [x, y, 0.735], [1.39, 1.33, 0.03], DARK)
+        for i, key in enumerate(np.roll(("apple", "lemon", "lime", "avocado", "bananas", "apple"), seed % 6)):
+            cx = x + (i % 2 - 0.5) * 0.66
+            cy = y + (i // 2 - 1) * 0.427
+            for side in (-1, 1):
+                u = cx + side * 0.159
+                display("crate", [u, cy, 0.75], 0, f"produce_bin_{i}_{side}")
+                for edge in (-1, 1):
+                    box(env, [u + edge * 0.143, cy, 0.806], [0.012, 0.408, 0.11], wood)
+                    box(env, [u, cy + edge * 0.198, 0.806], [0.274, 0.012, 0.11], wood)
+                nx, ny = (1, 1) if key == "bananas" else (4, 5) if key == "lime" else (3, 4)
+                for j in range(nx):
+                    for k in range(ny):
+                        # A false bottom keeps the top layer visible above the rim.
+                        product(
+                            key,
+                            u + (j - (nx - 1) / 2) * 0.258 / nx,
+                            cy + (k - (ny - 1) / 2) * 0.368 / ny,
+                            0.814,
+                            rng.uniform(-0.1, 0.1) if nx == 1 else rng.uniform(-pi, pi),
+                        )
+                box(env, [u, cy, 0.79], [0.26, 0.368, 0.048], DARK)
+            if i < 2:
+                panel(cx, y - 0.66, 0.65, 0.01, 0.35, 0.14, pi / 2, f"price{i}")
+        for u in (-0.48, 0.48):
+            box(env, [x + u, y, 2.70], [0.008, 0.008, 1.58], DARK)
+        for a in (-pi / 2, pi / 2):
+            panel(x, y - 0.02 * sin(a), 1.77, 0.036, 1.14, 0.32, a, "produce_sign")
+
+    def checkout(x, y):
+        for i in (-1, 1):
+            cx = x + i * 0.75
+            box(env, [cx, y, 0.435], [0.65, 1.72, 0.87], BLUE, name=f"store_checkout_{i}")
+            box(env, [cx, y, 0.88], [0.69, 1.76, 0.04], STEEL)
+            box(env, [cx, y + 0.30, 0.905], [0.57, 1.03, 0.01], DARK)
+            box(env, [cx, y - 0.38, 1.015], [0.07, 0.07, 0.23], DARK)
+            box(env, [cx, y - 0.38, 1.27], [0.41, 0.05, 0.29], DARK)
+            panel(cx, y - 0.352, 1.27, 0.005, 0.375, 0.255, -pi / 2, "pay_sign")
+            product("cola", cx + 0.09, y + 0.12, 0.91, -pi / 2)
+            product("zero", cx - 0.05, y + 0.24, 0.91, -pi / 2)
+            product("coffee", cx, y + 0.55, 0.91, -pi / 2)
+            panel(cx, y + 0.865, 0.56, 0.009, 0.54, 0.26, -pi / 2, f"lane_number_{i}")
+            box(env, [cx, y - 0.48, 2.19], [0.025, 0.025, 2.58], DARK)
+            panel(cx, y - 0.44, 1.91, 0.05, 0.48, 0.36, -pi / 2, f"lane_number_{i}")
+
+    for key, heading, label, color in (
+        ("produce_sign", "FARM MARKET", "FRESH", "#186548"),
+        ("pay_sign", "SCAN TO PAY", "PAY", "#13625e"),
+        ("lane_number_-1", "CHECKOUT", "01", "#0c3574"),
+        ("lane_number_1", "CHECKOUT", "02", "#0c3574"),
+        ("cold_sign", "COLD DRINKS", "CHILL", "#a81729"),
+    ):
+        _texture(spec, key, _card(heading, label, color, "white"))
+    for sign, color in ((1, (0.07, 0.31, 0.23, 1)), (-1, (0.05, 0.17, 0.38, 1))):
+        box(env, [3, sign * 4.55, 2.07], [2.9, 0.03, 1.12], color)
+        for n in range(29):
+            box(env, [1.60 + n * 0.10, sign * 4.54, 0.75], [0.096, 0.04, 1.50], (0.56, 0.35, 0.19, 1))
+    produce_island(2.52, 2.86)
+    checkout(2.34, -2.91)
+    for i in range(2):
+        y = -1.8 + i * 1.2
+        panel(3.84, y, 2.18, 0.04, 1.2, 0.24, 0, "cold_sign")
+        for j in (-1, 1):
+            cy = y + j * 0.30
+            # Hinge at the outside edge. Both leaves swing out into the aisle.
+            name = f"cooler_door_{i}_{j}"
+            door = spec.worldbody.add_body(name=name, pos=[3.818, cy + j * 0.285, 1.06])
+            door.add_joint(
+                name=name, type=mj.mjtJoint.mjJNT_HINGE, axis=[0, 0, -j], limited=True, range=[0, pi / 2], damping=0.8
+            )
+            box(door, [0, -j * 0.285, 0], [0.008, 0.57, 1.94], (0.65, 0.89, 1, 0.095), mass=12, name=name + "_glass")
+            box(door, [-0.036, -j * 0.515, 0.04], [0.038, 0.022, 0.54], DARK, mass=0.4, name=name + "_handle")
+        for u in (-0.59, 0, 0.59):
+            box(env, [3.852, y + u, 1.06], [0.038, 0.032, 2.0], DARK)
+            box(env, [3.83, y + u, 1.06], [0.005, 0.01, 1.92], contact=True, material="store_lamp")
+
     # Perimeter, exposed joists and continuous strip lighting.
     for sign in (-1, 1):
-        box(env, [sign * 4.5, 0, 1.75], [0.10, 9.2, 3.5], STEEL, False)
-        box(env, [0, sign * 4.62, 1.75], [9.0, 0.10, 3.5], STEEL, False)
-    box(env, [0, 0, 3.53], [9.0, 9.2, 0.06], DARK, False)
+        box(env, [sign * 4.5, 0, 1.75], [0.10, 9.2, 3.5], STEEL)
+        box(env, [0, sign * 4.62, 1.75], [9.0, 0.10, 3.5], STEEL)
+    box(env, [0, 0, 3.53], [9.0, 9.2, 0.06], DARK)
     spec.add_material(name="store_lamp", emission=1)
     for j in range(-4, 5):
-        box(env, [0, j, 3.37], [9.0, 0.065, 0.20], STEEL, False)
+        box(env, [0, j, 3.37], [9.0, 0.065, 0.20], STEEL)
     for j in range(-3, 4):
-        box(env, [1.3 * j, 0, 3.20], [0.09, 9.0, 0.07], STEEL, False)
-        box(env, [1.3 * j, 0, 3.16], [0.072, 9.0, 0.015], contact=False, material="store_lamp")
+        box(env, [1.3 * j, 0, 3.20], [0.09, 9.0, 0.07], STEEL)
+        box(env, [1.3 * j, 0, 3.16], [0.072, 9.0, 0.015], contact=True, material="store_lamp")

@@ -15,7 +15,8 @@ from .perception.client import SegmentClient
 class QwenStudent:
     """A callable cell policy for the existing PEAR MTP-3 service."""
 
-    def __init__(self, port=5599):
+    def __init__(self, port=5599, *, record=None):
+        self.record = record
         self.url = f"http://127.0.0.1:{port}"
         with urlopen(self.url + "/health", timeout=10) as response:
             self.health = json.load(response)
@@ -36,6 +37,8 @@ class QwenStudent:
         request = Request(self.url + "/sample", json.dumps(data).encode(), {"Content-Type": "application/json"})
         with urlopen(request, timeout=120) as response:
             reply = json.load(response)
+        if self.record is not None:
+            self.record(reply)
         focus = any(
             b.get("text") == "focus" for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]
         )
