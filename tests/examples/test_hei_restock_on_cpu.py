@@ -27,6 +27,42 @@ def station(model):
     sim.close()
 
 
+def test_restock_reuses_collision_pass_and_scores_integrated_pose(station):
+    from copy import copy
+
+    import mujoco as mj
+
+    m, d = station.model, station.data
+    # Drop the designated bottle onto the carton floor during the test.
+    d.joint(station.objects[station.obj] + "_free").qpos[2] += 0.012
+    mj.mj_forward(m, d)
+    reference = copy(d)
+    station.opening["left"] = 1.0
+    station.base_velocity[0] = 0.03
+    timer = mj.mjtTimer.mjTIMER_POS_COLLISION
+    contacts = set()
+    for tick in range(40):
+        before = d.timer[timer].number
+        station._step()
+        passes = d.timer[timer].number - before
+        reference.ctrl[station.chassis.motors] = station.base_controls[-1]
+        reference.ctrl[station.arm_act] = station.controls[-1]
+        reference.ctrl[station.grip_act] = station.grip_controls[-1]
+        reference.ctrl[station.right_act] = station.right_controls[-1]
+        mj.mj_step(m, reference)
+        np.testing.assert_array_equal(station.base_forces[-1], reference.actuator_force[station.chassis.motors])
+        mj.mj_forward(m, reference)
+        np.testing.assert_array_equal(d.qpos, reference.qpos)
+        np.testing.assert_array_equal(d.qvel, reference.qvel)
+        np.testing.assert_array_equal(d.xpos, reference.xpos)
+        np.testing.assert_array_equal(d.contact.geom, reference.contact.geom)
+        np.testing.assert_array_equal(d.contact.efc_address, reference.contact.efc_address)
+        contacts.add(station.in_carton)
+        if tick:
+            assert passes == 1
+    assert contacts == {False, True}
+
+
 def test_aisle_matches_coke375_tour(station):
     assert station.objects[station.obj] == "hei_object_stock_Coke375_7"
     assert station.model.body_mass[station.obj] == pytest.approx(0.398)
@@ -271,7 +307,8 @@ def test_recording_separates_finger_motion_from_carriage(station):
     station.data.joint(left).qpos[0] = 0.01
     station.data.joint(right).qpos[0] = -0.02
     station._apply_pose()
-    move = Motion("base", np.array([[0.0002, 0.0, 0.0], [0.0004, 0.0, 0.0]]), 0, "align")
+    points = station.base_goal + np.array([[0.0002, 0.0, 0.0], [0.0004, 0.0, 0.0]])
+    move = Motion("base", points, 0, "align")
     run_motion(station, move)
     commanded = station.recorded["align"].poses
     np.testing.assert_allclose(commanded[-1, :3] - commanded[0, :3], [0.0004, 0, 0], atol=1e-12)

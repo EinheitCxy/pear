@@ -856,6 +856,17 @@ intervals are clear_carton, align, insert and lower. Offsets are in metres, XY f
 carriage and Z for lift, up to 30 mm per axis. Nominal speed scale is 1.
 The named `release` reference includes opening, withdrawal and a 2.5 s observation.
 
+The [restocking physics loop](restocking/physics.py) uses MuJoCo 3.5.0
+[split stepping](https://github.com/google-deepmind/mujoco/blob/3.5.0/src/engine/engine_forward.c#L1350-L1402)
+with the store's implicitfast integrator. After each integration, `mj_step1`
+updates poses and contact geometry for scoring and prepares the next tick.
+Only actuator targets change before `mj_step2` solves and integrates.
+The contact log samples forces immediately after `mj_step2`, before
+`mj_step1` replaces the contact list. Use the log for solved forces and
+the refreshed contacts for support checks. A diagnostic that writes positions
+or velocities between ticks must refresh the derived state with `mj_forward`
+before continuing. Ordinary restocking commands only update controls.
+
 The [RetailMJCF importer](scenes/retail_mjcf.py) builds display bottles in
 small groups and attaches them in order. Each bottle retains its free joint
 and collision hulls. Resting displays still wake on impact.

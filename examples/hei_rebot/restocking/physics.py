@@ -120,7 +120,12 @@ class CartonPhysics(CartonProbe):
         self.data.ctrl[self.right_act[:-2]] = self.goals["right"]
 
     def _integrate(self):
-        super()._integrate()
+        # Only controls change between ticks. The previous step1 already built
+        # the current contacts and velocity terms for our implicitfast model.
+        if not self.ticks:
+            mj.mj_step1(self.model, self.data)
+        mj.mj_step2(self.model, self.data)
+        self.log.sample(self.model, self.data)
         # Save the command actually integrated and its solved traction before
         # refreshing the feedback controller at the next state.
         self.base_controls.append(self.data.ctrl[self.chassis.motors])
@@ -170,8 +175,9 @@ class CartonPhysics(CartonProbe):
     def _step(self):
         self.log.phase = self.phase
         super()._step()
-        # mj_step leaves Cartesian state at the pre-integration pose.
-        mj.mj_forward(self.model, self.data)
+        # Read solved forces above, then refresh geometry for the current score
+        # and prepare the next integration without another collision pass.
+        mj.mj_step1(self.model, self.data)
         self.ticks += 1
         d, obj = self.data, self.obj
         self.max_lift = max(self.max_lift, float(d.xpos[obj, 2] - self.initial[2]))
