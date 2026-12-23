@@ -855,6 +855,11 @@ The simulation advances by 2 ms per physical step. The four transferable
 intervals are clear_carton, align, insert and lower. Offsets are in metres, XY for
 carriage and Z for lift, up to 30 mm per axis. Nominal speed scale is 1.
 The named `release` reference includes opening, withdrawal and a 2.5 s observation.
+
+The [RetailMJCF importer](scenes/retail_mjcf.py) builds display bottles in
+small groups and attaches them in order. Each bottle retains its free joint
+and collision hulls. Resting displays still wake on impact.
+
 The model can keep acting after release. Any new motion invalidates the previous
 score. `finish` ends the episode even when the model claims success too early.
 Passing requires a complete 250-sample window that satisfies all five checks.

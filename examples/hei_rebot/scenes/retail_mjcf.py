@@ -3,6 +3,7 @@
 import csv
 from copy import deepcopy
 from functools import lru_cache
+from itertools import islice
 from xml.etree import ElementTree as ET
 
 import mujoco as mj
@@ -64,8 +65,16 @@ def attach(spec, placements, *, displays=()):
         world.append(body)
     child = mj.MjSpec.from_string(ET.tostring(root, encoding="unicode"), assets=files)
     spec.attach(child, prefix="", frame=spec.worldbody.add_frame())
-    # Share the carton SKU assets. Adding thousands of copies via the XML
-    # parser repeatedly resolves all resource names for every convex piece.
+    # Adding every convex piece directly to the full store makes spec assembly
+    # quadratic. Small subtrees share the parent's mesh and material names.
+    remaining = iter(displays)
+    while batch := tuple(islice(remaining, 16)):
+        group = mj.MjSpec()
+        _add_displays(group, batch, templates, heights)
+        spec.attach(group, prefix="", frame=spec.worldbody.add_frame())
+
+
+def _add_displays(spec, displays, templates, heights):
     for sku, display, x, y, z, yaw in displays:
         name = "hei_object_" + display
         template = templates[sku]
