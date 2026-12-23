@@ -15,6 +15,7 @@ def model():
 
     scene = RestockStation()
     scene.close()
+    assert not scene.model.vis.global_.bvactive
     return scene.model
 
 

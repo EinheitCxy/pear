@@ -80,6 +80,9 @@ Stages: """ + ", ".join(STAGES)
         super().__init__(model, drive, [NOMINAL_SLOT[0], slot_y])
         # Body masks must never change on an externally shared model.
         if model is not supplied_model:
+            # Skip clearing the debug overlay for every mesh BVH node each tick.
+            # This flag does not disable collision traversal or camera rendering.
+            model.vis.global_.bvactive = 0
             displays = [i for i, name in self.objects.items() if name.startswith("hei_object_store_product_")]
             self.display_broadphase = DisplayBroadphase(model, displays)
         self.base_goal[:2] = rng.randint(-300, -50) / 1000, rng.randint(-75, 275) / 1000

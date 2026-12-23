@@ -887,6 +887,12 @@ It restores them before returning, including on error. Individual geom masks,
 free joints, contact forces and the scorer are unchanged. Keep the station's
 own model private while stepping it. Passing an existing model keeps MuJoCo's native broad-phase for shared use.
 
+On episode-owned models the station also turns off the
+[BVH debug overlay](https://mujoco.readthedocs.io/en/3.5.0/XMLreference.html#visual-global-bvactive).
+Set `station.model.vis.global_.bvactive = 1` before the next step to inspect
+active bounding volumes. The tree traversal, all convex pieces, collision
+iterations and Newton solver settings stay enabled at their original values.
+
 The model can keep acting after release. Any new motion invalidates the previous
 score. `finish` ends the episode even when the model claims success too early.
 Passing requires a complete 250-sample window that satisfies all five checks.
