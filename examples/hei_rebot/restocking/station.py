@@ -30,7 +30,7 @@ from .motion import (
     ramp,
     run_motion,
 )
-from .physics import CartonPhysics
+from .physics import CartonPhysics, DisplayBroadphase
 
 
 class RestockStation(CartonPhysics):
@@ -74,13 +74,14 @@ Stages: """ + ", ".join(STAGES)
         if sku not in catalog and sku != "random":
             raise ValueError("Unknown RetailMJCF SKU")
         self.scene_seed = scene_seed
-        super().__init__(
-            model
-            if model is not None
-            else build("supermarket", mobile=True, retail_pet=True, seed=scene_seed, upper_z=upper_z),
-            drive,
-            [NOMINAL_SLOT[0], slot_y],
-        )
+        supplied_model = model
+        if model is None:
+            model = build("supermarket", mobile=True, retail_pet=True, seed=scene_seed, upper_z=upper_z)
+        super().__init__(model, drive, [NOMINAL_SLOT[0], slot_y])
+        # Body masks must never change on an externally shared model.
+        if model is not supplied_model:
+            displays = [i for i, name in self.objects.items() if name.startswith("hei_object_store_product_")]
+            self.display_broadphase = DisplayBroadphase(model, displays)
         self.base_goal[:2] = rng.randint(-300, -50) / 1000, rng.randint(-75, 275) / 1000
         self.initialize_base()
         # Choose an existing bottle before any contact samples, motion plans or memory lookups.

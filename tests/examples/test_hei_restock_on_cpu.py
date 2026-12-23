@@ -33,6 +33,7 @@ def test_restock_reuses_collision_pass_and_scores_integrated_pose(station):
     import mujoco as mj
 
     m, d = station.model, station.data
+    assert station.display_broadphase is None  # the fixture shares its model between episodes
     # Drop the designated bottle onto the carton floor during the test.
     d.joint(station.objects[station.obj] + "_free").qpos[2] += 0.012
     mj.mj_forward(m, d)
@@ -342,6 +343,135 @@ def test_unassisted_cola_requires_verified_transfer(high_bay_model, tmp_path):
         assert sample[:, :4].all()
         assert sample[:, 4].max() < 0.01
         assert sample[:, 5].max() < 0.10
+
+
+def test_display_screen_rechecks_motion_and_restores_masks(monkeypatch):
+    from copy import copy
+
+    import mujoco as mj
+
+    from examples.hei_rebot.restocking.physics import DisplayBroadphase
+
+    spec = mj.MjSpec.from_string("""
+    <mujoco>
+      <option gravity="0 0 0"><flag sleep="enable"/></option>
+      <worldbody>
+        <body name="stock" pos="-2 0 0" sleep="never"><freejoint/><geom size=".05"/></body>
+        <body name="front" sleep="init"><freejoint/><geom size=".05"/></body>
+        <body name="back" pos=".1 0 0" sleep="init"><freejoint/><geom size=".05"/></body>
+        <body name="far" pos="3 0 0" sleep="init"><freejoint/><geom size=".05"/></body>
+      </worldbody>
+    </mujoco>""")
+    m = spec.compile()
+    d = mj.MjData(m)
+    mj.mj_forward(m, d)
+    ref = copy(d)
+    display = [m.body(name).id for name in ("front", "back", "far")]
+    screen = DisplayBroadphase(m, display)
+    original = m.body_contype.copy(), m.body_conaffinity.copy()
+    step1 = mj.mj_step1
+    seen = []
+
+    def record(model, data):
+        seen.append((model.body_contype[display] | model.body_conaffinity[display]).tolist())
+        step1(model, data)
+
+    monkeypatch.setattr(mj, "mj_step1", record)
+    screen.step1(m, d)
+    assert seen[-1] == [0, 0, 0]
+    # Change the free joint without a prior forward pass. The old xpos is stale.
+    for state in (d, ref):
+        state.qpos[0] = -0.101
+        state.qvel[0] = 1.5
+    for _ in range(16):
+        step1(m, ref)
+        screen.step1(m, d)
+        assert seen[-1] == [1, 1, 0]
+        np.testing.assert_array_equal(d.body_awake, ref.body_awake)
+        np.testing.assert_array_equal(d.contact.geom, ref.contact.geom)
+        np.testing.assert_array_equal(m.body_contype, original[0])
+        np.testing.assert_array_equal(m.body_conaffinity, original[1])
+        mj.mj_step2(m, d)
+        mj.mj_step2(m, ref)
+        np.testing.assert_array_equal(d.qpos, ref.qpos)
+        np.testing.assert_array_equal(d.qvel, ref.qvel)
+    assert d.body_awake[display].tolist() == [1, 1, 0]
+
+    def fail(model, data):
+        assert model.body_contype[display[-1]] == 0
+        raise RuntimeError("step failed")
+
+    monkeypatch.setattr(mj, "mj_step1", fail)
+    with pytest.raises(RuntimeError, match="step failed"):
+        screen.step1(m, d)
+    np.testing.assert_array_equal(m.body_contype, original[0])
+    np.testing.assert_array_equal(m.body_conaffinity, original[1])
+
+
+def test_display_screen_limits_sleeping_padding_until_wake():
+    from copy import copy
+
+    import mujoco as mj
+
+    from examples.hei_rebot.restocking.physics import DisplayBroadphase
+
+    m = mj.MjModel.from_xml_string("""
+    <mujoco>
+      <option gravity="0 0 0"><flag sleep="enable"/></option>
+      <worldbody>
+        <body name="door" sleep="init"><joint type="slide" axis="1 0 0"/><geom size=".05"/></body>
+        <body name="bottle" pos=".11 0 0" sleep="init"><freejoint/><geom size=".05"/></body>
+      </worldbody>
+    </mujoco>""")
+    d = mj.MjData(m)
+    mj.mj_forward(m, d)
+    bottle = m.body("bottle").id
+    screen = DisplayBroadphase(m, [bottle])
+    screen.step1(m, d)
+    # A 10 mm gap between sleeping objects is clear. Motion of 11 mm is
+    # inside the usual 25 mm cache budget but must invalidate these bounds.
+    assert bottle in screen.far
+    ref = copy(d)
+    for state in (d, ref):
+        state.qpos[0] = 0.011
+        state.qvel[0] = 0.1
+    mj.mj_step1(m, ref)
+    screen.step1(m, d)
+    assert bottle not in screen.far
+    assert d.ncon == ref.ncon == 1
+    np.testing.assert_array_equal(d.contact.geom, ref.contact.geom)
+    np.testing.assert_array_equal(d.contact.frame, ref.contact.frame)
+    np.testing.assert_array_equal(d.body_awake, ref.body_awake)
+    for state in (d, ref):
+        mj.mj_step2(m, state)
+    np.testing.assert_array_equal(d.efc_force, ref.efc_force)
+    np.testing.assert_array_equal(d.qvel, ref.qvel)
+
+
+def test_display_screen_tracks_rotating_door_with_fixed_hinge():
+    import mujoco as mj
+
+    from examples.hei_rebot.restocking.physics import DisplayBroadphase
+
+    m = mj.MjModel.from_xml_string("""
+    <mujoco>
+      <option gravity="0 0 0"><flag sleep="enable"/></option>
+      <worldbody>
+        <body sleep="never">
+          <joint name="hinge" axis="0 0 1"/>
+          <geom type="box" size=".01 .2 .2" pos=".2 0 0" euler="0 0 90"/>
+        </body>
+        <body name="bottle" pos="0 .43 0" sleep="init"><freejoint/><geom size=".05"/></body>
+      </worldbody>
+    </mujoco>""")
+    d = mj.MjData(m)
+    bottle = m.body("bottle").id
+    screen = DisplayBroadphase(m, [bottle])
+    screen.step1(m, d)
+    assert not d.body_awake[bottle] and not d.ncon
+    d.joint("hinge").qpos[0] = np.pi / 2
+    screen.step1(m, d)
+    assert d.body_awake[bottle] and d.ncon == 1
 
 
 def test_display_contact_wakes_neighboring_pet(station):

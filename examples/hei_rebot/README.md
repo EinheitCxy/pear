@@ -871,6 +871,22 @@ The [RetailMJCF importer](scenes/retail_mjcf.py) builds display bottles in
 small groups and attaches them in order. Each bottle retains its free joint
 and collision hulls. Resting displays still wake on impact.
 
+For a store built by this episode, [DisplayBroadphase](restocking/physics.py)
+refreshes kinematics before collision detection. It keeps every moving body
+and checks the bounds of independently sleeping displays against those bodies.
+It also keeps their immediate neighbours for the
+[second collision pass on wake-up](https://github.com/google-deepmind/mujoco/blob/3.5.0/src/engine/engine_forward.c#L179-L182).
+The candidate cache allows 25 mm of motion per face for moving bodies and
+1 mm for sleepers. A wake or sleep transition, a change in island membership
+for a screened product, or a face moving beyond its allowance invalidates the
+cache. Rotation counts even when a door hinge stays fixed. These allowances
+never change the contact margins.
+
+Only during `mj_step1` does the filter clear the body masks of distant sleepers.
+It restores them before returning, including on error. Individual geom masks,
+free joints, contact forces and the scorer are unchanged. Keep the station's
+own model private while stepping it. Passing an existing model keeps MuJoCo's native broad-phase for shared use.
+
 The model can keep acting after release. Any new motion invalidates the previous
 score. `finish` ends the episode even when the model claims success too early.
 Passing requires a complete 250-sample window that satisfies all five checks.

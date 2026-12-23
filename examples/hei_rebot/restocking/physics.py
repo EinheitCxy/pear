@@ -4,6 +4,7 @@ from collections import deque
 
 import mujoco as mj
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from ..evaluation.contacts import ContactLog
 from ..evaluation.probe import CartonProbe, contact_settings
@@ -38,11 +39,83 @@ class FixtureBounds:
         return float(gap.max(axis=1).min())
 
 
+class DisplayBroadphase:
+    """Cull distant, independently sleeping displays on an episode-owned store."""
+
+    def __init__(self, model, displays):
+        # Express the union of each body's solid geometry in its local frame.
+        solid = (model.geom_contype | model.geom_conaffinity) != 0
+        bodies = model.geom_bodyid[solid]
+        boxes = model.geom_aabb[solid]
+        axes = Rotation.from_quat(model.geom_quat[solid][:, [1, 2, 3, 0]]).as_matrix()
+        center = model.geom_pos[solid] + np.einsum("ijk,ik->ij", axes, boxes[:, :3])
+        half = np.einsum("ijk,ik->ij", abs(axes), boxes[:, 3:]) + np.maximum(0, model.geom_margin[solid, None])
+        self.half = np.zeros((model.nbody, 3))
+        np.maximum.at(self.half, bodies, abs(center) + half)
+        self.dynamic = (model.body_treeid >= 0) & self.half.any(axis=1)
+        self.displays = np.asarray(displays, dtype=np.int32)
+        self.trees = model.body_treeid[self.displays]
+        self.anchor = None
+
+    def _distant(self, data):
+        # A sleeping island can wake as a unit. Retain multi-tree islands.
+        solo = data.tree_asleep[self.trees] == self.trees
+        center = data.xpos
+        half = np.einsum("ijk,ik->ij", abs(data.xmat.reshape(-1, 3, 3)), self.half)
+        if self.anchor is not None and np.array_equal(solo, self.solo) and np.array_equal(data.body_awake, self.awake):
+            if np.all(abs(center - self.anchor) + abs(half - self.extent) <= self.padding):
+                return self.far
+
+        # Sleeping doors and products rarely move. A smaller cache allowance
+        # avoids expanding a closed door across whole rows of bottles.
+        self.awake = data.body_awake.copy()
+        self.padding = np.where(self.awake[:, None] == 0, 0.001, 0.025)
+
+        sleeping = self.displays[solo]
+        moving = self.dynamic.copy()
+        moving[sleeping] = False
+        # Cover both endpoints' motion until the next refresh. Wake-up can
+        # trigger a second collision pass at this same pose, so include the
+        # neighbours of every display that could be hit in the first pass.
+        low, high = center - half - self.padding, center + half + self.padding
+        keep = np.zeros(len(sleeping), dtype=bool)
+        sources = np.flatnonzero(moving)
+        for _ in range(2):
+            # The aisle runs along Y. Reject distant rows before gathering X and Z.
+            i, j = np.nonzero(
+                (low[sources, 1, None] <= high[sleeping, 1]) & (high[sources, 1, None] >= low[sleeping, 1])
+            )
+            a, b = sources[i], sleeping[j]
+            hit = (low[a, 0] <= high[b, 0]) & (high[a, 0] >= low[b, 0])
+            hit &= (low[a, 2] <= high[b, 2]) & (high[a, 2] >= low[b, 2])
+            keep[j[hit]] = True
+            sources = sleeping[keep]
+            if not sources.size:
+                break
+        self.far = sleeping[~keep]
+        self.solo = solo
+        self.anchor, self.extent = center.copy(), half
+        return self.far
+
+    def step1(self, model, data):
+        # step2 integrated qpos, but xpos and wake flags still need updating.
+        mj.mj_kinematics(model, data)
+        far = self._distant(data)
+        types, affinity = model.body_contype, model.body_conaffinity
+        saved = types[far], affinity[far]
+        try:
+            types[far] = affinity[far] = 0
+            mj.mj_step1(model, data)
+        finally:
+            types[far], affinity[far] = saved
+
+
 class CartonPhysics(CartonProbe):
     """A physical step includes contact checks, metering and evidence collection."""
 
     def __init__(self, model, drive, slot):
         self.chassis = None
+        self.display_broadphase = None
         super().__init__("left", model=model, drive=drive)
         self.chassis = BaseDrive(model)
         m, d = self.model, self.data
@@ -177,7 +250,10 @@ class CartonPhysics(CartonProbe):
         super()._step()
         # Read solved forces above, then refresh geometry for the current score
         # and prepare the next integration without another collision pass.
-        mj.mj_step1(self.model, self.data)
+        if self.display_broadphase is None or not (self.model.opt.enableflags & mj.mjtEnableBit.mjENBL_SLEEP):
+            mj.mj_step1(self.model, self.data)
+        else:
+            self.display_broadphase.step1(self.model, self.data)
         self.ticks += 1
         d, obj = self.data, self.obj
         self.max_lift = max(self.max_lift, float(d.xpos[obj, 2] - self.initial[2]))
