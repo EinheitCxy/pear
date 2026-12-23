@@ -892,6 +892,8 @@ On episode-owned models the station also turns off the
 Set `station.model.vis.global_.bvactive = 1` before the next step to inspect
 active bounding volumes. The tree traversal, all convex pieces, collision
 iterations and Newton solver settings stay enabled at their original values.
+The [performance report](../../knowledge/hei_mujoco_contacts.md) separates
+the default changes from an isolated experiment on MuJoCo's island builder.
 
 The model can keep acting after release. Any new motion invalidates the previous
 score. `finish` ends the episode even when the model claims success too early.
