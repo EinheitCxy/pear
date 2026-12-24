@@ -451,7 +451,7 @@ class Station:
         finally:
             model.geom_group[culled] = 2
 
-    def rgb(self, camera):
+    def prepare_camera(self, camera):
         if camera not in CAMERA_NAMES:
             raise ValueError(camera)
         if self.renderer is None:
@@ -460,6 +460,9 @@ class Station:
             self._update_store_camera(camera)
         else:
             self.renderer.update_scene(self.data, camera=camera)
+
+    def rgb(self, camera):
+        self.prepare_camera(camera)
         if not self.tabletop:
             return self.renderer.render()
         scene = self.renderer.scene

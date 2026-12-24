@@ -122,6 +122,7 @@ def build(
     cad=True,
     bench=False,
     retail_pet=False,
+    bottle_seed=None,
     upper_z=0.92,
 ):
     if retail_pet and (layout != "supermarket" or inspection is not None):
@@ -162,6 +163,7 @@ def build(
         spec.delete(spec.body(name))
     env = spec.worldbody.add_body(name="retail_fixture")
     spec.worldbody.add_light(
+        name="retail_front_fill",
         pos=[-0.5, 0, 1.7],
         dir=[1, 0, -0.35],
         type=mj.mjtLightType.mjLIGHT_DIRECTIONAL,
@@ -474,7 +476,7 @@ def build(
             spec.body("base_footprint").sleep = mj.mjtSleepPolicy.mjSLEEP_NEVER
         add_supermarket(spec, env, item, seed=seed, retail_pet=retail_pet, upper_z=upper_z)
     if imported:
-        retail_mjcf.attach(spec, imported, displays=displays)
+        retail_mjcf.attach(spec, imported, displays=displays, bottle_seed=bottle_seed)
     spec.option.timestep = 0.002
     spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mj.mjtCone.mjCONE_ELLIPTIC
@@ -495,7 +497,7 @@ def build(
     physics._apply_physics_contact_masks(model)
     for i in range(1, model.nbody):
         name = model.body(i).name
-        if not name.startswith("hei_object_"):
+        if not name.startswith(("hei_object_", "slosh_")):
             model.body_gravcomp[i] = 1.0
         if name.startswith("cooler_door_"):
             start = model.body_geomadr[i]

@@ -178,14 +178,38 @@ def _display_assets(spec):
             )
 
 
+def _store_lighting(spec):
+    """Approximate the ceiling strips with a shadowed work light and broad aisle fill."""
+    spec.visual.headlight.active = 0
+    spec.visual.quality.shadowsize = 4096
+    # The emissive strips run along Y at z=3.16. Keep sources below their housings.
+    key = spec.light("hei_key_light")
+    key.type = mj.mjtLightType.mjLIGHT_SPOT
+    key.pos = [-1.3, -1.05, 3.10]
+    key.dir = [1.7, 1.05, -2.1]
+    key.cutoff = 58
+    key.exponent = 3
+    key.attenuation = [0.70, 0.05, 0.025]
+    key.diffuse = [0.51, 0.49, 0.45]
+    key.specular = [0.50, 0.48, 0.44]
+    key.castshadow = True
+    fill = spec.light("retail_front_fill")
+    fill.dir = [1, -0.45, -0.65]
+    fill.ambient = [0.33, 0.34, 0.36]
+    fill.diffuse = [0.32, 0.34, 0.37]
+    fill.specular = [0.08, 0.09, 0.10]
+    back = spec.light("hei_fill_light")
+    back.diffuse = [0.21, 0.22, 0.24]
+    back.specular = [0.16, 0.17, 0.19]
+
+
 def add_supermarket(spec, env, item, *, seed=0, retail_pet=False, upper_z=0.92):
     """Extend the sparse bay using the photographed drink labels."""
 
     _display_assets(spec)
     rng = np.random.default_rng(seed)
     spec.visual.map.znear = 0.001
-    spec.visual.headlight.diffuse = [0.29, 0.29, 0.29]
-    spec.light("hei_key_light").diffuse = [0.36, 0.36, 0.37]
+    _store_lighting(spec)
     drinks = DRINKS
     packs = ("SOFT", "PURE", "BLOOM", "FRESH", "CLEAN", "LIME", "MILK", "OATS", "COCOA", "MINT")
     colors = (

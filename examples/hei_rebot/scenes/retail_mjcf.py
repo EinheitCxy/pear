@@ -29,7 +29,7 @@ def carton():
     return [" ".join(stock[i : i + 4]) for i in range(0, len(stock), 4)]
 
 
-def attach(spec, placements, *, displays=()):
+def attach(spec, placements, *, displays=(), bottle_seed=None):
     """Share assets across instances and recenter each free body at mid-height."""
     root = ET.Element("mujoco")
     assets = ET.SubElement(root, "asset")
@@ -65,6 +65,10 @@ def attach(spec, placements, *, displays=()):
         world.append(body)
     child = mj.MjSpec.from_string(ET.tostring(root, encoding="unicode"), assets=files)
     spec.attach(child, prefix="", frame=spec.worldbody.add_frame())
+    if bottle_seed is not None:
+        from ..restocking.bottles import configure_bottles
+
+        configure_bottles(spec, placements, bottle_seed)
     # Adding every convex piece directly to the full store makes spec assembly
     # quadratic. Small subtrees share the parent's mesh and material names.
     remaining = iter(displays)
