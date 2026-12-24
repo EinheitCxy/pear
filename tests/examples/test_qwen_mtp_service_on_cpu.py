@@ -1,7 +1,11 @@
 import base64
 import json
+import sys
 import unittest
 from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -14,7 +18,137 @@ def camera(value):
     return {"type": "image", "image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
 
 
+class DeploymentTest(unittest.TestCase):
+    def launch(self, *options):
+        from examples.so_arm import serve_qwen_mtp as service
+
+        with patch.object(service, "HTTPServer") as http, patch.dict(sys.modules, vllm=SimpleNamespace(LLM=dict)):
+            with patch.object(sys, "argv", ["serve_qwen_mtp.py", *options]):
+                service.main()
+            return http.return_value.__enter__.return_value
+
+    def test_default_deployment_matches_the_advertised_student(self):
+        server = self.launch()
+        engine, health = server.engine, server.health
+        self.assertEqual(engine["model"], "/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4")
+        self.assertEqual(engine["kv_cache_memory_bytes"], 3221225472)
+        self.assertEqual(engine["speculative_config"], {"method": "mtp", "num_speculative_tokens": 3})
+        self.assertEqual(health["model"], engine["model"])
+        self.assertEqual(health["draft"], 3)
+        self.assertEqual(health["kv_cache_memory_bytes"], engine["kv_cache_memory_bytes"])
+        self.assertFalse(health["thinking"])
+        self.assertEqual(engine["max_model_len"], 12288)
+        self.assertEqual(health["max_model_len"], engine["max_model_len"])
+        self.assertEqual(engine["cpu_offload_gb"], 0)
+        self.assertIsNone(engine["kv_offloading_size"])
+        self.assertFalse(engine["enable_sleep_mode"])
+        for name in ("cpu_offload_gb", "kv_offloading_size", "enable_sleep_mode"):
+            self.assertEqual(health[name], engine[name])
+
+    def test_explicit_awq_path_uses_the_same_cache_for_thinking(self):
+        server = self.launch("--model", "Qwen3.8-27B-AWQ-INT4", "--thinking", "--max-model-len", "12288")
+        self.assertEqual(server.health["model"], str(Path("Qwen3.8-27B-AWQ-INT4").resolve()))
+        self.assertEqual(server.engine["kv_cache_memory_bytes"], 3221225472)
+        self.assertEqual(server.engine["max_model_len"], 12288)
+        self.assertTrue(server.health["thinking"])
+
+    def test_explicit_so101_checkpoint_keeps_its_existing_budget(self):
+        server = self.launch("--model", "Qwen3.8-27B-FP8", "--gpu-memory-utilization", "0.71", "--draft", "1")
+        self.assertEqual(server.engine["model"], str(Path("Qwen3.8-27B-FP8").resolve()))
+        self.assertEqual(server.engine["gpu_memory_utilization"], 0.71)
+        self.assertIsNone(server.engine.get("kv_cache_memory_bytes"))
+        self.assertEqual(server.health["draft"], 1)
+
+
 class CameraRequestTest(unittest.TestCase):
+    def test_thinking_stops_before_constrained_answer_and_shares_budget(self):
+        from examples.so_arm.serve_qwen_mtp import sample
+
+        engine = Mock()
+        tokenizer = engine.get_tokenizer.return_value
+        tokenizer.apply_chat_template.return_value = "prompt<think>"
+        tokenizer.convert_tokens_to_ids.return_value = 99
+        tokenizer.encode.return_value = [8, 9]
+        engine.get_metrics.return_value = []
+        reason = SimpleNamespace(token_ids=[11, 12, 99], finish_reason="stop", text="private")
+        answer = SimpleNamespace(token_ids=[20, 21], finish_reason="stop", text='{"code":"print(1)"}')
+        fake = {
+            "vllm": SimpleNamespace(SamplingParams=SimpleNamespace),
+            "vllm.sampling_params": SimpleNamespace(StructuredOutputsParams=SimpleNamespace),
+        }
+        with patch.dict(sys.modules, fake):
+            engine.generate.side_effect = [
+                [SimpleNamespace(prompt_token_ids=[1, 2], outputs=[reason])],
+                [SimpleNamespace(prompt_token_ids=[1, 2, 11, 12, 99], outputs=[answer])],
+            ]
+            result = sample(engine, self.body, thinking=True)
+            first, second = engine.generate.call_args_list
+            self.assertEqual(first.args[1].stop_token_ids, [99])
+            self.assertEqual(second.args[0]["prompt_token_ids"], [8, 9, 11, 12, 99])
+            self.assertIs(first.args[0]["multi_modal_data"], second.args[0]["multi_modal_data"])
+            self.assertEqual(second.args[1].structured_outputs.json, self.body["response_schema"])
+            self.assertEqual(second.args[1].max_tokens, 93)
+            self.assertEqual(result["text"], answer.text)
+            self.assertEqual((result["thinking_tokens"], result["generated_tokens"]), (2, 5))
+            self.assertNotIn("private", json.dumps(result))
+            for invalid in ([1, 2], [99], [1, 99, 3], [1, 99, 99]):
+                reason.token_ids = invalid
+                engine.generate.side_effect = [[SimpleNamespace(prompt_token_ids=[1, 2], outputs=[reason])]]
+                with self.assertRaisesRegex(ValueError, "thinking boundary"):
+                    sample(engine, self.body, thinking=True)
+            for prefix, finish in [([11] * 96, "length"), ([11] * 95 + [99], "stop")]:
+                reason.token_ids, reason.finish_reason = prefix, finish
+                engine.generate.side_effect = [[SimpleNamespace(prompt_token_ids=[1, 2], outputs=[reason])]]
+                with self.assertRaisesRegex(ValueError, "exhausted output budget.*96/96") as error:
+                    sample(engine, self.body, thinking=True)
+                self.assertNotIn("private", str(error.exception))
+
+    def test_explicit_reserve_ends_reasoning_at_its_limit_only(self):
+        from examples.so_arm.serve_qwen_mtp import sample
+
+        engine = Mock()
+        tokenizer = engine.get_tokenizer.return_value
+        tokenizer.apply_chat_template.return_value = "prompt<think>"
+        tokenizer.convert_tokens_to_ids.return_value = 99
+        tokenizer.encode.return_value = [8, 9]
+        engine.get_metrics.return_value = []
+        body = dict(self.body, answer_reserve=90)
+        answer = SimpleNamespace(token_ids=[20, 21], finish_reason="stop", text='{"code":"print(1)"}')
+        fake = {
+            "vllm": SimpleNamespace(SamplingParams=SimpleNamespace),
+            "vllm.sampling_params": SimpleNamespace(StructuredOutputsParams=SimpleNamespace),
+        }
+        with patch.dict(sys.modules, fake):
+            for ids, stop, boundary in (([2, 3, 4, 5, 6], "length", "budget"), ([2, 3, 99], "stop", "model")):
+                first = SimpleNamespace(token_ids=ids, finish_reason=stop, text="private")
+                prefix = ids + [99] if boundary == "budget" else ids
+                engine.generate.side_effect = [
+                    [SimpleNamespace(prompt_token_ids=[1, 2], outputs=[first])],
+                    [SimpleNamespace(prompt_token_ids=[1, 2] + prefix, outputs=[answer])],
+                ]
+                reply = sample(engine, body, thinking=True)
+                a, b = engine.generate.call_args_list[-2:]
+                self.assertEqual(a.args[1].max_tokens, 5)
+                self.assertEqual(b.args[0]["prompt_token_ids"], [8, 9] + prefix)
+                self.assertEqual(b.args[1].max_tokens, 96 - len(prefix))
+                self.assertEqual(reply["thinking_end"], boundary)
+                self.assertEqual(reply["thinking_tokens"], len(prefix) - 1)
+                self.assertEqual(reply["generated_tokens"], len(ids) + 2)
+                self.assertEqual(reply["prompt_tokens"], 2)
+                self.assertEqual(reply["text"], answer.text)
+                self.assertNotIn("private", json.dumps(reply))
+            for invalid, stop in (([2, 3], "length"), ([2] * 5, "stop"), ([2, 3, 99, 4, 5], "length")):
+                engine.generate.side_effect = [
+                    [SimpleNamespace(outputs=[SimpleNamespace(token_ids=invalid, finish_reason=stop)])]
+                ]
+                with self.assertRaisesRegex(ValueError, "thinking boundary"):
+                    sample(engine, body, thinking=True)
+            for value in (True, 0, -1, 95, 96):
+                with self.assertRaisesRegex(ValueError, "answer_reserve"):
+                    sample(engine, dict(body, answer_reserve=value), thinking=True)
+            with self.assertRaisesRegex(ValueError, "answer_reserve"):
+                sample(engine, body, thinking=False)
+
     def setUp(self):
         self.blocks = []
         for i, label in enumerate(("Previous global", "Previous wrist", "Current global", "Current wrist")):

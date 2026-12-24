@@ -1,4 +1,4 @@
-# Qwen3.8-27B-FP8 with SO-101 and π0.5
+# Qwen3.8-27B with HEI, SO-101 and π0.5
 
 ## Offline dual-camera MTP check
 
@@ -35,8 +35,41 @@ eager mode with a 4096-token context and a GPU memory budget of 83%.
 
 ## Closed-loop planner and visual verifier
 
-Start the service from the PEAR checkout in the same vLLM environment.
-It binds to loopback and defaults to MTP-3 with thinking disabled.
+Start the service from the PEAR checkout in the vLLM environment. For HEI,
+the default checkpoint is `/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4`.
+The engine uses its own tokenizer and MTP head, three draft tokens, a 12,288-token
+context and a fixed 3 GiB KV cache. Thinking is off unless requested.
+
+```bash
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 \
+  VLLM_WORKER_MULTIPROC_METHOD=spawn VLLM_ENABLE_V1_MULTIPROCESSING=0 \
+  uv run --no-project /tmp/pear-q38-vllm/bin/python examples/so_arm/serve_qwen_mtp.py
+curl -fsS http://127.0.0.1:5599/health  # from a second terminal
+```
+
+Use `--model` for another local copy with the same checkpoint directory name.
+The HEI client expects W4A16 (compressed-tensors, 4-bit integer weights and
+16-bit activations), `kv_cache_memory_bytes=3221225472`, `draft=3` and matching
+thinking modes. The KV budget excludes weights, encoder buffers and other
+workspaces. Fixed KV allocation takes precedence over proportional cache sizing.
+The shared HEI service stays on physical GPU 1 between episodes. The server
+disables CPU weight offload, KV offload and sleep mode. Check `/health` for
+`cpu_offload_gb=0`, `kv_offloading_size=null` and `enable_sleep_mode=false`.
+Reuse the running service across clients. Stopping an episode closes only its
+simulator, leaving the model and KV allocation on the GPU. A host restart
+requires relaunching the service.
+
+The 3 GiB KV setting fixes only the KV allocation. In the HEI long-prompt
+replay, the process grew by 10,672 MiB as the allocator retained larger
+temporary buffers. Active tensor memory stayed nearly flat. A separate
+22-length replay with `PYTORCH_ALLOC_CONF=expandable_segments:True` ended
+at 26,520 MiB versus 36,270 MiB for the default allocator. This was an
+offline short-output comparison. The launch command above keeps the default
+allocator. Record prompt length, active allocations, reserved memory and
+process memory together before changing the service.
+
+For the SO-101 FP8 experiment below, select its original checkpoint explicitly.
+This keeps proportional cache sizing and the SO-101 launch parameters.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HUB_OFFLINE=1 \
@@ -44,7 +77,16 @@ CUDA_VISIBLE_DEVICES=0 VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HUB_OFFLINE=1 \
   --model ../_assets/models/Qwen3.8-27B-FP8 --port 5599 --max-model-len 6144
 ```
 
-Check `curl -fsS http://127.0.0.1:5599/health` from another terminal.
+For [HEI restocking](../hei_rebot/README.md), use the AWQ service above.
+Optional low-effort reasoning requires `--thinking` on both the service and
+the HEI runner. Keep the default `--max-model-len 12288` for this run. The 5,120-token output budget
+includes reasoning. HEI passes `answer_reserve=512`. For that request the first
+decode ends on the model delimiter or at the 4,607-token limit. At the limit,
+the service appends the delimiter before JSON decoding and records
+`thinking_end="budget"`. A natural delimiter records `thinking_end="model"`.
+Only complete JSON code can execute. Other requests omit `answer_reserve`
+and retain their original total budget.
+
 The simulation runner below uses the local campaign assets and Python
 environment. Run it from the workspace containing both PEAR and `_assets`.
 Choose a fresh output directory and a separate GPU for π0.5.

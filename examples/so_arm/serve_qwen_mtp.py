@@ -1,4 +1,4 @@
-"""Serve the SO-101 camera planner and verifier via a single vLLM MTP engine."""
+"""Serve HEI and SO-101 camera policies via a single vLLM MTP engine."""
 
 import argparse
 import base64
@@ -10,6 +10,9 @@ from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
+
+DEFAULT_MODEL = Path("/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4")
+DEFAULT_KV_CACHE_BYTES = 3 * 1024**3
 
 
 def prepare_request(body):
@@ -53,33 +56,72 @@ def prepare_request(body):
     return chat, images, schema, limit
 
 
-def sample(engine, body):
+def sample(engine, body, *, thinking=False):
     from vllm import SamplingParams
     from vllm.sampling_params import StructuredOutputsParams
 
     start = time.monotonic()
     chat, images, schema, limit = prepare_request(body)
-    prompt = engine.get_tokenizer().apply_chat_template(
-        chat, add_generation_prompt=True, tokenize=False, enable_thinking=False
+    reserve = body.get("answer_reserve")
+    if "answer_reserve" in body and (not thinking or type(reserve) is not int or not 0 < reserve <= limit - 2):
+        raise ValueError("Invalid answer_reserve for thinking request")
+    tokenizer = engine.get_tokenizer()
+    prompt = tokenizer.apply_chat_template(
+        chat, add_generation_prompt=True, tokenize=False, enable_thinking=thinking, reasoning_effort="low"
     )
-    if not prompt.rstrip().endswith("</think>"):
-        raise RuntimeError("Thinking must be off")
-    params = SamplingParams(temperature=0, max_tokens=limit, structured_outputs=StructuredOutputsParams(json=schema))
-    result = engine.generate({"prompt": prompt, "multi_modal_data": {"image": images}}, params, use_tqdm=False)[0]
+    if not prompt.rstrip().endswith("<think>" if thinking else "</think>"):
+        raise RuntimeError("Chat template does not match the selected thinking mode")
+    data = {"image": images}
+    inputs = {"prompt": prompt, "multi_modal_data": data}
+    prefix = []
+    sampled_prefix = 0
+    extra = {}
+    if thinking:
+        # An MTP batch can cross </think> before the JSON mask takes effect.
+        # Stop there and constrain the answer from its very first token.
+        end = tokenizer.convert_tokens_to_ids("</think>")
+        # A bounded request leaves room for both the closing delimiter and JSON.
+        budget = limit - reserve - 1 if reserve else limit
+        think = SamplingParams(temperature=0, max_tokens=budget, stop_token_ids=[end])
+        reasoning = engine.generate(inputs, think, use_tqdm=False)[0]
+        thought = reasoning.outputs[0]
+        prefix = list(thought.token_ids)
+        sampled_prefix = len(prefix)
+        if sampled_prefix >= limit:
+            raise ValueError(f"Thinking exhausted output budget ({len(prefix)}/{limit} tokens)")
+        if reserve and sampled_prefix == budget and thought.finish_reason == "length" and end not in prefix:
+            prefix.append(end)
+            extra["thinking_end"] = "budget"
+        elif 2 <= sampled_prefix <= budget and prefix[-1] == end and prefix.count(end) == 1:
+            extra["thinking_end"] = "model"
+        else:
+            raise ValueError(
+                f"Missing or malformed thinking boundary ({sampled_prefix}/{budget} tokens, finish={thought.finish_reason})"
+            )
+        extra["thinking_tokens"] = len(prefix) - 1
+        # Reuse the original placeholders. vLLM expands each image to visual tokens.
+        ids = tokenizer.encode(prompt, add_special_tokens=False)
+        inputs = {"prompt_token_ids": ids + prefix, "multi_modal_data": data}
+    params = SamplingParams(
+        temperature=0, max_tokens=limit - len(prefix), structured_outputs=StructuredOutputsParams(json=schema)
+    )
+    result = engine.generate(inputs, params, use_tqdm=False)[0]
     out = result.outputs[0]
+    text = out.text
     report = dict(
         seconds=time.monotonic() - start,
         images=len(images),
         finish_reason=out.finish_reason,
-        prompt_tokens=len(result.prompt_token_ids),
-        generated_tokens=len(out.token_ids),
-        thinking=False,
+        prompt_tokens=len(result.prompt_token_ids) - len(prefix),
+        generated_tokens=len(out.token_ids) + sampled_prefix,
+        thinking=thinking,
+        **extra,
         cumulative_mtp={
             m.name: m.value for m in engine.get_metrics() if "spec_decode" in m.name and hasattr(m, "value")
         },
     )
     print(json.dumps(report), flush=True)
-    return dict(**report, text=out.text, assistant_message={"role": "assistant", "content": out.text})
+    return dict(**report, text=text, assistant_message={"role": "assistant", "content": text})
 
 
 class PlannerHandler(BaseHTTPRequestHandler):
@@ -103,7 +145,9 @@ class PlannerHandler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 32 * 1024**2:
                 raise ValueError("Invalid request length")
-            response = sample(self.server.engine, json.loads(self.rfile.read(size)))
+            response = sample(
+                self.server.engine, json.loads(self.rfile.read(size)), thinking=self.server.health["thinking"]
+            )
         except (KeyError, ValueError, TypeError, OSError) as error:
             self._json(400, {"error": str(error)})
         except Exception as error:
@@ -115,24 +159,34 @@ class PlannerHandler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="Local checkpoint (default: %(default)s)")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5599)
     parser.add_argument("--draft", type=int, choices=(1, 3, 4), default=3)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.83)
-    parser.add_argument("--max-model-len", type=int, default=4096)
+    parser.add_argument("--max-model-len", type=int, help="Context tokens (12288 for HEI AWQ, 4096 otherwise)")
+    parser.add_argument(
+        "--thinking", action="store_true", help="Qwen reasoning before the structured answer (low effort)"
+    )
     args = parser.parse_args()
     from vllm import LLM
 
+    model = args.model.resolve()
+    # Keep the shared SO-101 service's explicit checkpoints on their original automatic cache budget.
+    awq = model.name == DEFAULT_MODEL.name
+    kv_bytes = DEFAULT_KV_CACHE_BYTES if awq else None
+    context = args.max_model_len if args.max_model_len is not None else (12288 if awq else 4096)
+    residency = dict(cpu_offload_gb=0, kv_offloading_size=None, enable_sleep_mode=False)
     with HTTPServer((args.host, args.port), PlannerHandler) as server:
         server.engine = LLM(
-            model=str(args.model.resolve()),
+            model=str(model),
+            kv_cache_memory_bytes=kv_bytes,
             speculative_config={"method": "mtp", "num_speculative_tokens": args.draft},
             limit_mm_per_prompt={"image": 4, "video": 0},
-            max_model_len=args.max_model_len,
+            max_model_len=context,
             # Keep both views in one prefill. A split at the second image can
             # leave the MTP lookahead without its encoder output in vLLM 0.18.
-            max_num_batched_tokens=args.max_model_len,
+            max_num_batched_tokens=context,
             max_num_seqs=1,
             gpu_memory_utilization=args.gpu_memory_utilization,
             enable_prefix_caching=False,
@@ -140,8 +194,18 @@ def main():
             enforce_eager=True,
             disable_log_stats=False,
             generation_config="vllm",
+            **residency,
         )
-        server.health = dict(status="ok", model=str(args.model), adapter=None, draft=args.draft, thinking=False)
+        server.health = dict(
+            status="ok",
+            model=str(model),
+            adapter=None,
+            draft=args.draft,
+            thinking=args.thinking,
+            kv_cache_memory_bytes=kv_bytes,
+            max_model_len=context,
+            **residency,
+        )
         print(json.dumps(server.health), flush=True)
         server.serve_forever()
 
