@@ -7,6 +7,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..evaluation.contacts import ContactLog
+from ..evaluation.order import window_steps
 from ..evaluation.probe import CartonProbe, contact_settings
 from .drive import BaseDrive
 
@@ -115,7 +116,9 @@ class CartonPhysics(CartonProbe):
 
     def __init__(self, model, drive, slot):
         self.chassis = None
+        self.bus = None
         self.display_broadphase = None
+        self.wheel_trace = []
         super().__init__("left", model=model, drive=drive)
         self.chassis = BaseDrive(model)
         m, d = self.model, self.data
@@ -156,7 +159,7 @@ class CartonPhysics(CartonProbe):
         self.right_act += [m.actuator("hei_physics_" + name).id for name in self.fingers["right"]]
         self.supported = self.in_carton = False
         self.phase = "start"
-        self.samples = deque(maxlen=250)
+        self.samples = deque(maxlen=window_steps(self.dt))
         self.window_measurements = deque(maxlen=self.samples.maxlen)
         self.checks = {}
         self.base_controls = []
@@ -192,17 +195,34 @@ class CartonPhysics(CartonProbe):
         self.data.ctrl[self.arm_act[-1]] = self.height_mm / 1000
         self.data.ctrl[self.right_act[:-2]] = self.goals["right"]
 
+    def _packet(self):
+        return (
+            self.base_goal.copy(),
+            self.base_velocity.copy(),
+            self.height_mm,
+            {k: q.copy() for k, q in self.goals.items()},
+            self.opening.copy(),
+        )
+
     def _integrate(self):
+        motors = self.chassis.motors
+        velocity = self.data.ctrl[motors]
+        wheels = self.chassis.wheels
+        if wheels is not None:
+            self.chassis.apply_wheels(self.data)
+            self.wheel_trace.append(
+                np.stack([wheels.target, wheels.speed, wheels.slip, wheels.torque, wheels.traction])
+            )
         # Only controls change between ticks. The previous step1 already built
         # the current contacts and velocity terms for our implicitfast model.
         if not self.ticks:
             mj.mj_step1(self.model, self.data)
         mj.mj_step2(self.model, self.data)
         self.log.sample(self.model, self.data)
-        # Save the command actually integrated and its solved traction before
-        # refreshing the feedback controller at the next state.
-        self.base_controls.append(self.data.ctrl[self.chassis.motors])
-        self.base_forces.append(self.data.actuator_force[self.chassis.motors])
+        self.base_controls.append(velocity)
+        self.base_forces.append(self.data.actuator_force[motors])
+        if wheels is not None:
+            self.data.ctrl[motors] = velocity
 
     def _gripper(self, side):
         super()._gripper(side)
@@ -219,35 +239,33 @@ class CartonPhysics(CartonProbe):
         return self.bounds.minimum(center, half)
 
     def _contacts(self):
-        touched = set()
-        fixture_contact = False
-        pads = self.pads["left"] + self.pads["right"]
-        self.other_pad_contact = False
-        self.supported = self.in_carton = False
-        for c in self.data.contact:
-            if c.efc_address < 0:
-                continue
-            a, b = c.geom
-            if a in pads or b in pads:
-                pad, other = (a, b) if a in pads else (b, a)
-                if self.model.geom_bodyid[other] != self.obj:
-                    self.other_pad_contact = True
-                else:
-                    touched.add(pad)
-            bodies = self.model.geom_bodyid[c.geom]
-            if self.fixture_body in bodies and 0 < min(bodies) < self.fixture_body:
-                fixture_contact = True
-            if self.obj in bodies:
-                self.supported |= self.shelf in c.geom
-                self.in_carton |= self.floor in c.geom
-        self.fixture_contact_steps += int(fixture_contact)
-        self.pad_count = len(touched.intersection(self.pads["left"]))
-        self.right_pad_count = len(touched.intersection(self.pads["right"]))
+        contacts = self.data.contact
+        pairs = contacts.geom[contacts.efc_address >= 0]
+        bodies = self.model.geom_bodyid[pairs]
+        # Select the opposite geom regardless of the contact pair ordering.
+        opposite = pairs[:, ::-1][bodies == self.obj]
+        self.supported = bool(np.any(opposite == self.shelf))
+        self.in_carton = bool(np.any(opposite == self.floor))
+        self.pad_count = sum(int(np.any(opposite == pad)) for pad in self.pads["left"])
+        self.right_pad_count = sum(int(np.any(opposite == pad)) for pad in self.pads["right"])
+        other = pairs[bodies[:, ::-1] != self.obj]
+        self.other_pad_contact = any(np.any(other == pad) for pad in self.pads["left"] + self.pads["right"])
+        touching = bodies[:, ::-1][bodies == self.fixture_body]
+        self.fixture_contact_steps += int(np.any((touching > 0) & (touching < self.fixture_body)))
         self.other_pad_steps += int(self.other_pad_contact)
 
     def _step(self):
         self.log.phase = self.phase
-        super()._step()
+        if self.bus is None:
+            super()._step()
+        else:
+            requested = self.base_goal, self.base_velocity, self.height_mm, self.goals, self.opening
+            packet = self.bus.sample(self.data.time, self._packet())
+            try:
+                self.base_goal, self.base_velocity, self.height_mm, self.goals, self.opening = packet
+                super()._step()
+            finally:
+                self.base_goal, self.base_velocity, self.height_mm, self.goals, self.opening = requested
         # Read solved forces above, then refresh geometry for the current score
         # and prepare the next integration without another collision pass.
         if self.display_broadphase is None or not (self.model.opt.enableflags & mj.mjtEnableBit.mjENBL_SLEEP):
@@ -296,7 +314,7 @@ class CartonPhysics(CartonProbe):
             )
 
     def score(self):
-        if len(self.samples) != 250:
+        if len(self.samples) != self.samples.maxlen:
             raise ValueError("incomplete_window")
         window = np.asarray(self.samples)
         self.tail_peak = window[:, 4:].max(axis=0).tolist()

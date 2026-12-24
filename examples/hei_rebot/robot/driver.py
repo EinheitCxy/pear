@@ -32,6 +32,12 @@ lift_max_height_mm = 0.0
 max_loop_freq_hz = 30
 
 
+def peak_wheel_speed(body):
+    """Maximum absolute RF/RR/LR/LF speed for a chassis-frame twist."""
+    x, y, omega = body
+    return chassis_linear_speed_scale * (abs(x) + abs(y)) + chassis_yaw_speed_scale * abs(omega) / chassis_max_yaw_rad_s
+
+
 def wheel_speeds(start, points, dt):
     """World path to RF, RR, LR, LF. HEI's adapter normalizes yaw, the SDK applies gain 3."""
     velocity = np.diff(points, axis=0, prepend=[start]) / dt

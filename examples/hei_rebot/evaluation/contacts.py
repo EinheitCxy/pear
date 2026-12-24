@@ -27,9 +27,10 @@ class ContactLog:
         self.phase = "approach"
 
     def sample(self, m, d):
-        for i, c in enumerate(d.contact):
-            if c.efc_address < 0 or self.obj not in m.geom_bodyid[c.geom]:
-                continue
+        contacts = d.contact
+        target = (m.geom_bodyid[contacts.geom] == self.obj).any(axis=1)
+        for i in np.flatnonzero(target & (contacts.efc_address >= 0)):
+            c = contacts[i]
             j = int(m.geom_bodyid[c.geom[1]] == self.obj)
             pad = c.geom[1 - j]
             if pad not in self.pads:
