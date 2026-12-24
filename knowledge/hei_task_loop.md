@@ -1,16 +1,18 @@
 # HEI 怎样完成一次补货任务
 
-> 本文记录历史实验。具名轨迹和物体真值仅用于特权教师或脚本诊断。当前 Qwen 与 Astra 学生接口、动力学和回放方式见 [补货入口](../examples/hei_rebot/README.md#single-bottle-restocking-with-python-cells)。
+> 第 1 节说明当前[补货入口](../examples/hei_rebot/README.md#single-bottle-restocking-with-python-cells)和模型可见信息。第 2 至 6 节保留 2026-12-17 的旧版脚本实验，使用 MuJoCo 3.5.0 和左臂搬运一瓶 520 g 可乐。第 7 节列出当前对照命令与旧版日志。
 
-*2026-12-17 · PEAR 工作区 · MuJoCo 3.5.0 · 旧版测量使用左臂搬运一瓶 520 g 可乐*
+> 标为 `_assets` 的实验文件与 `127.0.0.1` 页面依赖本地工作区。云端阅读可直接查阅[补货实验汇总](hei_restock_results.md)。
 
-**后续业务场景默认以 [Coke375 卖场过道](http://127.0.0.1:5187/coke375-tour.html#aisle) 为目标。** RestockStation 默认入口已指向 `supermarket`、`retail_pet=True`、`seed=0`，Coke375 的 398 g 为估计质量。环境由外部提供和维护。下文只更新 Agentic framework 的在线决策与评测说明，已核对入口与页面的布局参数及商品数量，尚无新场景端到端通过记录或真机标定结果。
+**2026-12-24 核验。** [最新补货报告](hei_restock_results.md)分别记录 18 次固定输入查询、38 处历史决策和 8 条教师接管路线。前两组只验证提案与代码。第三组执行了物理动作，未得到合格整单。下文第 2 至 6 节的特权脚本成功不能代替学生闭环结果。
 
-**当前任务每轮随机选择机器人起点、取货瓶和中层放置货位。** 底盘 X 在 −300 至 −50 mm、Y 在 −75 至 275 mm 间采样，初始朝向固定。框架从箱内两瓶 Coke375 中等概率选一瓶，连续两轮可能抽到同一瓶。货位 X 固定在 535 mm，Y 在 −160 至 160 mm 间采样，高度取自中层层板和瓶身尺寸。抽签不会移动箱内商品。下文旧版实测使用最近的可乐和固定起点。
+**默认场景为 [Coke375 卖场过道](http://127.0.0.1:5187/coke375-tour.html#aisle)。** RestockStation 使用 `supermarket`、`retail_pet=True`、场景种子 0。Coke375 的 398 g 为估计质量。旧版成绩不能证明当前学生在这个场景的端到端表现或真机能力。
 
-第一轮模型请求前写入 `episode.json`。用 `--episode-seed` 指定其中的 `seed` 可复现任务初态。显式指定 `--slot-y-mm` 时，复现也要提供相同覆盖值。场景布局的种子仍为 0。观测中的 `object_mm` 跟踪选中的瓶子，`slot_mm` 是其目标。默认入口让本地 **Qwen3.8-27B-FP8** 每轮看现场、写 Python、判断上一步是否达标、决定要不要修正，最后独立声明结果。只有显式采集教师数据才调用 **GPT-6.3-Astra**。
+**每回合随机底盘起点和中层前排左右区，模型自选同款商品及区内空位。** 底盘 X 在 −300 至 −50 mm、Y 在 −75 至 275 mm 间采样，初始朝向固定。面对货架，以货架中线划分左右，前排指前半深度。随机抽样可以重复。箱内排列固定，两瓶 Coke375 都合格。用 `--sku random` 还可随机抽 SKU。
 
-下文第 2 至 6 节保留的时间表、代码和五组测量来自 **`--script` 脚本对照**。这条对照中，瓶子最高抬起 **506.0 mm**，最终水平误差 **1.438 mm**，五项验收全部通过，仿真用时 **30.598 秒**。脚本回合没有调用模型。在线与对照都使用仿真真值，包括目标瓶和货位的位置、夹指接触和层板支撑。夹爪靠接触和摩擦搬运自由运动的瓶子，未开启抓取辅助。真实相机识别缺货和真机执行仍待验证。
+第一轮请求前写入 `episode.json`。用 `--episode-seed` 指定其中的 `seed`，保持 SKU、场景种子和上层板高度相同，可复现任务初态和左右分区。该文件仍记录特权对照的指定瓶与坐标。`--slot-y-mm` 只改变对照点，学生工单和成绩不依赖它。
+
+**旧版脚本对照**中，瓶子最高抬起 **506.0 mm**，最终水平误差 **1.438 mm**，五项验收全部通过，仿真用时 **30.598 秒**。脚本直接使用物体位置、夹指接触和层板支撑等仿真真值，没有调用模型。夹爪靠接触和摩擦搬运自由运动的瓶子，未开启抓取辅助。
 
 **阅读导航**　[任务从哪里来](#entry) · [一次决策怎样驱动机器人](#cell) · [14 段实测时间表](#steps) · [放稳验收](#score) · [偏差与恢复](#recovery) · [示范与经验](#memory) · [复现与查日志](#replay)
 
@@ -22,42 +24,145 @@
 
 | 想知道什么 | 输入和决策 | 执行动作与结束条件 |
 |---|---|---|
-| 货架缺什么，应搬多少 | [库存决策](../examples/hei_rebot/stock_program.py#L132)读取保存的图片、SKU 和陈列图，可由 [Qwen Student](../examples/hei_rebot/student.py#L59) 生成 Cell，默认最多 3 轮 | 记录逻辑上的来源、去向和工具，交给库存规则评分。初始图片不会随逻辑转移变化，拿货或转移后禁止继续用旧画面观察 |
-| 看过新图片后，模型会怎么做 | [桌面运动](../examples/hei_rebot/agents/episode.py#L11)每轮请求最新图像和状态，让策略生成 Python | 在桌面方块场景执行，结果进入下一轮，直到声明结束或用完预算 |
-| 机器人能否把指定的瓶子放稳 | [单瓶补货](../examples/hei_rebot/restock.py#L55)直接获得目标瓶和货位，默认由本地 Qwen 逐轮生成 Cell。脚本与回放需显式选择 | 在同一 MuJoCo 场景内分段移动，检查抓取、对位和放稳，最后核对完成声明。下面全程跟踪这一条 |
+| 货架缺什么，应搬多少 | [库存决策](../examples/hei_rebot/stock_program.py)读取保存的图片、SKU 和陈列图，可由 [Qwen Student](../examples/hei_rebot/student.py) 生成 Cell，默认最多 3 轮 | 记录逻辑上的来源、去向和工具，交给库存规则评分。初始图片不会随逻辑转移变化，拿货或转移后禁止继续用旧画面观察 |
+| 看过新图片后，模型会怎么做 | [桌面运动](../examples/hei_rebot/agents/episode.py)每轮请求最新图像和状态，让策略生成 Python | 在桌面方块场景执行，结果进入下一轮，直到声明结束或用完预算 |
+| 机器人能否按订单补一瓶 | [单瓶补货](../examples/hei_rebot/restock.py)提供 SKU、品名、数量和来源，由本地 Qwen 查询陈列区并逐轮生成 Cell | 在同一场景内运动，最后独立核对商品、区域、数量和稳定性 |
 
-因此，看到库存程序里的 `pick`、`place`，只能说明策略记录了库存转移。物理补货没有这两个宏。若要让前两行参与本次补货，还需要把识别出的具体瓶子和货位交给执行端，再把执行后的新画面送回策略。当前默认命令从目标已经确定的地方开始。
+库存程序里的 `pick`、`place` 记录逻辑转移。物理补货没有这两个宏。当前使用独立生成的单件工单，尚未连接门店缺货触发、放置后复扫和库存入账。
 
 ### 默认在线运行的主线
 
-先按 [HEI 环境](../examples/hei_rebot/README.md#reproduce)配置工作区，启动[本机推理服务](../examples/so_arm/QWEN_MTP.md)。运行器在 `127.0.0.1:5599` 检查模型名、FP8 配置、MTP-3 和关闭 thinking 的设置。可用 `--port` 指定本机其他端口。每次使用新的输出目录。
+先按 [HEI 环境](../examples/hei_rebot/README.md#reproduce)配置工作区，启动[本机推理服务](../examples/so_arm/QWEN_MTP.md)。运行器在 `127.0.0.1:5599` 检查模型名、W4A16 配置、3 GiB KV Cache、MTP-3 和 thinking 模式。健康检查和推理共用串行队列，客户端的单次请求超时均为 120 秒，开启 thinking 时均为 600 秒。默认关闭 thinking。开启时服务端增加 `--thinking --max-model-len 12288`，补货端同时加 `--thinking`。本地 Qwen 使用 low 档，推理与最终答案共用 5,120 个输出 token。其中为最终 JSON 至少保留 512 个 token。推理到达 4,607 个 token 时，服务补上结束分隔符并记 thinking_end=budget，模型自行结束时记 thinking_end=model。代码始终由模型生成，未完成的代码不执行。只执行完整 JSON 里的代码，日志记录推理 token 数和最终答复。可用 `--port` 指定本机其他端口。每次使用新的输出目录。
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.restock --out runs/qwen-cola
-uv run --no-project python -m examples.hei_rebot.restock --registration-mm 18 --out runs/qwen-bias18
+uv run --no-project python -m examples.hei_rebot.restock --history runs/qwen-cola --out runs/qwen-next
 ```
 
-1. **建场与读取经验。** 主机选定商品和货位，冻结本轮可读的示范版本与数值经验。初始时没有已完成的运动。
-2. **获取观察。** [Agent.request](../examples/hei_rebot/agent.py)取前视和左右腕三张 RGB，附上末端、升降柱、瓶子、货位、支撑、速度、接触、已完成的运动、已用纠偏次数和上一轮的简短回执。正常执行后不回填整段代码，发生解释错误时保留出错片段。输入含仿真测量，不能据此推断纯视觉能力。
-3. **让模型决定。** [在线循环](../examples/hei_rebot/restocking/online.py)每轮请求一次模型。模型写一个受限 Python Cell，可只观察，也可选择运动、调用 `recall`、自行选择参数、请求规划并执行。轨迹名作为 `segment` 参数传入。单段的 `reference="script"` 指内置参考轨迹，整轮仍由模型控制。
-4. **选择动作。** [在线提示](../examples/hei_rebot/restocking/decision.py)区分两类调用。原始动作直接控制底盘、升降柱、左右臂和夹爪，例如 `move_base`、`set_lift`、`move_delta`、`move_pose`、`home` 和 `set_gripper`。命名段通过 `recall`、`tune_segment`、`execute_segment` 选择参考轨迹并执行。模型可以跳过或重复命名段，原始动作无需匹配阶段。`completed` 记录过去的结果，当前姿态要看测量。
-5. **决定何时再看图。** 一个 Cell 可以连续发起多段运动。[Bridge](../examples/hei_rebot/backend.py)在物理步推进后清除旧图缓存。模型在 Cell 返回后的下一轮才能看到新图。正常情况下 `prior` 仅摘要上一轮最后一次调用，不能据此重建整轮动作。需要逐项核对时查看调用账本。
-6. **决定何时结束。** 松爪后可以继续行动，也可以根据最新观测和可用的 `last_500ms` 决定结束。模型可提前调用 `finish`，框架登记声明并结束本轮任务，独立评分按实际状态判断。提前报成功并不保证通过验收。
-7. **保存分歧与经验。** `report.json` 中的 `claim` 是模型声明，`physical_success` 是独立验收，`claim_matches_physics` 记录两者是否一致。只有声明成功且物理验收通过，`success` 才为真。完整请求和原始回复分别保存在 `requests.jsonl` 和 `responses.jsonl`，对照 `turns.json` 与 `events.json` 能看到模型写了什么、哪些运动实际发生。推理服务失败会保存诊断并抛出异常，不会更换策略或降级已存经验。
+1. **读取工单和现场。** [Agent.request](../examples/hei_rebot/agent.py)向本地 Qwen3.8-27B-AWQ-INT4 提供前视、左腕、右腕三张 RGB，可选的 `focus` 局部图，[工单](../examples/hei_rebot/restocking/order.py)、18 通道实测值与目标值、时钟和上轮回执。工单示例为从地面纸箱补 1 瓶 Coke375，品名为 Coca-Cola Zero Cola 375ml。`package_height_m` 来自公开商品目录，这款瓶高 0.2105 米，可与直立瓶盖相对支撑面的高度对照。`max_diameter_mm` 来自同款公开 CAD 轮廓，最大直径约 59 毫米。提案中的 32 毫米仅对应一个抓取部位，用它判断瓶身是否夹住容易出错。学生看不到箱内行列、目标世界 XY、实例编号、接触或评分。
+2. **查询陈列计划。** `print(robo.get_planogram())` 无需参数，只查询一次。也可用 `plan = robo.get_planogram()` 保存结果，再用 `print(plan)` 或 `print(plan["side"])` 查看。打印文本存入 `turns.json` 的 `feedback.stdout`。首次查到的中央货架、中层、前半深度和左右区信息会留在本回合的 `episode_context.planogram` 中，查询前为 `null`。具体空位由模型根据当前图像判断。
+3. **找商品和量位置。** `robo.find_object(query="Coke375", camera="front")` 由本地 SAM 3.1 按商品描述直接分割，轮廓按模型分数排列。前置深度能拟合到疑似箱内商品时，ARI 将首个低位拟合排在最前，其他候选沿用 SAM 顺序，最多提供三个候选。补货程序的 `--segment-port` 选择视觉服务，默认 5598。模型通过 RGB 核对标签、容量和来源。前置深度与直立包装几何吻合时，能得到瓶底中心 `bottom_xyz` 和中心 `center_xyz`。缺少证据时保留候选框，坐标为 `None`。模型选定货架像素后，可用 `robo.pixel_to_world(camera="front", pixel_xy=[356,218])` 测量可见表面的世界坐标，单位为米。像素来自完整前视原图，原点在左上角。空位仍由模型判断。
+4. **选择动作。** [在线循环](../examples/hei_rebot/restocking/online.py)每轮请求一个 Python Cell。抓取几何以 `propose_grasps` 的原始输出为准。模型根据当前观测选择查询方式、候选和手臂，自行调用 `move_base`、`set_lift`、`move_delta`、`move_pose`、`home` 和 `set_gripper`，决定动作顺序和重试。
+5. **检查回执。** 一个 Cell 可以连续运动。[Bridge](../examples/hei_rebot/backend.py)在物理步推进后清除旧图，下一轮更新三视图。`prior` 保留上一个 Cell 的详细回执。[episode_context](../examples/hei_rebot/restocking/context.py) 的 `recent` 按时间顺序展示最近 6 轮的代码和反馈摘要，包含失败尝试。电机实测值和目标值完全相同，且三路 RGB 与本段首帧近似相同的连续次数记为 `unchanged_observations`，连续未调用运动工具的轮数记为 `turns_without_motion_call`。计数供模型自主判断是否换视角，不触发动作。每路允许至多 0.2% 的像素变化，每通道最多相差 2 个色阶。任一路超出容差即从零重计。局部裁剪不参与比较，换框或新测深仍可能提供新证据。若没有优先级更高的测量提示，在同一段连续观测的最近 6 轮内重复前置裁剪框，或同款查询返回完全一致的候选，图后会显示已看过的区域或候选数、三维拟合数。只比较成功查询，允许其后附带取图。存在合爪记录时不加这条说明。如果上一轮执行成功且调用的工具只有 `robo.state()`，图后会提醒模型 `robot` 已有当前读数。零指距提示优先。模型自己决定下一步，SFT 导出按同一逻辑核对。用 `turns.json`、`ledger.json` 与 `events.json` 核对调用和实际运动。
+6. **声明结果。** 松爪后可以继续观察和纠正。`finish` 登记声明并结束任务。`report.json` 的 `claim` 是模型声明，`physical_success` 是独立验收，`claim_matches_physics` 记录两者是否一致。只有声明成功且物理验收通过，`success` 才为真。Qwen 的请求与原始回复分别保存在 `requests.jsonl` 和 `responses.jsonl`。
 
-**另外三个互斥选项**分别为 `--teacher-data`、`--script` 和 `--cells path.json`。只有第一个会把现场图像与任务信息发给 GPT-6.3-Astra 采集教师轨迹，原始回复存放在 `astra/`。后两个离线运行，分别用于固定脚本对照和给定 Python 字符串列表回放。单瓶任务入口不启动训练。
+### 如何选抓取候选
+
+Qwen 和 Astra 用同一个只读工具 [`robo.propose_grasps`](../examples/hei_rebot/README.md#read-only-grasp-proposals)。哪怕 SKU 没变，掉瓶后也需要重新判断姿态。
+
+| 根据当前画面和测量判断 | 查询方式 | 输入 |
+|---|---|---|
+| 已知商品直立，瓶底中心定位准确 | CAD | `sku` 和世界坐标 `bottom_xyz`，单位米 |
+| 倾斜、倒卧或未知瓶罐 | 优先用前置 RGB-D | 同次前置曝光的 `frame_id` 和单件紧框 `box_xyxy` |
+
+没有可靠瓶底时不要猜坐标。模型可以在同一个 Cell 内用 `find_object` 返回的帧号和单件框查询 RGB-D，也可以自行框选并用框中心的 `pixel_to_world` 取得帧号。重新拍摄或运动后，旧帧号失效。请框住单件的完整可见轮廓。若截掉瓶壁，框外的瓶壁点可能进入净空检查。遇到 `blocked` 时，检查框边界和真实遮挡，再由模型决定如何复查。
+
+查询返回值要单独赋给变量。模型选出一个候选 `g`，接近用 `g["pre_xyz"]`，对准后下探用 `g["xyz"]`，两次都读同一个 `g["quaternion_xyzw"]`。RGB-D 候选的两次动作还要用同一个 `g["arm"]`。目标已经移动或对准不佳时，重新观测并查询。模型决定是否及何时发指令，运行器不会改写动作。
+
+`contact_xyz` 是两侧预期接触的中点。夹瓶盖或瓶身都要让两指落在相对的直壁中段，在瓶轴方向上等高，连线尽量通过瓶轴。注意瓶盖边缘和瓶肩。正常夹持也要靠摩擦托住重量。用腕图、试提和搬运中的夹距变化核对是否滑移。
+
+`recent` 保留每个候选的索引、夹持方式、接触中点与宽度。能确认上轮变量名时，图后列出实际可用的表达式，例如 `poses["candidates"][0]`。保存了 RGB-D 候选时，图后还会提示直接引用 `g["arm"]`。CAD 候选由模型自行选臂。提示里的 `prior` 和 `episode_context` 不会自动成为 Python 变量。执行时直接引用原始对象，避免抄写四舍五入的摘要。
+
+[位置对照](hei_grasp_comparison.md)中的参考框绕过了找框误差。实际 SAM 结果进入模型后，4 次空候选中有 3 次漏检，另一次对横卧瓶的框边界敏感。归因时先分开记录是否检出、模型选择的框、提案空值原因和实际执行结果。
+
+### 如何判断是否真的移动、看过哪些地方
+
+- 每次 `move_base` 的 `tracking` 给出请求、实际速度积分和两者之差，顺序为世界坐标系的 X、Y 米和偏航弧度。`set_lift` 按动作前后的编码器高度计算相对变化，单位 mm。即使同一 Cell 发多条命令，每条也单独核对。`moved` 只表明执行流程走完。
+- 转向后世界系的 X 轴不跟着车头转。若 `floor_view.forward_xy` 为 [0.31, −0.95]，沿前方走 0.4 m 对应 `dx=0.124, dy=-0.380`。模型根据标定读数自行换算和验证。
+- CAD 候选的 `passed/total` 统计包装几何、位置偏差和摩擦假设下的测试。RGB-D 候选的 `fit_residual_mm` 描述表面拟合残差。两者都无法保证抓稳。水平地面上竖直向下抓取时，按 HEI 连杆和腕部轴向偏移估计，安装座到指垫中心的水平跨度上界为 0.613 m。升降柱改变高度。斜向抓取不适用此上界，即使在上界内也可能因关节角度和姿态无解。此提示不筛选候选或阻止动作。
+- 最近六轮的 `recent` 每轮分别摘要最后三次调用。如果该轮最后一次抓取提案在这三次之前，摘要会额外保留该提案。运动摘要显示请求量和实测量。成功的像素查询保留相机、原图像素、采集 tick 和可见表面坐标 `surface_m`，数值取四位小数。物体移动后需要重新测量。完整精度和偏差见上轮 `prior` 及归档回执。
+- 只有一项抓取提案时，摘要保留 `width_mm`、`xyz`、`quaternion_xyzw` 和 `pre_xyz`。有多项时摘要只给数量，模型可从保存的原始变量中选择。省略旋转参数会保留手腕原姿态。闭合后开口接近预计宽度时，可能夹住商品，也可能被挡住。模型可以通过试提和新图像自行判断，框架不会自动执行或放手。
+- `move_pose`、`move_delta` 和 `home` 在求解后按六个关节及夹爪的顺序返回电机角度变化，`set_gripper` 只返回夹爪。请求量按电机目标减起始读数计算，单位弧度。夹爪约 −4.5 为张开，0 为闭合。电机跟随误差无法单独证明指尖的位置精度或抓持状态。
+- `sensors.gripper_gap_mm` 分别给出左右夹爪的实测角度和目标角度所对应的估计开口。按双齿条和 8 mm 齿轮半径换算，0 mm 为闭合，72 mm 为全开，角度超出标定范围时返回空值。此估计未考虑受力形变。
+- 闭合记录有效且当前开口读数恰为 0 mm，或单次手臂平移后该手目标和实测开口均为零时，在三张图和可选放大图后补充指垫间距的物理含义。平移本身不会创建闭爪记录。闭合记录中有单一提案时也给出对应宽度。非零开口和未知测量不触发零开口说明。框架不代替模型认定持物、松爪或重新抓取。训练导出会核对这段文字与公开测量。
+- 手臂从闭爪记录对应的时刻开始请求向上移动，且指垫确实升高、开口仍大于零时，图片后对照实测上升量与订单瓶高。模型可以据此考虑转动时瓶底能否越过箱沿和邻瓶。框架不会提供瓶子的真实位姿或接触状态，也不会要求固定的提起高度。零开口说明优先。
+- 升降柱一起移动双臂安装座和前视相机，目标高度越接近 0 越高。遇到手臂逆解失败时，模型可以比较改变安装座高度与改变手臂姿态的影响。升降柱编码器行程、指垫实际位移和商品位移是三项不同的量，最后一项只能从图像估计或在事后独立核验。
+- 上一轮有底盘调用且最后一次里程计有效时，图片后对照最近六轮中至多三次底盘的请求与实测。显示用世界 X/Y 毫米、偏航角度，原始回执和调用仍用米与弧度。若同时有零开口说明，保留零开口说明，底盘数据仍在回执中。没有自动绕行，也不会断言碰到了哪一件物体。
+- 上一轮没有运动调用且成功测量了像素世界坐标时，若有闭爪记录且实测开口非零，提示测点到对应指垫中心的距离和表面高度。若无闭爪记录且已有同一 SKU 查询中的疑似地面纸箱拟合，图片后可显示最近三个测点相对于各个假设支撑面的高度。例如点高 322.9 mm，若支撑面高 8.4 mm，该点就比支撑面高 314.5 mm，已超过订单包装高度 210.5 mm。测点可能在瓶身、货架或其他物体上，支撑面也可能有误。框架不会用任意表面减去订单瓶高来推算新的抓取底点。
+- 如果上一轮只成功调用一次前置 `find_object` 查询订单 SKU，框架可以在图后列出各个疑似地面箱源候选瓶轴到左右臂安装座的水平距离。紧接着只调用一次前置 `show` 时，还会显示原生裁剪尺寸，并只列像素中心落在框内的候选。两者都要求采集和当前电机读数处于同一物理步，有安装座估计且无当前闭爪记录。再次裁剪时不沿用这个测量。613 mm 仅为竖直顶抓的名义上界，不能据此确定 SKU、可达性、方向或位移。模型自选动作，SFT 导出按同一逻辑核对图后说明。
+- 上一轮成功调用前置 `show` 且之后只有可选的 `image` 时，比较最近一次前置订单候选和当前视图的里程计 XY、朝向和升降读数。两次记录齐全、读数有变化、没有当前闭爪记录时，在图后列出裁剪框与整图尺寸，提醒像素框不会跟踪商品，并请模型根据新画面判断怎样更新商品身份和位置。模型仍自行选择动作，可以重复裁剪。框架不自动重查，也不沿用旧距离。SFT 导出重建同一说明。
+- `sensors.arm_fk` 用 HEI URDF、前置相机标定和六个关节读数估算每只手的安装座位置 `mount_xyz`、指垫中心 `pad_xyz`（世界系，米）和指向指尖的单位向量 `approach_axis`。在同一当前安装座下，用目标关节角推算的中心减去用实测角推算的中心，得到 `target_error_mm`（世界系 XYZ，毫米）。底盘、升降、手指形变和外参误差未计入该差值。缺少前置位姿标定时 `arm_fk` 为 `null`。独立评分仍使用实际物理结果。
+- `episode_context.last_reach_mm` 比较相邻观测中同一只手的指垫中心。上一段代码只有一次运动、且为已执行的带平移目标的 `move_pose` 或 `move_delta` 时，列出请求、实测和偏差，单位为毫米。绝对目标按目标减上次观测位置计算。这个量包含观测间安装座移动和推理等待期间的漂移。多次动作、缺少标定、求解失败或仅旋转时为 `null`，此时仍可查单条动作的电机回执。
+- `sensors.base_from_start_m_rad` 从本回合零点累计，计入启用的推理等待。漏采之后返回空值。仿真反馈来自公开速度通道，真机里程计还需时间同步、独立航向和打滑误差验证。
+- 闭爪前最后一次 `propose_grasps` 恰好返回一项且适用于该手时，`proposal_before_close` 留下轮次、完整精度的 `contact_xyz` 和标称宽度。CAD 同时记录 SKU，RGB-D 记录手臂和帧号。空结果或多个选项都不代选。它只表示当时查询的提案，不能证明对应手里这件商品。后续查询不会改写已经发生的闭爪记录。
+- `episode_context.since_close_mm` 分左、右手记录开始闭爪的 Cell 执行后第一张观测的开口、当前开口和指垫在世界系的累计净位移，单位 mm。若同一轮夹紧后又抬手，基准取该轮所有动作结束后的位置。持续闭爪期间再次发出闭合指令不会重置基准。松开会清除对应手的记录，之后重新闭爪才会重新测量，首次观测缺少标定时不补造基准。指垫移动量和开口不能直接证明物体随手移动，模型还需结合前置和腕部画面判断。
+- `episode_context.exploration` 记录最近六个不同视点、观察次数和近期商品发现。按底盘 XY 各 5 cm、偏航 15°、升降 5 cm 分组，最多保留 64 个分组的计数。记录的是底盘和升降视点，腕关节变化仍可能改变画面。
+- 对有标定的深度相机，`floor_view` 给出相机高度、世界系水平朝向和底边中心射线在无遮挡时到地面的水平距离。每个视点的 `low_surface_m` 是深度采样点世界高度的第 5 百分位，单位米。低处可能还有遮挡，单看这个值不能确认纸箱。
+- `unseen_bearings_deg` 以起点朝向为零，在同一位置和升降高度按 45° 采样，列出历史前视水平视场尚未覆盖的角度。`last_search` 记录该视点最近一次查询的相机、SKU、轮次、候选数、定位数与高度提示，也记录空结果。动作后重拍的搜索结果不会归到移动前的视点。
+- 模型可以在代码开头写 `# hypothesis: ...` 和 `# pending: ...`。提示词建议分开核对左右腕图像的箱沿、瓶子与手部，注明画面来源，并用待办记录未完成的目标。两项各保留最新 120 个字符，单独存入 `model_notes`，超过六轮仍可见。换订单即清空，跨回合仍需主动调用 `recall`。模型假设不能作为独立评分依据。
+
+### 怎样核对空间位置
+
+`sensors.cameras` 给出原图宽高和水平、垂直视场角。无标定时角度为 `null`。`show` 右下角为开区间，越界时给出实际范围。`find_object` 的 `visible_z_m` 为区域内有效深度投影高度的第 10 和第 90 百分位。`support_hint` 依据离地高度提示可能来自纸箱、货架、较高区域或证据不足。低货架与架高纸箱会混淆，需用 RGB 确认来源。具体阈值见 [HEI 接口说明](../examples/hei_rebot/README.md#single-bottle-restocking-with-python-cells)。
+
+Qwen、`--teacher-sft` 和有视觉查询的普通 `--cells` 回放默认使用相同的[相机配置](../examples/hei_rebot/perception/spatial.py)。三路都提供 RGB，只有前置相机提供对齐的模拟深度和理想位姿。默认不启动 DA3，也不自动补深度。视觉回合在 `report.json` 中记录 `depth_sources` 为 `{"front":"sim_rgbd","left_wrist":"none","right_wrist":"none"}`。
+
+双腕 RGB 供模型检查标签和夹爪对准情况。腕部 `find_object` 保留二维候选框，每个候选的 `center_xyz` 和 `bottom_xyz` 都为 `None`，原因为 `no_depth`。腕部 `pixel_to_world` 返回 `status="unlocated"`、`reason="no_depth"`，`camera_xyz` 和 `world_xyz` 都为 `None`。若需三维坐标，在前视图重新找商品或选像素，不能把腕部像素直接套到前视图。
+
+两种查询都读取模型看到的相机快照。模型通过回执获得测量值，不能直接查询商品实例和目标点。推理等待期间查询的是拍照时刻的结果，检查 `capture_tick` 与当前时钟的差值。运动后重新观察，也可用 `image` 主动重拍，再传入对应的 `frame_id`。
+
+前置 `pixel_to_world` 在同帧深度足以拟合局部平面时还会返回 `surface_tilt_deg`。0° 表示水平，90° 表示竖直。框架在图像后说明对应像素的倾角。例如一个点高 207 mm、倾角 89.9°，可能落在大瓶侧壁。单看高度容易把它误认成小瓶瓶盖。深度断层、图像边界、标定缺失或采样不足时省略倾角，原有坐标独立返回。局部水平也可能是夹爪或瓶盖，不能据此确认空货位。
+
+视觉服务默认在 `cuda:0` 加载 `_assets/models/sam3.1_multiplex.pt`，可用 `--sam31-weights` 指定路径。加上 `--warmup` 后，服务用一张合成图运行 SAM 3.1 预热，然后打印权重路径、设备和 `SAM 3.1 ready`。启动命令为 `uv run --no-project python -m examples.hei_rebot.sam31_api --port 5598 --warmup`。
+
+`Coke375` 使用文本 `Coca-Cola 375ml bottle`，其余 SKU 使用公开商品名。前置 RGB-D 请求最多 32 个轮廓，按 SAM 3.1 自身评分降序去重。框架在本地测量几何，将第一个可能位于地面纸箱中的候选放在首位，其余沿用 SAM 顺序。双腕仅使用 RGB。三个视角每次各返回最多三项。客户端向 `/v1/objects` 发送模型名、当前图像、商品描述和数量上限，返回提示词及轮廓。
+
+同回合先前搜过相同 SKU 并看到低位拟合，最近一次查询却只看到高位拟合或局部瓶盖时，图像后可展示条件性的高度比较。用瓶盖顶高减去历史低位拟合底高，检查候选若在同一支撑面上会有多高。模型需要核对支撑面、瓶盖与商品，不能用订货瓶高反推出来的瓶底去证明商品规格。没有对应查询历史就不做这项对照。
+
+本轮只测像素且没有生效中的闭爪记录时，模型还能看到像素落点与本回合相同 SKU 低位候选瓶轴的水平距离。每项标注原始轮次和拟合位置。以 Coke375 为例，最大半径约 29.5 mm。若落点离先前瓶轴 93 mm，即使高度接近瓶盖，也要检查是否换了瓶、瓶子移动过或先前拟合有误。对照只提供观测依据，模型自行决定下一步。闭爪后改为对照夹爪位置。
+
+原始 ARI 回执的 `sku` 仅表示几何拟合使用的查询词。下一轮 `prior` 只在 `query` 中保留该词。相似包装可能得到很高的分数，商品规格仍要结合瓶盖、标签、实测高度和来源核对。模型自行决定是否重新观察、选哪瓶和如何移动。
+
+深度只支持瓶盖形状的表面、无法完成瓶身拟合时，候选会保留该表面中心 `cap_patch_xyz`，单位为世界系米。此时 `status` 仍为 `unlocated`，瓶底、瓶心和拟合残差都为空。模型自己核对瓶盖、标签和直立朝向，再决定能否用表面高度减去目录瓶高来估算底面。双腕 RGB 不提供这一测量。模型可以用 `print("estimated bottom", bottom_est)` 记录假设，直接打印工具调用时只传一个调用。
+
+从首轮起，Qwen 和 `--teacher-sft` 每次请求的观测 JSON 都用顶层 `depth_sources` 标明实际采集来源。SFT 导出逐轮核对 `requests.jsonl` 中的来源、`report.json` 和 `turns.json` 的空间查询回执。模拟深度为 `sim_rgbd`，对齐的实测或预测米制深度可通过 `capture` 分别标注 `rgbd` 或 `predicted`。缺少世界标定时，表面点只给相机坐标。局部深度离散度和包装拟合残差都不能代表绝对误差，`uncertainty_mm` 尚无标定时为 `None`。接口与示例见 [README](../examples/hei_rebot/README.md#spatial-queries-in-student-cells)。
+
+### 怎样核对一单
+
+[订单评分器](../examples/hei_rebot/evaluation/order.py)逐步观察最后连续 250 步（0.5 秒）。每步恰有一件来自箱内的商品直接受中层上表面承托，且始终是同一瓶正确 SKU。两只手的指垫均脱离，瓶底中心在指定区内，占地与初始商品的包围盒不重叠，直立余弦大于 0.98，线速小于 10 mm/s、角速小于 0.10 rad/s。第二瓶倒在中层也计入数量。末窗前允许纠正。中线归左，边缘的包围盒判断可能偏保守。
+
+学生报告看 `scoring="order"`、`planogram`、`order_score.matched_object` 和 `order_window.json`。下文特权对照的 `in_slot` 和 35 mm 误差只针对指定点。学生归档中的 `designated_diagnostics` 标明哪些旧文件仍在跟踪对照瓶，不能据此判断模型选了哪瓶。
+
+### 如何主动查询历史动作
+
+第二条命令用 `--history` 指定一个已归档的运行目录。Qwen 和两种 Astra 模式均可自行决定是否查询。以下 Cell 尝试查询，再读取当前机器人状态。
+
+```python
+h = robo.recall(segment="insert")
+if h is not None:
+    first = h["keyframes"][0]
+current = robo.state()
+```
+
+[历史查询](../examples/hei_rebot/restocking/history.py)读取指定回合的 `report.json`、`events.json` 和 `trace.csv`，有 `episode.json` 时一并核对。查询按同一 SKU 和事件的 `stage` 找最近一次实际执行的动作。`move_pose`、`move_delta` 和 `home` 的记录名都是 `move_arm`。可加 `arm` 指定手臂，例如 `robo.recall(segment="move_arm", arm="left")`。只执行过原始动作的回合没有 `insert` 记录。
+
+命中后按动作回执对应的步数区间，从 `trace.csv` 取最多 5 个实测关键帧，给出时间、相对首帧的底盘 XY 和偏航变化、升降高度、左臂关节角及夹爪开度。结果保留仿真来源、回合、回执编号、采样范围和 `episode_success`。中断前的动作只能证明发生过。
+
+未指定历史、无匹配、没有实测运动、采样不足或缺少指定手臂读数时，Python 返回 `None`，JSON 记录 `null`，同一 Cell 继续执行。现有轨迹只记录左臂，查右臂会返回空值。显式指定损坏档案会报错。查询不会推进时间、生成计划、回放动作或填入默认参数。下一步仍由模型根据当前现场决定。
+
+### 选择控制方式
+
+| 启动参数 | 决策者与可见信息 |
+|---|---|
+| 默认 | 本地 Qwen，使用 15 个学生工具。可查询陈列计划和历史，不能规划或执行命名段 |
+| `--teacher-sft` | GPT-6.3-Astra 使用同一学生输入和工具。只有声明成功且物理验收通过的回合可导出 `sft.jsonl`，排除失败 Cell |
+| `--teacher-data` | GPT-6.3-Astra 使用特权观测，包括 `object_mm`、`slot_mm`、接触及可用的 `last_500ms`。16 个工具中新增 `tune_segment` 和 `execute_segment`。不导出学生样本 |
+| `--cells path.json` | 离线执行保存的 Python 字符串列表，默认用学生工具。回放特权 Cell 时加 `--replay-teacher` |
+| `--script` | 独立脚本对照，按预定次序执行并检查结果。只有此模式内部使用 `--memory` 数值修正 |
+
+每次只选一种控制方式。两个显式 Astra 模式会发送现场图像和任务信息，原始回复保存在 `astra/`。补货入口不启动训练。
 
 ### 在线框架保留哪些限制
 
 在线补货撤销 A1、A2 两项流程拦截，模型自行决定动作顺序、是否重做和何时提交结果。A3 不再在两次纠偏后强停，A4 不再强制每轮只动一次，A5 不再把原始动作锁在某个阶段，A6 不再限制整轮模型请求数或累计物理步数。纠偏次数只供观察与分析。
 
-框架不根据仿真碰撞、失持或松手条件拦截模型动作。底层驱动自身的约束、单个 Cell 的解释器限制和独立评分仍保留。环境如果返回失败信号，[在线循环](../examples/hei_rebot/restocking/online.py)仍会退出。仿真等待模型时暂停，重复请求可能持续消耗推理时间而没有物理进展。
+框架不根据仿真碰撞、失持或松手条件拦截模型动作。底层驱动自身的约束、单个 Cell 的解释器限制和独立评分仍保留。环境如果返回失败信号，[在线循环](../examples/hei_rebot/restocking/online.py)仍会退出。默认等待模型时暂停，显式启用 `--inference-physics` 后等待期间的物理步也纳入订单末窗。
 
 [旧版 A4 两组重复请求的逐轮复核](../../_assets/runs/hei-restock-cases-20261217-674365/loop-details.md)保留了原始代码和拒绝反馈。当时提前声明会收到 `unverified_finish`，放手规划可能收到 `release_requires_support`。两组均由人工中断，不能据此推断新框架的恢复能力。
 
 ### 取消前置顺序和整轮上限之前的本机 Qwen 仿真记录
 
-2026-12-17 在同一目标货位，使用本地 Qwen3.8-27B-FP8、MTP-3、关闭 thinking、无适配器。每轮提供三张 RGB 和仿真测量。无示范、无跨轮经验文件、无抓取辅助。当时的版本跑了两个完整回合。表中给出末帧水平误差，模型总结里的最大误差取自整个末窗。
+2026-12-17 在同一目标货位，使用本地 Qwen3.8-27B-FP8、MTP-3、关闭 thinking、无适配器。当时的 Qwen 还可读取仿真真值并调用命名段，这两次结果不能代表当前学生接口。每轮提供三张 RGB 和仿真测量。无示范、无跨轮经验文件、无抓取辅助。当时的版本跑了两个完整回合。表中给出末帧水平误差，模型总结里的最大误差取自整个末窗。
 
 | 条件 | 请求数 | 仿真步数 | 插入误差 | 放稳后水平误差 | 末窗峰值 mm/s、rad/s | 模型声明与物理验收 |
 |---|---:|---:|---:|---:|---:|---|
@@ -85,17 +190,17 @@ uv run --no-project python -m examples.hei_rebot.restock --registration-mm 18 --
 
 针对这次误判，把松爪后的观察单独交给 Qwen，要求它在总结中逐项比较两项速度与上限。用同一批已存图像和测量[重测终局](../../_assets/runs/hei-llm-restock-20261217-518903/observation-check.jsonl)，它对超速样本给出 `stuck`，对稳定样本给出 `success`。这两次是静态复核，没有重新驱动机器人。
 
-**已见的失败也保留在[本机记录](../../_assets/runs/hei-llm-restock-20261217-518903/verification.json)中。** 初版提示下模型尝试调用不存在的 `robo.settle()`，没有产生运动。下一版在无偏差任务中反复要求横移，直到第 24 轮才完成判断。偏差任务中模型曾沿错误方向调整 +10 mm，误差扩大到 25.343 mm，并因重试计数歧义过早声明放弃。当前输入只在代码异常时带回出错片段，同时区分首次未达标和后续修正。这些场景用于调试，不能据此估计泛化成功率。模型总结也可能把可乐说成纸箱，实际对象身份要查 `report.json` 的 `object` 和接触记录。
+**已见的失败也保留在[本机记录](../../_assets/runs/hei-llm-restock-20261217-518903/verification.json)中。** 初版提示下模型尝试调用不存在的 `robo.settle()`，没有产生运动。下一版在无偏差任务中反复要求横移，直到第 24 轮才完成判断。偏差任务中模型曾沿错误方向调整 +10 mm，误差扩大到 25.343 mm，并因重试计数歧义过早声明放弃。当时的输入只在代码异常时带回出错片段，同时区分首次未达标和后续修正。这些场景用于调试，不能据此估计泛化成功率。模型总结也可能把可乐说成纸箱，实际对象身份要查 `report.json` 的 `object` 和接触记录。
 
 ### 旧版脚本对照的启动条件
 
-[RestockStation](../examples/hei_rebot/restocking/station.py#L47) 创建带移动底盘的稀疏货架场景。上层板调到 1.31 m，为中层操作留出空间。主机从箱内商品中按初始 XY 距离选出最近的一件，检查它确实是可乐。本次对象为 `hei_object_stock_cola_7`，初始参考点约为 `(−7.6, −533.3, 121.0) mm`，目标货位中心为 `(535, 130) mm`。
+旧版 RestockStation 创建带移动底盘的稀疏货架场景。上层板调到 1.31 m，为中层操作留出空间。主机从箱内商品中按初始 XY 距离选出最近的一件，检查它确实是可乐。本次对象为 `hei_object_stock_cola_7`，初始参考点约为 `(−7.6, −533.3, 121.0) mm`，目标货位中心为 `(535, 130) mm`。
 
 后面会看到三类高度。**升降平台目标**以机器人自身零点为基准，可以为负。**TCP** 是手指之间用于规划的抓取中心。**瓶子 Z** 是商品刚体参考点的世界高度。升降指令、夹爪位置和瓶子位置需要分开看，三者的差值能帮助发现跟踪偏差和滑移。
 
 <a id="cell"></a>
 
-## 2. 一个 Cell 怎样变成真实的仿真动作
+## 2. 旧版脚本怎样把一个 Cell 变成仿真动作
 
 一次任务尝试称为一个 **Episode**。从场景初始化到终局打分，瓶子和机器人一直留在同一份仿真状态里。以本次脚本对照为例，可以从四种计数理解它。
 
@@ -111,13 +216,13 @@ uv run --no-project python -m examples.hei_rebot.restock --registration-mm 18 --
 ### 谁写代码，谁检查，谁执行
 
 1. **策略提供代码。** 在线默认由 Qwen 看图后返回 Python。[脚本对照](../examples/hei_rebot/restock.py)按阶段生成短程序，`--cells` 则从 JSON 字符串列表读取。这两种离线模式直接调用 `Agent.execute()`。
-2. **解释器检查代码。** [Cells](../examples/hei_rebot/cells.py#L160)允许变量、字典、四则运算、条件和有界循环。同一 Episode 的局部变量可以跨 Cell 保留。每个 Cell 最多 4096 字节、32 次已注册的具名调用。解释器拒绝任意导入或直接读写仿真对象。
-3. **Bridge 分发调用。** [Bridge](../examples/hei_rebot/backend.py#L11)按当前设备能力注册工具，[RPent 工具层](../examples/hei_rebot/ari/dispatch.py#L26)校验参数并调度，PyRUA-Lean 记录每次调用及步数。实际发生运动后，之前缓存的相机快照和局部放大图失效。
-4. **Station 决定能否运动。** 它检查阶段、接触、速度和路径，用一个计划编号绑定本次轨迹。执行中持续检查接触和碰撞，段末检查目标是否真的达到，再把结果交回 Python。`robo.state()["restock"]` 可查离线当前阶段和重试次数。
+2. **解释器检查代码。** [Cells](../examples/hei_rebot/cells.py)允许变量、字典、四则运算、条件和有界循环。同一 Episode 的局部变量可以跨 Cell 保留。每个 Cell 最多 4096 字节、32 次已注册的具名调用。解释器拒绝任意导入或直接读写仿真对象。
+3. **Bridge 分发调用。** [Bridge](../examples/hei_rebot/backend.py)按当前设备能力注册工具，[RPent 工具层](../examples/hei_rebot/ari/dispatch.py)校验参数并调度，PyRUA-Lean 记录每次调用及步数。实际发生运动后，之前缓存的相机快照和局部放大图失效。
+4. **旧版 Station 决定能否运动。** 它检查阶段、接触、速度和路径，用一个计划编号绑定本次轨迹。执行中持续检查接触和碰撞，段末检查目标是否真的达到，再把结果交回 Python。`robo.state()["restock"]` 可查离线当前阶段和重试次数。
 
 ### 跟一次具体调用走，以第 12 段插入为例
 
-下面是本次第 12 个 Cell 的正常路径节选。失败分支见第 5 节。
+**历史代码，仅用于核对第 12 个 Cell 的日志。** 当时的 `recall` 返回速度与偏移。当前 `robo.recall` 只返回轨迹或 `None`，不能用下面的方式取参数。现行脚本通过 [RestockMemory.parameters](../examples/hei_rebot/restock_memory.py) 在主机端读取数值修正，模型看不到这些修正。失败分支见第 5 节。
 
 ```python
 h = robo.recall(segment="insert")
@@ -133,20 +238,20 @@ if p["status"] == "ready":
 
 | 顺序 | 这一层做什么 | 本次实测结果 |
 |---|---|---|
-| 1. `recall` | 查本轮开始时选定的参数，查询本身不驱动机器人 | 没有匹配经验，速度倍率 1.0，偏移 `[0, 0, 0]`，参考源为 `script` |
+| 1. 旧版 `recall` | 查本轮开始时选定的参数，查询本身不驱动机器人 | 没有匹配经验，速度倍率 1.0，偏移 `[0, 0, 0]`，参考源为 `script` |
 | 2. `tune_segment` | 从当前位置生成轨迹，检查当前阶段、双指接触、运动范围、速度、关节限位、货架间隙 | 返回 `ready`，计划编号 12，预计 980 步。规划占用 0 个物理步 |
 | 3. `execute_segment` | 消耗一次性计划，移动底盘，持续检测夹持。完成时检查瓶子 XY 距离 | 实际执行 980 步，即 1.960 秒。瓶子距离目标 2.490 mm，小于 14 mm，允许下一步下降 |
 | 4. 回到 Cell | 解释器将回执写入 `r`，Agent 把代码和调用结果加入历史 | `verified=true`、`allowed_next="lower"`。此时 `supported=false`，仍不能松爪 |
 
 重新规划或发生运动后，旧计划就不能再用。`plan_id` 表示准许执行的轨迹，`receipt_id` 表示已经发生的执行记录。判断成功要看回执和物理结果，单看 `ready` 不够。
 
-[规划和执行](../examples/hei_rebot/restocking/station.py#L162) · [路径预检](../examples/hei_rebot/restocking/motion.py#L213) · [本轮代码与回执](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/default/turns.json)
+[当前特权规划和执行](../examples/hei_rebot/restocking/station.py) · [当前路径预检](../examples/hei_rebot/restocking/motion.py) · [旧版代码与回执](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/default/turns.json)
 
 <a id="steps"></a>
 
-## 3. 14 段运动实测时间表
+## 3. 旧版脚本的 14 段运动实测时间表
 
-时间从本轮仿真开始计算。每行对应一次 `execute_segment`。读表时先看机器人改变了什么，再看什么证据允许它进入下一段。列出的动作参数来自[轨迹生成器](../examples/hei_rebot/restocking/motion.py#L130)，判断条件来自[阶段验证器](../examples/hei_rebot/restocking/station.py#L298)，数值来自[逐段记录](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/default/events.json)。
+时间从本轮仿真开始计算。每行对应一次 `execute_segment`。读表时先看机器人改变了什么，再看什么证据允许它进入下一段。动作参数、判断条件和数值见当时的[逐段记录](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/default/events.json)。
 
 ### 3.1 把左臂送到瓶颈上方
 
@@ -158,7 +263,7 @@ if p["status"] == "ready":
 | 04 `ready` | 4.538–6.938 | 1,200 | 升降平台从零位到 −480 mm | 平台指令目标进入 1 mm 允许范围 |
 | 05 `approach` | 6.938–9.964 | 1,513 | 张开夹爪，逆运动学求出左臂六个关节目标，抓取中心朝下，移动到瓶子初始 XY、世界高度 419 mm | TCP 位置误差不超过 2 mm，姿态误差不超过 0.01 rad |
 
-这里的底盘运动按指定位置和速度推进。`approach` 使用[逆运动学求解器](../examples/hei_rebot/robot/kinematics.py#L9)把目标末端位姿换算为关节角。阶段 02～04 检查的是底盘或升降目标，不能据此推断真机跟踪精度。
+这里的底盘运动按指定位置和速度推进。`approach` 使用[逆运动学求解器](../examples/hei_rebot/robot/kinematics.py)把目标末端位姿换算为关节角。阶段 02～04 检查的是底盘或升降目标，不能据此推断真机跟踪精度。
 
 ### 3.2 从接触瓶子到确认能带走
 
@@ -169,13 +274,13 @@ if p["status"] == "ready":
 | 08 `test_lift` | 12.300–14.718 | 1,209 | 平滑抬到 −407 mm 指令位置，最后保持 0.500 秒 | 双指仍接触，瓶子相对初始参考点抬高 222.57 mm，超过 200 mm 要求 |
 | 09 `clear` | 14.718–17.078 | 1,180 | 继续抬升至 −124 mm 指令位置，给后续横移留空间 | 瓶子参考点 Z 达 626.28 mm，满足至少 625 mm 的要求，双指仍接触 |
 
-**第 06 段是控制方式的分界。** 从下降开始，手臂和升降平台改由 MuJoCo 的关节执行器跟踪目标，负载和接触会影响实际运动。底盘仍按给定轨迹推进。指爪始终受电机和接触动力学驱动，瓶子保持自由刚体状态。[切换位置](../examples/hei_rebot/restocking/motion.py#L258) · [控制实现](../examples/hei_rebot/evaluation/probe.py#L26)
+**旧版第 06 段是控制方式的分界。** 从下降开始，手臂和升降平台改由 MuJoCo 的关节执行器跟踪目标，负载和接触会影响实际运动。底盘仍按给定轨迹推进。指爪始终受电机和接触动力学驱动，瓶子保持自由刚体状态。当前补货在重置后使用执行器指令，具体见[运动实现](../examples/hei_rebot/restocking/motion.py)。
 
 每个 2 ms 物理步内，控制器读取指爪位置和速度，用 DM4310 近似模型计算限速后的目标速度、电流和输出扭矩，再把扭矩换算成两侧齿条方向相反的驱动力。MuJoCo 计算瓶子受到的接触力和运动。系统记录接触点、法向力、切向力和相对滑动速度。电机参数仍需真机标定，`opening_m` 表示单侧齿条行程，不能直接当作两指之间的净距离。
 
-从 `test_lift` 到 `lower`，每段结束都要求双指接触且瓶子抬升至少 200 mm。运动中若连续 6 个物理步完全失去接触，即 12 ms，就触发 `lost_contact`。本次这六段共有 **7,524 步**，每步均记录双指接触。接触点滑动速度已写入日志，当前停止条件仍以接触丢失、段末高度等为主。
+从 `test_lift` 到 `lower`，每段结束都要求双指接触且瓶子抬升至少 200 mm。运动中若连续 6 个物理步完全失去接触，即 12 ms，就触发 `lost_contact`。本次这六段共有 **7,524 步**，每步均记录双指接触。接触点滑动速度已写入日志，当时的停止条件以接触丢失、段末高度等为主。
 
-[夹爪控制](../examples/hei_rebot/robot/gripper.py#L66) · [每步监测](../examples/hei_rebot/restocking/physics.py#L87) · [接触记录](../examples/hei_rebot/evaluation/contacts.py#L23)
+[夹爪控制](../examples/hei_rebot/robot/gripper.py) · [每步监测](../examples/hei_rebot/restocking/physics.py) · [接触记录](../examples/hei_rebot/evaluation/contacts.py)
 
 ### 3.3 把瓶子送进货位，交给层板承重
 
@@ -191,11 +296,11 @@ if p["status"] == "ready":
 
 <a id="score"></a>
 
-## 4. 瓶子放下后，为什么还要再等 3.25 秒
+## 4. 旧版脚本放下瓶子后，为什么还要再等 3.25 秒
 
 `lower` 结束时，机器人和层板可能同时承担瓶子的重量。手还夹着瓶子时，即使瓶子完全不动，也无法判断撤手后能否站稳。
 
-**松爪前**，[释放检查](../examples/hei_rebot/restocking/station.py#L152)要求两指仍接触目标、目标接触指定层板、水平误差不超过 14 mm、瓶子参考点 Z 在 612 ± 12 mm 内、瓶子自身竖轴与世界竖轴的点积大于 0.98。任一条件不满足都不能直接张开。
+**松爪前**，旧版释放检查要求两指仍接触目标、目标接触指定层板、水平误差不超过 14 mm、瓶子参考点 Z 在 612 ± 12 mm 内、瓶子自身竖轴与世界竖轴的点积大于 0.98。当时任一条件不满足都不能直接张开。当前在线模式允许模型直接开爪。
 
 **松爪后**，执行器连续完成以下三个动作，期间不再请求下一个 Cell。
 
@@ -205,7 +310,7 @@ if p["status"] == "ready":
 | 27.798–28.098 | 150 | 保持张开，升降目标从 −150 mm 上撤至 −90 mm |
 | 28.098–30.598 | 1,250 | 继续推进物理仿真 2.5 秒，保留最后 250 个采样，即末尾 0.5 秒 |
 
-[终局评分](../examples/hei_rebot/restocking/physics.py#L133)检查整个末尾窗口。四项布尔条件必须在 250 个采样上始终成立，两个速度用窗口内的**最大值**判断。只看最后一帧会漏掉瓶子晃动的过程。
+[终局评分](../examples/hei_rebot/restocking/physics.py)检查整个末尾窗口。四项布尔条件必须在 250 个采样上始终成立，两个速度用窗口内的**最大值**判断。只看最后一帧会漏掉瓶子晃动的过程。
 
 | 检查 | 判据 | 脚本对照实测 |
 |---|---|---|
@@ -217,11 +322,11 @@ if p["status"] == "ready":
 
 **为什么有 14 mm 和 35 mm 两个距离？** 14 mm 用在夹持过程中，决定是否可下降、可松爪。35 mm 用在松爪撤离后，决定失去夹爪约束的瓶子是否一直留在目标货位。
 
-最后，第 15 个 Cell 才调用 `robo.finish(status="success", summary="Shelf placement verified.")`。这次调用消耗 0 个物理步。若提前声明成功，Station 返回 `unverified_finish`。[Agent.success](../examples/hei_rebot/agent.py#L113) 同时要求策略声明成功、Station 到达 `done` 且物理验收通过。
+最后，第 15 个 Cell 才调用 `robo.finish(status="success", summary="Shelf placement verified.")`。这次调用消耗 0 个物理步。旧版提前声明成功会收到 `unverified_finish`，还要求 Station 到达 `done`。当前 [Agent.success](../examples/hei_rebot/agent.py) 检查成功声明和物理验收，提前声明也会结束任务。
 
 <a id="recovery"></a>
 
-## 5. 偏了怎么办，跟踪一次真实纠偏
+## 5. 旧版脚本怎样纠正一次插入偏差
 
 第二次运行保留同一货位，在插入规划时给货架深度额外加上 **18 mm**。验收端仍按原始货位计算距离。机器人没有回到初始位，也没有重新抓取。
 
@@ -234,7 +339,7 @@ if p["status"] == "ready":
 
 **为什么给了 18 mm 偏差，只修正 15 mm？** 18 mm 是人为加在规划目标上的误差。夹爪与瓶子之间存在相对位置变化，实际测得的偏差是 15.491 mm。代码按实测偏差取整。本次修正发生在放下之前，0.163 mm 和松爪后测得的 1.337 mm 属于不同时间点。
 
-下面是[内置策略](../examples/hei_rebot/restock.py#L27)针对 `misaligned` 的分支，保留实际参数，调整了排版。其中 `h` 是最初读出的建议，`r` 是第一次执行的回执。
+下面是旧版脚本针对 `misaligned` 的历史代码，保留实际参数，调整了排版。其中 `h` 是最初读出的建议，`r` 是第一次执行的回执。
 
 ```python
 if r["reason"] == "misaligned":
@@ -265,27 +370,27 @@ if r["reason"] == "misaligned":
 
 <a id="memory"></a>
 
-## 6. 下一轮能复用什么
+## 6. 旧版脚本怎样复用示范和数值经验
 
 ### 6.1 示范提供一条运动路径
 
-只有 `clear_carton`、`align`、`insert`、`lower` 四段允许使用示范。脚本对照用 `script` 生成参考路径，成功后把无需纠偏的可复用段写入 `segments.json`。传入 `--demo` 时，脚本对文件中有记录的阶段改用 `demo`，在线模型可以自行决定是否采用。抓取、试提和松爪仍由各自的脚本生成。
+只有 `clear_carton`、`align`、`insert`、`lower` 四段允许使用示范。脚本对照用 `script` 生成参考路径，成功后把无需纠偏的可复用段写入 `segments.json`。传入 `--demo` 时，脚本对文件中有记录的阶段改用 `demo`，当前在线模式中，只有特权教师能自行选择这些命名段。抓取、试提和松爪仍由各自的脚本生成。
 
 每段保存相对时间 `times[N]`、抓取中心位姿 `poses[N,7]`、货位参考坐标系 `anchor[7]` 和归一化夹爪指令 `gripper[N]`。位姿由 XYZ 米坐标和 XYZW 单位四元数组成。`attempts.json` 保留实际测得的路径，`segments.json` 保存根据底盘或升降指令重建的参考路径，避免把接触引起的指爪变形重复加到下一次运动中。
 
-[STT 分段迁移](../examples/hei_rebot/stt.py#L50)先求每个示范点相对原货位的位置，再套用当前货位的坐标系和局部偏移，从当前实测姿态接入，按物理时钟重新采样。搬运段允许调整 XY，下降段只允许调整 Z，各轴最多 30 mm，速度倍率为 0.5～1.2，还要通过实际速度限制。当前补货执行器拒绝在这四段里改变夹爪指令或旋转手腕。
+[STT 分段迁移](../examples/hei_rebot/stt.py)先求每个示范点相对原货位的位置，再套用当前货位的坐标系和局部偏移，从当前实测姿态接入，按物理时钟重新采样。搬运段允许调整 XY，下降段只允许调整 Z，各轴最多 30 mm，速度倍率为 0.5～1.2，还要通过实际速度限制。当前补货执行器拒绝在这四段里改变夹爪指令或旋转手腕。
 
 **本次实际复用**把目标 Y 从 130 mm 改到 134 mm，并加载默认任务导出的示范。[执行记录](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/demo134/events.json)里四段均为 `reference="demo"`。整个 Episode 没有重试，最后误差 1.448 mm，放稳通过。
 
-### 6.2 数值经验提供某一段的参数建议
+### 6.2 脚本内部的数值修正
 
-[RestockMemory](../examples/hei_rebot/restock_memory.py#L120)保存速度倍率与位置偏移。它在每次启动时选定快照，检查任务、夹爪、商品、脚本或示范版本、感知条件、标定偏差及仿真设置是否一致。它不会修改模型权重。若不传 `--memory`，默认示例也会写本轮诊断日志，但不自动把建议带到下一次启动。
+独立脚本对照用 [RestockMemory](../examples/hei_rebot/restock_memory.py) 保存速度倍率与位置偏移。它在每次启动时选定快照，检查任务、夹爪、商品、脚本或示范版本、感知条件、标定偏差及仿真设置是否一致。它不会修改模型权重。若不传 `--memory`，脚本也会写本轮诊断日志，但不自动把建议带到下一次启动。
 
 1. 在开发模式下，同一阶段确有一次 `needs_recovery`，随后换参数执行并通过，整轮也成功，修正才有资格成为 `trial` 候选。
 2. 另一个初始状态实际使用这一候选，相关执行和整轮都通过，才晋升为 `active`。只读评估只能使用已启用的版本。
 3. 如果开发回合使用该参数后未通过验证，系统将其标记为 `disabled`。这条规则偏保守，终局失败本身不能证明失败由这条参数引起。
 
-本次真实经过是 **候选 → 复验失败 → 停用**。带偏差的 130 mm 货位产生了 `insert` 的 −15 mm 修正。换到 134 mm 货位后，程序确实用了 `v1`，插入通过，但释放后速度超标。随后在 142 mm 货位执行只读评估，`recall` 返回 `default`，再次现场纠偏。此次没有启用新经验。
+本次真实经过是 **候选 → 复验失败 → 停用**。带偏差的 130 mm 货位产生了 `insert` 的 −15 mm 修正。换到 134 mm 货位后，程序确实用了 `v1`，插入通过，但释放后速度超标。随后在 142 mm 货位执行只读评估，旧版 `recall` 返回 `default`，再次现场纠偏。此次没有启用新经验。
 
 ### 6.3 五条记录怎样对照
 
@@ -301,52 +406,52 @@ if r["reason"] == "misaligned":
 
 五次运行用来解释不同分支，条件不同，无法据此估计随机任务的成功率。两次失败都通过支撑、脱手、直立和货位检查。仅看最终照片或坐标，很容易把它们判为成功。
 
-**与先前试提滑脱记录的关系。** 本次工作区使用 `cola-cad-neck-262-v2`。与先前抬升约 111.64 mm 后失去接触的版本相比，当前名义抓取高度已从 239 mm 改到 262 mm，接近时夹爪全开，下降后多等待 0.6 秒，从下降开始由关节执行器跟踪，接触求解参数 `impratio` 设为 10。多项设置同时变更，本次复跑无法把改善归因于某一项。默认补货使用加速轨迹，与单独执行 `reach --driver-limits` 的测试条件不同。
+**与先前试提滑脱记录的关系。** 本次工作区使用 `cola-cad-neck-262-v2`。与先前抬升约 111.64 mm 后失去接触的版本相比，当时的名义抓取高度从 239 mm 改到 262 mm，接近时夹爪全开，下降后多等待 0.6 秒，从下降开始由关节执行器跟踪，接触求解参数 `impratio` 设为 10。多项设置同时变更，本次复跑无法把改善归因于某一项。旧版脚本使用加速轨迹，与单独执行 `reach --driver-limits` 的测试条件不同。
 
 [本轮经验变更](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/bias18/memory.json) · [候选实际使用与停用](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/confirm134/memory.json) · [只读回合的默认参数](../../_assets/runs/hei-task-loop-20261217.fRisvX9F/frozen142/memory.json)
 
 <a id="replay"></a>
 
-## 7. 复现和读日志
+## 7. 运行当前脚本对照和查阅旧版日志
 
-在包含 `pear/`、`RPent/`、`PyRUA-Lean/` 和 `hei-rebot-lift/` 的工作区根目录操作，先按 [HEI 环境说明](../examples/hei_rebot/README.md#reproduce)准备 Python 3.11、MuJoCo 3.5.0 和 `PYTHONPATH`。每次运行要求新的输出目录。以下命令显式选择脚本对照，只启动 CPU 仿真，无需模型服务。
+在包含 `pear/`、`RPent/`、`PyRUA-Lean/` 和 `hei-rebot-lift/` 的工作区根目录操作，先按 [HEI 环境说明](../examples/hei_rebot/README.md#reproduce)准备 Python 3.11、MuJoCo 3.5.0 和 `PYTHONPATH`。每次运行要求新的输出目录。以下命令显式选择脚本对照，只启动 CPU 仿真，无需模型服务。固定任务种子和上层板高度便于比较。当前场景和执行器与旧版不同，命令不保证重现表中的数值或成功结果。
 
 ### 7.1 从零跑一瓶，再把示范移到相邻货位
 
 ```bash
 mkdir -p _assets/runs
 run_dir=$(mktemp -d "$PWD/_assets/runs/hei-walkthrough.XXXXXXXX")
-uv run --no-project python -m examples.hei_rebot.restock --script \
-  --out "$run_dir/default"
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --upper-z 1.20 \
+  --slot-y-mm 130 --out "$run_dir/default"
 
-uv run --no-project python -m examples.hei_rebot.restock --script \
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --upper-z 1.20 \
   --demo "$run_dir/default/segments.json" --slot-y-mm 134 \
   --out "$run_dir/demo134"
 ```
 
 第一条任务成功导出 `segments.json` 后才能运行第二条。每条命令启动一个独立 Episode，不会在上一轮剩下的场景里继续。
 
-### 7.2 在同一终端复现候选经验的建立、复验和只读评估
+### 7.2 在同一终端测试候选修正、复验和只读评估
 
 ```bash
-uv run --no-project python -m examples.hei_rebot.restock --script \
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --upper-z 1.20 \
   --registration-mm 18 --slot-y-mm 130 \
   --memory "$run_dir/development.json" --develop --out "$run_dir/bias18"
 
-uv run --no-project python -m examples.hei_rebot.restock --script \
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --upper-z 1.20 \
   --registration-mm 18 --slot-y-mm 134 \
   --memory "$run_dir/development.json" --develop --out "$run_dir/confirm134"
 
-uv run --no-project python -m examples.hei_rebot.restock --script \
+uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed 0 --upper-z 1.20 \
   --registration-mm 18 --slot-y-mm 142 \
   --memory "$run_dir/development.json" --out "$run_dir/frozen142"
 ```
 
-建议逐条执行。程序正常写出报告后，退出码 0 表示任务成功，1 表示任务未通过。本次最后两条都写出了报告并返回 1。最后一条省去 `--develop`，只读取可用参数，不修改共享经验文件。
+建议逐条执行。程序正常写出报告后，退出码 0 表示任务成功，1 表示任务未通过。旧版实验中最后两条都写出了报告并返回 1。只有成功纠偏并通过整轮验收后，下一轮才可能读到候选。最后一条省去 `--develop`，只读取可用参数，不修改共享经验文件。
 
-### 7.3 从一份结果还原全过程
+### 7.3 从旧版结果还原全过程
 
-本次五组输出位于 `_assets/runs/hei-task-loop-20261217.fRisvX9F/`。下表链接依赖当前工作区目录，单独复制 Markdown 后仍可直接阅读正文中的时间表和回执数据。
+2026-12-17 的五组输出位于 `_assets/runs/hei-task-loop-20261217.fRisvX9F/`。下表链接依赖当前工作区目录，单独复制 Markdown 后仍可直接阅读正文中的时间表和回执数据。
 
 | 想回答的问题 | 首先打开 | 重点看哪里 |
 |---|---|---|

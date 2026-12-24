@@ -3,7 +3,7 @@
 A recipe is one shell script. Its settings are the variables at the top of the script. A training or evaluation
 recipe runs on the head of a Ray cluster, and its extra arguments are Hydra overrides.
 
-- [HEI ReBot Lift](hei_rebot/README.md) runs Lento-style five-primitive code cells, collects Astra supervision and trains a PEAR code policy.
+- [HEI ReBot Lift](hei_rebot/README.md) covers tabletop code-policy training and separate [single-bottle restocking](hei_rebot/README.md#single-bottle-restocking-with-python-cells) with three RGB views, front depth and independent order scoring.
 - **[models/qwen3_8_27b_pear](models/qwen3_8_27b_pear)**: Qwen3.8-27B's recipes
   - **[train](models/qwen3_8_27b_pear/train/README.md)**: Robot-use RL in three stages, on LIBERO and RoboDojo
   - **[deploy](models/qwen3_8_27b_pear/deploy/README.md)**: Served by vLLM on one GB300 or RTX 5090, and the robot

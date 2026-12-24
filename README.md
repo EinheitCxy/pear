@@ -81,16 +81,47 @@ Then start a Ray cluster and launch your first run:
 
 ## RetailEye on HEI ReBot Lift
 
+[Architecture](knowledge/hei_architecture.md) · [Latest evaluation](knowledge/hei_restock_results.md) · [Grasp comparison](knowledge/hei_grasp_comparison.md) · [Physics profile](knowledge/hei_mujoco_contacts.md)
+
+The student chooses between upright catalog grasps and front RGB-D proposals
+for tilted or unknown bottles and cans. Both return candidates. Motion requires
+separate calls from the student's program. The latest fixed-image tests cover
+proposal selection. End-to-end autonomous restocking remains unverified.
+
 The [HEI example](examples/hei_rebot/) covers tabletop pick-and-place, mobile MuJoCo commands
 and retail inventory programs. The tabletop experiments keep the chassis and lift stationary.
-The [retail interface](examples/hei_rebot/README.md#retail-tools) registers 16 tools on a mobile
+The [retail interface](examples/hei_rebot/README.md#retail-tools) registers 17 tools on a mobile
 inspection station. A separate vacuum fixture exposes suction. The
 [supermarket scene](examples/hei_rebot/README.md#supermarket-aisle) adds dense aisles and
-an HEI walkthrough. The visual inventory pilot sends carton RGB and a product description
-to FastSAM-x. The policy estimates available stock from the resulting image.
+an HEI walkthrough. The visual inventory tool sends carton RGB and a product description
+to SAM 3.1. The policy estimates available stock from the resulting image.
 The [HEI project](https://github.com/lipengdong/hei-rebot-lift#-quick-setup) reports a working simulation
 pipeline for recording demonstrations, training ACT and rolling out policies. The RetailEye agent has
 not yet been validated on physical HEI hardware.
+
+[Single-bottle restocking](examples/hei_rebot/README.md#single-bottle-restocking-with-python-cells)
+defaults to local Qwen3.8-27B-AWQ-INT4 (W4A16, 3 GiB KV cache, MTP-3).
+It chooses actions from three RGB views, an optional
+focus crop, a one-item order with SKU, product name, catalog height and maximum
+CAD diameter, measured and target
+motor values and the previous cell's receipts. Episode context summarizes the last
+six cells and retains the queried shelf region, visited viewpoints, search
+evidence and model-written notes for this order. Base and lift receipts report
+requested and measured travel. Arm and gripper receipts compare target and
+measured motor changes in radians. Each frame carries its size and calibrated field
+of view when available. Qwen thinking is opt-in on both the service and runner.
+Its 15 tools include `get_planogram`, optional SAM 3.1 text-guided proposals through
+`find_object`, `pixel_to_world`, `propose_grasps`, individual motion
+commands and read-only `recall`. The model selects a matching carton item and a
+vacancy in the requested half of the middle shelf. The [order evaluator](examples/hei_rebot/evaluation/order.py)
+scores the actual placement. With `--history RUN_DIR`, the model
+can inspect measured MuJoCo keyframes from that run before deciding how to move.
+An unavailable match returns `None`. The query never moves the robot.
+
+Both Astra modes require explicit selection. `--teacher-sft` uses the student interface.
+`--teacher-data` uses a designated bottle and point, privileged measurements and
+tools for planning and executing named segments. The independent `--script` control can use `--memory` for numeric
+corrections. These corrections stay private to the script.
 
 ### Agent and robot architecture
 
@@ -134,10 +165,15 @@ targets separately using the same 18-channel order for each.
   Store the task, three RGB views, robot feedback and recent program history in `body`, with the teacher's
   next program in `code`. Admit demonstrations after successful replay and retain failures separately.
   [PEAR training](examples/hei_rebot/learning.py) supervises the generated response and end token.
+- **Restocking SFT** — [Export](examples/hei_rebot/restocking/samples.py) successful
+  `--teacher-sft` episodes only when the success claim and physical checks agree.
+  Each usable cell pairs the original student-visible request with Astra's code in
+  `sft.jsonl`. Privileged runs are excluded.
 - **Motor trajectories** — Record synchronized images, measured states and commands in LeRobotDataset
   for low-level policy training and execution analysis. A single program can span many motor commands.
 
-After SFT, use GRPO to compare student programs from identical simulation resets. Keep simulator-only
+The proposed order-level GRPO stage would compare student programs from identical resets.
+The current desktop GRPO loop does not train on supermarket orders. Keep simulator-only
 object poses and contact signals in the evaluator. Score lift, transfer, release and stable placement
 independently of the agent's completion claim.
 
