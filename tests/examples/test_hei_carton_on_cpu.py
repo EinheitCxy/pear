@@ -109,8 +109,11 @@ def test_get_sku_sends_a_prompt_and_get_planogram_reads_local_plan():
     assert p.saw_carton
 
 
-def test_fastsam_endpoint_passes_text_into_model_and_requires_prompt():
-    from examples.hei_rebot.fastsam_api import infer
+def test_segment_client_sends_sam31_and_passes_the_text_to_the_detector(monkeypatch):
+    from io import BytesIO
+
+    from examples.hei_rebot.perception import client
+    from examples.hei_rebot.sam31_api import infer
 
     class Engine:
         def segment(self, frame, *, prompt):
@@ -118,11 +121,209 @@ def test_fastsam_endpoint_passes_text_into_model_and_requires_prompt():
             assert frame.shape == (480, 640, 3)
             return frame, np.zeros((0, 480, 640), bool), {}
 
-    data = dict(image=png(np.zeros((480, 640, 3), np.uint8)), prompt="purple bottle")
-    assert infer(Engine(), data) == dict(prompt="purple bottle", outline=[])
+    frame = np.zeros((480, 640, 3), np.uint8)
+    data = dict(model="SAM 3.1", image=png(frame, compress_level=1), prompt="purple bottle")
+
+    def respond(request, timeout):
+        assert request.full_url == "http://127.0.0.1:5598/v1/segment"
+        assert json.loads(request.data) == data
+        return BytesIO(json.dumps(infer(Engine(), data)).encode())
+
+    monkeypatch.setattr(client, "urlopen", respond)
+    assert client.SegmentClient()(frame, "purple bottle") == dict(prompt="purple bottle", outline=[])
     for item in [dict(data, prompt=" "), dict(data, count=3), dict(data, image="local-file")]:
         with pytest.raises(ValueError):
             infer(Engine(), item)
+
+
+def test_vision_endpoints_require_sam31_before_inference():
+    from examples.hei_rebot.sam31_api import infer, infer_objects
+
+    data = dict(image=png(np.zeros((480, 640, 3), np.uint8)), prompt="bottle")
+    for endpoint in (infer, infer_objects):
+        for item in (data, dict(data, model="other")):
+            with pytest.raises(ValueError, match="model"):
+                endpoint(None, item)
+
+
+def test_sam31_uses_query_and_scores_on_each_new_frame():
+    from unittest.mock import Mock
+
+    import torch
+
+    from examples.hei_rebot.carton import Sam31Segmenter
+
+    engine = Sam31Segmenter.__new__(Sam31Segmenter)
+    engine.device = torch.device("cpu")
+    engine.processor = Mock()
+    frame = np.zeros((64, 90, 3), np.uint8)
+    mask = torch.zeros((1, 1, 64, 90), dtype=torch.bool)
+    mask[:, :, 8:28, 15:35] = True
+    engine.processor.set_image.side_effect = [{"frame": 1}, {"frame": 2}]
+    masks = torch.cat((mask, torch.roll(mask, shifts=35, dims=-1)))
+    engine.processor.set_text_prompt.side_effect = [
+        {"masks": masks, "scores": torch.tensor([0.5, 0.9])},
+        {"masks": mask[:0], "scores": torch.empty(0)},
+    ]
+    outlines = engine.objects(frame, "Coke Zero")
+    assert [min(x for x, _ in outline) for outline in outlines] == [50, 15]
+    assert engine.segment(frame, prompt="carton")[1].shape == (0, 64, 90)
+    assert [c.args for c in engine.processor.set_text_prompt.call_args_list] == [
+        ("Coke Zero", {"frame": 1}),
+        ("carton", {"frame": 2}),
+    ]
+
+
+@pytest.mark.parametrize("scores", [[float("nan")], [0.5, 0.9]])
+def test_sam31_does_not_return_misranked_masks_on_invalid_scores(scores):
+    from unittest.mock import Mock
+
+    import torch
+
+    from examples.hei_rebot.carton import Sam31Segmenter
+
+    engine = Sam31Segmenter.__new__(Sam31Segmenter)
+    engine.device = torch.device("cpu")
+    engine.processor = Mock()
+    engine.processor.set_text_prompt.return_value = {
+        "masks": torch.ones(1, 1, 16, 32, dtype=torch.bool),
+        "scores": torch.tensor(scores),
+    }
+    with pytest.raises(RuntimeError, match="mask scores"):
+        engine.objects(np.zeros((16, 32, 3), np.uint8), "cola")
+
+
+def test_vision_warmup_uses_single_sam_request():
+    from unittest.mock import Mock
+
+    from examples.hei_rebot.carton import Sam31Segmenter
+
+    engine = Sam31Segmenter.__new__(Sam31Segmenter)
+    engine._predict = Mock()
+    engine.warmup()
+    engine._predict.assert_called_once()
+    frame, prompt = engine._predict.call_args.args
+    assert frame.shape == (480, 640, 3) and prompt == "bottle"
+
+
+def test_objects_use_sam_order_and_suppress_nested_masks():
+    from unittest.mock import Mock
+
+    from examples.hei_rebot.carton import Sam31Segmenter
+    from examples.hei_rebot.perception.client import product_hint
+    from examples.hei_rebot.sam31_api import infer_objects
+
+    engine = Sam31Segmenter.__new__(Sam31Segmenter)
+    frame = np.full((480, 640, 3), [70, 80, 90], np.uint8)
+    masks = np.zeros((6, 480, 640), bool)
+    for i in range(4):
+        x = 100 * i
+        masks[i, 40:100, x : x + 30] = True
+    masks[4, 60:80, 205:225] = True  # Label nested in the best bottle.
+    masks[5, :2, :2] = True
+    engine._predict = Mock(return_value=(masks[[2, 4, 1, 3, 0, 5]], {}))
+
+    def find(image, prompt):
+        return infer_objects(engine, dict(model="SAM 3.1", image=png(image), prompt=prompt))
+
+    hints = product_hint(find, frame, "red bottle")
+    assert [r["pixel_xy"] for r in hints] == [[215, 70], [115, 70], [315, 70]]
+    engine._predict.assert_called_once()
+    assert engine._predict.call_args.args[1] == "red bottle"
+    payload = dict(model="SAM 3.1", image=png(frame), prompt="red bottle")
+    assert len(infer_objects(engine, dict(payload, limit=32))["outlines"]) == 4
+
+    with pytest.raises(ValueError, match="catalog"):
+        infer_objects(engine, dict(payload, catalog=["red bottle"]))
+    for bad in (0, 33, True):
+        with pytest.raises(ValueError):
+            infer_objects(engine, dict(payload, limit=bad))
+    engine._predict.return_value = masks[:0], {}
+    assert product_hint(find, frame, "red bottle") == []
+
+
+def test_front_depth_uses_more_regions_but_only_returns_three_suggestions(monkeypatch):
+    from io import BytesIO
+
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import client
+    from examples.hei_rebot.perception.spatial import Frame
+
+    rgb = np.zeros((24, 128, 3), np.uint8)
+    calibrated = Frame(rgb, 0, np.ones(rgb.shape[:2]), np.eye(3), np.eye(4), "rgbd")
+    seen = []
+
+    def respond(request, timeout):
+        payload = json.loads(request.data)
+        limit = payload.get("limit", 3)
+        seen.append(limit)
+        assert set(payload) == {"model", "image", "prompt", "limit"}
+        assert payload["model"] == "SAM 3.1"
+        assert payload["prompt"] == "Coca-Cola 375ml bottle"
+        outlines = [[[x, 0], [x + 5, 0], [x, 8]] for x in range(0, 130, 10)]
+        return BytesIO(json.dumps(dict(prompt=payload["prompt"], outlines=outlines[:limit])).encode())
+
+    def locate(region, sku):
+        x = region["box_xyxy"][0]
+        z = 0.008 if x == 100 else 0.08
+        return dict(bottom_xyz=[x / 100, 0, z], visible_z_m=None, pixel_xy=region["pixel_xy"])
+
+    monkeypatch.setattr(client, "urlopen", respond)
+    monkeypatch.setattr(calibrated, "locate_bottle", locate)
+    views = Views(None, segment=client.ObjectClient(), capture=lambda c: calibrated if c == "front" else Frame(rgb, 0))
+    result = views.find_object("Coke375")
+    assert result["count"] == 3
+    assert [o["support_hint"] for o in result["objects"]] == ["possible_floor_carton", "likely_shelf", "likely_shelf"]
+    assert [o["pixel_xy"][0] for o in result["objects"]] == [103, 3, 13]
+
+    # Keep the first low fit in SAM order when several low fits exist.
+    def multiple(region, sku):
+        item = locate(region, sku)
+        if region["box_xyxy"][0] in (110, 120):
+            item["bottom_xyz"][2] = 0.012
+        return item
+
+    monkeypatch.setattr(calibrated, "locate_bottle", multiple)
+    better = views.find_object("Coke375")
+    assert [o["pixel_xy"][0] for o in better["objects"]] == [103, 3, 13]
+    views.snapshot("right_wrist")
+    wrist = views.find_object("Coke375", "right_wrist")
+    assert [o["pixel_xy"][0] for o in wrist["objects"]] == [3, 13, 23]
+    assert seen == [32, 32, 3]
+
+
+def test_object_client_uses_separate_endpoint_and_checks_evidence(monkeypatch):
+    from io import BytesIO
+
+    from examples.hei_rebot.perception import client
+
+    frame = np.zeros((480, 640, 3), np.uint8)
+    outline = [[1, 1], [25, 1], [25, 17]]
+    valid = dict(prompt="cola", outlines=[outline])
+
+    def respond(request, timeout):
+        assert request.full_url == "http://127.0.0.1:5598/v1/objects"
+        assert json.loads(request.data)["model"] == "SAM 3.1"
+        assert json.loads(request.data)["prompt"] == "cola"
+        assert json.loads(request.data)["image"] == png(frame, compress_level=1)
+        np.testing.assert_array_equal(decode(json.loads(request.data)), frame)
+        return BytesIO(json.dumps(valid).encode())
+
+    monkeypatch.setattr(client, "urlopen", respond)
+    assert client.product_hint(client.ObjectClient(), frame, "cola")[0]["box_xyxy"] == [1, 1, 26, 18]
+    for bad in [
+        dict(valid, prompt="other"),
+        dict(valid, object_id=1),
+        dict(valid, catalog_order=[[0, 1]]),
+        dict(prompt="cola", outline=outline),
+        dict(valid, outlines=[outline] * 4),
+        dict(valid, outlines=[outline, []]),
+        dict(valid, outlines=[[[True, 2], *outline]]),
+        dict(valid, outlines=[[*outline, [640, 0]]]),
+        dict(valid, outlines=[[[0, 0], [1, 1], [2, 2]]]),
+    ]:
+        with pytest.raises(ValueError, match="vision"):
+            client.product_hint(lambda *_, response=bad: response, frame, "cola")
 
 
 def test_motion_tool_segments_the_current_front_view_without_calling_it_stock():

@@ -24,7 +24,7 @@ def replay_segments(folder):
     def replay(_image, prompt):
         response = next(responses, None)
         if response is None or response["prompt"] != prompt:
-            raise ValueError("Replay mismatch in FastSAM prompt")
+            raise ValueError("Replay mismatch in segmentation prompt")
         return response
 
     return replay

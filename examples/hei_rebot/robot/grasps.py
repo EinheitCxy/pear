@@ -1,4 +1,4 @@
-"""Read-only geometric proposals for upright surfaces of revolution. SI units."""
+"""Read-only grasp proposals from upright CAD or a selected RGB-D surface. SI units."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -125,6 +125,11 @@ def blocked(xyz, pre, rotation, boxes):
 
 
 def propose_grasps(sku, bottom_xyz, approach="auto", yaw_rad=0.0, top_k=3, obstacles=(), *, pad_limit_n=NOMINAL_FORCE):
+    """Return TCP poses and intended contact centres for an upright package.
+
+    contact_xyz lies on the bottle axis midway up the reachable parallel band.
+    Aim the pads at opposite sides at this height. Only xyz is the closing TCP pose.
+    """
     if sku in PRODUCTS:
         product = PRODUCTS[sku]
     elif retail_mjcf.contains(sku):
@@ -160,3 +165,106 @@ def propose_grasps(sku, bottom_xyz, approach="auto", yaw_rad=0.0, top_k=3, obsta
         if len(result) == top_k:
             break
     return dict(status="completed", count=len(result), candidates=result)
+
+
+def _approaches(axis, camera_to_center):
+    # Along the side of the fitted cylinder, sample radially. Prefer a
+    # horizontal closing axis, then an approach from above and the visible side.
+    inward = camera_to_center - (camera_to_center @ axis) * axis
+    if np.linalg.norm(inward) < 1e-6:
+        return
+    inward /= np.linalg.norm(inward)
+    down = axis * axis[2] - np.array([0, 0, 1])
+    base = down / np.linalg.norm(down) if np.linalg.norm(down) > 0.1 else inward
+    directions = Rotation.from_rotvec(np.arange(12)[:, None] * (pi / 6) * axis).apply(base)
+    options = []
+    for z in directions:
+        if z[2] > 0.1 or z @ inward < -0.2:
+            continue
+        x = np.cross(axis, z)
+        cost = abs(x[2]) + 0.45 * z[2] - 0.3 * (z @ inward)
+        options.append((cost, np.column_stack((x, axis, z))))
+    for _, mat in sorted(options, key=lambda row: row[0]):
+        yield mat
+
+
+def _insertions(band, camera):
+    if band.end is not None:
+        along, r = band.end
+        z = -band.axis
+        x = np.cross(z, [0, 0, 1])
+        if np.linalg.norm(x) < 1e-4:
+            x = np.array([1.0, 0.0, 0.0])
+        x /= np.linalg.norm(x)
+        for angle in (0, pi / 2, pi / 4, -pi / 4):
+            direction = Rotation.from_rotvec(z * angle).apply(x)
+            mat = np.column_stack((direction, np.cross(z, direction), z))
+            yield "top", mat, along * band.axis, r, TIP - 0.012
+    offset = max(band.radius + 0.005, TIP - band.radius + 0.005)
+    for mat in _approaches(band.axis, band.center - camera[:3, 3]):
+        yield "side", mat, np.zeros(3), band.radius, offset
+
+
+def observed_grasps(frame, box_xyxy, measured, arm=None, top_k=3):
+    """Read-only RGB-D proposals. No assumption about the SKU, mass or friction."""
+    from ..perception.grasp import fit_band
+    from .arm_fk import reachable
+
+    out = dict(status="completed", count=0, candidates=[])
+    x, y, right, bottom = box_xyxy
+    h, w = frame.rgb.shape[:2]
+    if not (0 <= x < right <= w and 0 <= y < bottom <= h):
+        raise ValueError("Expected a box inside the front image")
+    if frame.depth_m is None:
+        return dict(out, reason="no_depth")
+    if frame.world_from_camera is None:
+        return dict(out, reason="uncalibrated_view")
+    band = fit_band(frame, box_xyxy)
+    if band is None:
+        return dict(out, reason="insufficient_geometry")
+    out.update(axis_xyz=band.axis.tolist(), fit_residual_mm=band.residual_mm)
+    camera = frame.world_from_camera
+    fits = False
+    clear = False
+    for approach, mat, shift, radius, offset in _insertions(band, camera):
+        if 2 * radius + 0.004 >= OPEN:
+            continue
+        fits = True
+        # Conservative swept box from open pre-grasp to closure, in the
+        # oriented gripper frame. Nearby points are relative to the contact.
+        local = (band.nearby - shift) @ mat
+        if np.any(
+            (abs(local[:, 0]) <= 0.068)
+            & (abs(local[:, 1]) <= 0.022)
+            & (local[:, 2] >= -offset - 0.078)
+            & (local[:, 2] <= TIP - offset + 0.002)
+        ):
+            continue
+        clear = True
+        contact = band.center + shift
+        xyz = contact - offset * mat[:, 2]
+        pre = xyz - 0.070 * mat[:, 2]
+        # A half turn about local Z swaps symmetric fingers without moving the TCP.
+        for sign in (1, -1):
+            rotation = Rotation.from_matrix(mat * [sign, sign, 1])
+            for side in [arm] if arm else ["left", "right"]:
+                if reachable(side, measured, camera, pre, xyz, rotation):
+                    out["candidates"].append(
+                        dict(
+                            approach=approach,
+                            arm=side,
+                            contact_xyz=contact.tolist(),
+                            width_m=2 * radius,
+                            xyz=xyz.tolist(),
+                            pre_xyz=pre.tolist(),
+                            quaternion_xyzw=rotation.as_quat().tolist(),
+                        )
+                    )
+                    out["count"] += 1
+                    if out["count"] == top_k:
+                        return out
+    if not fits:
+        return dict(out, reason="too_wide")
+    if not out["count"]:
+        out["reason"] = "unreachable" if clear else "blocked"
+    return out

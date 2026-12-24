@@ -1,20 +1,27 @@
-"""Loopback FastSAM-x text prompt service. Accept RGB pixels, never file paths or URLs."""
+"""Loopback SAM 3.1 detection service. Accept RGB pixels, never file paths or URLs."""
 
 import argparse
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Literal
 
 import cv2
 from pydantic import Field
 
 from .ari.schemas import Args
-from .carton import WEIGHTS, CartonSegmenter
+from .carton import Sam31Segmenter, add_sam31_arguments
 from .perception.camera import decode
+from .perception.client import MAX_OBJECT_REGIONS
 
 
 class Query(Args):
+    model: Literal["SAM 3.1"]
     image: str
     prompt: str = Field(min_length=1, max_length=240, pattern=r"\S")
+
+
+class ObjectQuery(Query):
+    limit: int = Field(default=3, ge=1, le=MAX_OBJECT_REGIONS)
 
 
 def infer(engine, payload):
@@ -29,6 +36,13 @@ def infer(engine, payload):
     return dict(prompt=query.prompt, outline=outline)
 
 
+def infer_objects(engine, payload):
+    query = ObjectQuery.model_validate(payload)
+    frame = decode({"image": query.image})
+    outlines = engine.objects(frame, query.prompt, limit=query.limit)
+    return dict(prompt=query.prompt, outlines=outlines)
+
+
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, data):
         content = json.dumps(data).encode()
@@ -39,17 +53,18 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def do_POST(self):
-        if self.path != "/v1/segment":
+        predict = {"/v1/segment": infer, "/v1/objects": infer_objects}.get(self.path)
+        if predict is None:
             return self.send_error(404)
         try:
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 2 * 1024 * 1024:
                 return self.send_error(413)
-            result = infer(self.server.engine, json.loads(self.rfile.read(size)))
+            result = predict(self.server.engine, json.loads(self.rfile.read(size)))
         except (ValueError, OSError):
             return self.send_json(400, dict(error="Expected HEI PNG and a nonempty prompt"))
         except RuntimeError:
-            self.send_json(500, dict(error="FastSAM inference failed"))
+            self.send_json(500, dict(error="Vision inference failed"))
             raise
         self.send_json(200, result)
 
@@ -57,10 +72,13 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=5598)
-    parser.add_argument("--weights", default=WEIGHTS)
-    parser.add_argument("--device", default="cpu")
+    add_sam31_arguments(parser)
+    parser.add_argument("--warmup", action="store_true", help="Run SAM 3.1 before reporting ready")
     args = parser.parse_args()
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
-        server.engine = CartonSegmenter(args.weights, args.device)
-        print(f"FastSAM-x ready on http://127.0.0.1:{args.port}/v1/segment", flush=True)
+        server.engine = Sam31Segmenter(args.sam31_weights, args.device)
+        if args.warmup:
+            server.engine.warmup()
+        print(f"SAM 3.1 direct text, weights={args.sam31_weights.resolve()} device={server.engine.device}", flush=True)
+        print(f"SAM 3.1 ready on http://127.0.0.1:{args.port}/v1/segment and /v1/objects", flush=True)
         server.serve_forever()

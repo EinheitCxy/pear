@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 from scipy.optimize import linear_sum_assignment
 
-from .carton import WEIGHTS, CartonSegmenter
+from .carton import Sam31Segmenter, add_sam31_arguments
 from .scenes.inspection import observe
 from .scenes.scenarios import scenario
 
@@ -64,7 +64,7 @@ def prepare(root, segmenter, indices):
             raise ValueError("Logical stock does not match the physical carton")
         overlay, masks, stats = segmenter.segment(frame)
         stats.update(mask_metrics(masks=masks, **truth))
-        for variant, photo in [("rgb", frame), ("fastsam", overlay)]:
+        for variant, photo in [("rgb", frame), ("sam31", overlay)]:
             folder = root / variant / f"case-{index:04d}"
             folder.mkdir(parents=True, exist_ok=False)
             (folder / "case.json").write_text(json.dumps(case))
@@ -77,11 +77,10 @@ def prepare(root, segmenter, indices):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("--weights", type=Path, default=WEIGHTS)
-    parser.add_argument("--device", default="cpu")
+    add_sam31_arguments(parser)
     args = parser.parse_args()
     prepare(
         args.root,
-        CartonSegmenter(args.weights, args.device),
+        Sam31Segmenter(args.sam31_weights, args.device),
         [i + offset for offset in (0, 10, 20, 30) for i in (1, 6, 41, 46)],
     )
