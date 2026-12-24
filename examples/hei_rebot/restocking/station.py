@@ -4,9 +4,11 @@ import hashlib
 import json
 import random
 import secrets
+from functools import partial
 
 import numpy as np
 
+from ..perception.spatial import capture_sim_rgbd
 from ..restock_memory import RestockMemory
 from ..robot import driver
 from ..robot.grasps import propose_grasps
@@ -31,13 +33,14 @@ from .motion import (
     run_motion,
 )
 from .physics import CartonPhysics, DisplayBroadphase
+from .realism import FEATURES, MotorBus, vary_scene
 
 
 class RestockStation(CartonPhysics):
     restock = True
     policy_prompt = """Single PET bottle transfer in MuJoCo. The host uses privileged anchors and contact feedback.
 Read robo.state()["restock"] and the last receipt. Use one current segment at a time.
-robo.recall(segment=...) suggests speed_scale, offset_xyz (local metres) and version.
+robo.recall(segment=...) optionally reads a past measured trajectory or returns None. It never moves the robot.
 p=robo.tune_segment(segment=...,reference="script",speed_scale=1.0,offset_xyz=[0,0,0])
 if p["status"] == "ready": r=robo.execute_segment(plan_id=p["plan_id"])
 A plan expires on the next plan or motion. Only clear_carton, align, insert and lower take offsets or a
@@ -60,6 +63,10 @@ Stages: """ + ", ".join(STAGES)
         memory=None,
         develop=False,
         demos=None,
+        trajectory_history=None,
+        features=(),
+        optical_spp=8,
+        optical_backend="cuda_ad_rgb",
     ):
         seed = secrets.randbits(32) if episode_seed is None else episode_seed
         rng = random.Random(seed)
@@ -74,9 +81,40 @@ Stages: """ + ", ".join(STAGES)
         if sku not in catalog and sku != "random":
             raise ValueError("Unknown RetailMJCF SKU")
         self.scene_seed = scene_seed
+        self.capture_frame = partial(capture_sim_rgbd, self)
+        self.features = frozenset(features)
+        if self.features.difference(FEATURES) or type(optical_spp) is not int or optical_spp < 1:
+            raise ValueError("Invalid simulation options")
+        if optical_backend == "mujoco":
+            if self.features & {"mitsuba", "denoise"}:
+                raise ValueError("MuJoCo RGB cannot use Mitsuba or OptiX")
+        elif optical_backend in ("cuda_ad_rgb", "scalar_rgb"):
+            if "mitsuba" not in self.features:
+                self.features |= {"mitsuba"}
+                if optical_backend == "cuda_ad_rgb":
+                    self.features |= {"denoise"}
+        else:
+            raise ValueError("Invalid optical backend")
+        self.optical_backend = optical_backend
+        self.optical_spp = optical_spp
+        self.realism_seed = seed % 2**64
+        if model is not None and "bottles" in self.features:
+            raise ValueError("Bottle dynamics require a fresh scene build")
         supplied_model = model
         if model is None:
-            model = build("supermarket", mobile=True, retail_pet=True, seed=scene_seed, upper_z=upper_z)
+            model = build(
+                "supermarket",
+                mobile=True,
+                retail_pet=True,
+                seed=scene_seed,
+                upper_z=upper_z,
+                bottle_seed=seed if "bottles" in self.features else None,
+            )
+        elif self.features & {"randomize", "wheels"}:
+            from copy import copy
+
+            model = copy(model)
+        self.light_gain = vary_scene(model, self.realism_seed) if "randomize" in self.features else 1.0
         super().__init__(model, drive, [NOMINAL_SLOT[0], slot_y])
         # Body masks must never change on an externally shared model.
         if model is not supplied_model:
@@ -85,8 +123,12 @@ Stages: """ + ", ".join(STAGES)
             model.vis.global_.bvactive = 0
             displays = [i for i, name in self.objects.items() if name.startswith("hei_object_store_product_")]
             self.display_broadphase = DisplayBroadphase(model, displays)
+        if "wheels" in self.features:
+            self.chassis.enable_wheels()
         self.base_goal[:2] = rng.randint(-300, -50) / 1000, rng.randint(-75, 275) / 1000
         self.initialize_base()
+        if "bus" in self.features:
+            self.bus = MotorBus(self._packet(), self.realism_seed)
         # Choose an existing bottle before any contact samples, motion plans or memory lookups.
         stock = sorted(
             (i for i, name in self.objects.items() if name.startswith("hei_object_stock_")),
@@ -126,7 +168,7 @@ Stages: """ + ", ".join(STAGES)
         if self.demos.keys() - set(TRANSFER):
             raise ValueError("Unknown demonstration segment")
         self.recorded, self.attempts = {}, {}
-        self.recalled = {}
+        self.trajectory_history = trajectory_history
         self.stage = STAGES[0]
         self.decisions = None
         self.task = (
@@ -165,8 +207,19 @@ Stages: """ + ", ".join(STAGES)
             solver=int(self.model.opt.solver),
             noslip=self.model.opt.noslip_iterations,
         )
+        if self.features:
+            settings = dict(features=sorted(self.features), seed=self.realism_seed)
+            if "mitsuba" in self.features:
+                settings["spp"] = optical_spp
+                settings["backend"] = optical_backend
+            self.episode["simulation"] = context["simulation"] = settings
         initial = json.dumps([self.episode[k] for k in ("base_xyyaw", "object_xyz_m", "slot_xyz_m")])
         self.memory = RestockMemory(memory, context=context, initial=initial, develop=develop)
+
+    def close(self):
+        self._optical_scene = None
+        self._optical_tick = None
+        super().close()
 
     def start_decisions(self):
         if self.ticks or self.pending or self.decisions is not None:
@@ -200,12 +253,10 @@ Stages: """ + ", ".join(STAGES)
             self.stage = "done"
         return super().finish(status, summary)
 
-    def recall(self, segment):
-        if segment not in STAGES:
-            raise ValueError("Unknown segment")
-        result = self.memory.recall(segment)
-        self.recalled[segment] = result["version"]
-        return dict(**result, reference="demo" if segment in self.demos else "script")
+    def recall(self, segment, arm=None):
+        if self.trajectory_history is None:
+            return None
+        return self.trajectory_history.recall(self.sku, segment, arm)
 
     def _guard(self):
         if self.failure or self.claim:
@@ -337,8 +388,7 @@ Stages: """ + ", ".join(STAGES)
         if name == "release":
             result["checks"] = self.checks
         registered = "demo" if name in self.demos else "script"
-        if params is not None and reference == registered:
-            result["version"] = self.recalled.get(name, "default")
+        if not self.decisions and params is not None and reference == registered:
             self.memory.record(name, **params, receipt=result)
         self.events_log.append(
             dict(

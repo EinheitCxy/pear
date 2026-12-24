@@ -9,12 +9,14 @@ _ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.
 _COMPARE = {
     ast.Eq: operator.eq,
     ast.NotEq: operator.ne,
+    ast.Is: operator.is_,
+    ast.IsNot: operator.is_not,
     ast.Lt: operator.lt,
     ast.LtE: operator.le,
     ast.Gt: operator.gt,
     ast.GtE: operator.ge,
 }
-_RESERVED = {"robo", "range"}
+_RESERVED = {"robo", "range", "print"}
 
 
 def _check_data(value):
@@ -53,9 +55,25 @@ def _check_data(value):
 
 
 def _target(node):
+    if isinstance(node, ast.Tuple | ast.List):
+        raise ValueError("Assign one name per statement. Use indexing for sequence elements.")
     if not isinstance(node, ast.Name) or node.id in _RESERVED:
         raise ValueError("Expected a local variable")
     return node.id
+
+
+def _statement_call(node):
+    """A call may stand alone or be the only operand of print."""
+    expr = node.value
+    if not isinstance(expr, ast.Call):
+        raise ValueError("Expected a robo call")
+    if isinstance(expr.func, ast.Name) and expr.func.id == "print":
+        if expr.keywords or not expr.args:
+            raise ValueError("Expected print(robo.method(...)) or print(value, ...)")
+        if len(expr.args) == 1 and isinstance(expr.args[0], ast.Call):
+            return expr.args[0], True
+        return expr.args, True
+    return expr, False
 
 
 def _validate(tree, tools):
@@ -72,9 +90,12 @@ def _validate(tree, tools):
             visit(expr, weight, depth + 1, call)
 
         if isinstance(node, ast.Expr):
-            if not isinstance(node.value, ast.Call):
-                raise ValueError("Expected a robo call")
-            child(node.value, True)
+            call, _ = _statement_call(node)
+            if isinstance(call, list):
+                for value in call:
+                    child(value)
+            else:
+                child(call, True)
         elif isinstance(node, ast.Assign) and len(node.targets) == 1:
             _target(node.targets[0])
             child(node.value, True)
@@ -143,6 +164,10 @@ def _validate(tree, tools):
             child(node.left)
             child(node.right)
         elif isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _COMPARE:
+            if isinstance(node.ops[0], ast.Is | ast.IsNot) and not any(
+                isinstance(item, ast.Constant) and item.value is None for item in (node.left, node.comparators[0])
+            ):
+                raise ValueError("Identity comparisons require None")
             child(node.left)
             child(node.comparators[0])
         elif isinstance(node, ast.BoolOp):
@@ -163,12 +188,16 @@ class Cells:
     def __init__(self, tools: tuple[str, ...]):
         self.tools = tools
         self._locals = {}
+        self.stdout = ""
 
     def execute(self, source, dispatch):
+        self.stdout = ""
         if not isinstance(source, str) or len(source.encode()) > 4096:
             raise ValueError("Expected up to 4096 bytes of code")
         try:
             tree = ast.parse(source)
+            if not tree.body and r"\n" in source:
+                raise ValueError(r"Only comments received. Use JSON newlines (\n), not literal backslash-n (\\n).")
             _validate(tree, self.tools)
             self._run(tree.body, dispatch)
         except (SyntaxError, RecursionError, ArithmeticError, LookupError, TypeError) as exc:
@@ -194,17 +223,26 @@ class Cells:
                     if not self._run(stmt.body, dispatch):
                         return False
             else:
-                expr = stmt.value
+                expr, printing = _statement_call(stmt) if isinstance(stmt, ast.Expr) else (stmt.value, False)
+                if isinstance(expr, list):
+                    line = " ".join(str(self._value(item)) for item in expr) + "\n"
+                    if len(self.stdout) + len(line) > 4096:
+                        raise ValueError("Cell print output too large")
+                    self.stdout += line
+                    continue
                 if isinstance(expr, ast.Call):
                     kwargs = {kw.arg: self._value(kw.value) for kw in expr.keywords}
                     _check_data(kwargs)
                     result = dispatch(expr.func.attr, copy.deepcopy(kwargs))
                     if result is None:
-                        return False
-                    if type(result) is not dict:
+                        if expr.func.attr != "recall":
+                            return False
+                    elif type(result) is not dict:
                         raise ValueError("Tool must return a dict or None")
                     _check_data(result)
-                    if result.get("status") == "execution_failed":
+                    if printing:
+                        self.stdout += f"{result}\n"
+                    if result is not None and result.get("status") == "execution_failed":
                         return False
                 else:
                     result = self._value(expr)

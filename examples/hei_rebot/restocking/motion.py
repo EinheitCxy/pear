@@ -261,6 +261,19 @@ def preflight(s, motions):
             raise ValueError("base_speed")
 
 
+def observed_step(sim):
+    """Share one measurement clock across motion and optional inference waits."""
+    decisions = getattr(sim, "decisions", None)
+    score = decisions.order_score if decisions else None
+    if score is not None:
+        score.begin()
+    sim._step()
+    if (odometry := getattr(decisions, "odometry", None)) is not None:
+        odometry.sample(sim.state(), getattr(sim, "dt", None))
+    if score is not None:
+        score.observe()
+
+
 def run_motion(s, motion):
     s.phase = motion.phase
     s.opening[motion.arm] = motion.opening
@@ -276,7 +289,7 @@ def run_motion(s, motion):
             s.height_mm = point[0] * 1000
         elif motion.channel == "arm":
             s.goals[motion.arm] = point.copy()
-        s._step()
+        observed_step(s)
         if motion.phase in TRANSFER:
             poses.append(pose(s))
     if poses:

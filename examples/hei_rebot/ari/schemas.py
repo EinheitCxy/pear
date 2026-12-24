@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
 Camera = Literal["front", "left_wrist", "right_wrist"]
 SKU = Literal["spring", "lager", "juice", "cola"]
@@ -28,8 +28,12 @@ class _Show(_Snapshot):
     box_xyxy: Annotated[list[int], Field(min_length=4, max_length=4)] | None = None
 
 
-class _Segment(_Snapshot):
+class _Query(_Snapshot):
     query: str
+
+
+class _Pixel(_Snapshot):
+    pixel_xy: Annotated[list[int], Field(min_length=2, max_length=2)]
 
 
 class _Locate(_Camera):
@@ -50,7 +54,9 @@ class _Product(Args):
     prompt: str = Field(default="", max_length=128)
 
 
-VISION = {"state": Args, "image": _Image, "show": _Show, "segment": _Segment, "locate": _Locate}
+OBSERVE = {"state": Args, "image": _Image, "show": _Show}
+VISION = OBSERVE | {"segment": _Query, "locate": _Locate}
+SPATIAL = OBSERVE | {"find_object": _Query, "pixel_to_world": _Pixel}
 INVENTORY = {"get_planogram": Args, "get_inventory": _Inventory, "get_sku": _Product, "scan_sku": _Scan}
 
 Arm = Literal["left", "right"]
@@ -127,6 +133,10 @@ class _Reference(Args):
     segment: str = Field(min_length=1, max_length=48)
 
 
+class _Recall(_Reference):
+    arm: Arm | None = None
+
+
 class _Tune(_Reference):
     reference: str = Field(default="script", min_length=1, max_length=48)
     speed_scale: float = Field(default=1, ge=0.5, le=1.2)
@@ -137,7 +147,7 @@ class _Execute(Args):
     plan_id: int = Field(ge=1)
 
 
-RESTOCK = {"recall": _Reference, "tune_segment": _Tune, "execute_segment": _Execute, "move_base": _RestockBase}
+RESTOCK = {"recall": _Recall, "tune_segment": _Tune, "execute_segment": _Execute, "move_base": _RestockBase}
 TABLETOP = {"ground": _Ground}
 MOTION = {"move_pose": _Pose, "move_delta": _Delta, "set_gripper": _Gripper, "home": _Home, "finish": _Finish}
 MOBILE = {"move_base": _Base, "set_lift": _Lift}
@@ -156,3 +166,14 @@ class _Grasps(Args):
 
 
 GRASPS = {"propose_grasps": _Grasps}
+
+
+class ObservedGrasps(Args):
+    frame_id: int = Field(ge=1)
+    box_xyxy: list[int] = Field(min_length=4, max_length=4)
+    arm: Arm | None = None
+    top_k: int = Field(default=3, ge=1, le=3)
+
+
+class StudentGrasps(RootModel[_Grasps | ObservedGrasps]):
+    """Use either catalog geometry or a specific front exposure."""

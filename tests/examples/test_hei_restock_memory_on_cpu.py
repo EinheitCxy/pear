@@ -38,29 +38,27 @@ def propose(path):
 def test_only_independent_development_can_promote_and_snapshot_is_frozen(tmp_path):
     path = tmp_path / "memory.json"
     reader = episode(path, develop=False)
-    defaults = reader.recall("insert")
-    assert defaults["source"] == "default" and defaults["speed_scale"] == 1.0
-    assert defaults["offset_xyz"] == [0, 0, 0]
+    assert reader.parameters("insert") is None
     proposal = propose(path)
     assert [row["receipt_id"] for row in proposal["attempts"]] == ["before", "after"]
     assert proposal["changes"]
-    assert episode(path, "A").recall("insert") == defaults
-    assert episode(path, develop=False).recall("insert") == defaults
+    assert episode(path, "A").parameters("insert") is None
+    assert episode(path, develop=False).parameters("insert") is None
     trial = episode(path)
-    hint = trial.recall("insert")
+    hint = trial.parameters("insert")
     assert hint["source"] == "trial" and hint["speed_scale"] == 0.8
     assert hint["offset_xyz"] == CORRECTION
     hint["offset_xyz"][0] = -0.01
-    assert trial.recall("insert")["offset_xyz"] == CORRECTION
+    assert trial.parameters("insert")["offset_xyz"] == CORRECTION
     attempt(trial, version=hint["version"])
     result = trial.finish(True)
     assert result["attempts"][0]["applied"] and result["changes"]
     json.dumps(result, allow_nan=False)
-    assert reader.recall("insert") == defaults
-    assert episode(path, "C", False).recall("insert") == trial.recall("insert") | {"source": "active"}
+    assert reader.parameters("insert") is None
+    assert episode(path, "C", False).parameters("insert") == trial.parameters("insert") | {"source": "active"}
     for other in ({"assist": True}, {"product": "tea"}, {"reference": "v2"}):
-        assert episode(path, **other).recall("insert") == defaults
-    assert episode(path).recall("align") == defaults
+        assert episode(path, **other).parameters("insert") is None
+    assert episode(path).parameters("align") is None
 
 
 @pytest.mark.parametrize("override", [{"speed": 0.9}, {"offset": [0, 0, 0]}, {"executed_steps": 0}, {"version": "v0"}])
@@ -68,11 +66,11 @@ def test_unused_or_stale_suggestion_is_not_a_trial(tmp_path, override):
     path = tmp_path / "memory.json"
     propose(path)
     trial = episode(path)
-    assert trial.recall("insert")["source"] == "trial"
+    assert trial.parameters("insert")["source"] == "trial"
     attempt(trial, **override)
     assert not trial.finish(True)["changes"]
-    assert episode(path, "C").recall("insert")["source"] == "trial"
-    assert episode(path, develop=False).recall("insert")["source"] == "default"
+    assert episode(path, "C").parameters("insert")["source"] == "trial"
+    assert episode(path, develop=False).parameters("insert") is None
 
 
 @pytest.mark.parametrize(
@@ -93,7 +91,7 @@ def test_proposal_needs_executed_deviation_verified_change_and_episode_success(t
     attempt(memory, **({"status": "needs_recovery", "speed": 1.0} | before))
     attempt(memory, **after)
     assert not memory.finish(success)["changes"]
-    assert episode(path).recall("insert")["source"] == "default"
+    assert episode(path).parameters("insert") is None
 
 
 @pytest.mark.parametrize("promote", [False, True])
@@ -112,7 +110,7 @@ def test_adopted_failure_retires_only_in_development(tmp_path, promote):
     development = episode(path, "C")
     attempt(development)
     assert development.finish(False)["changes"]
-    assert episode(path, "D").recall("insert")["source"] == "default"
+    assert episode(path, "D").parameters("insert") is None
     with pytest.raises(RuntimeError):
         development.finish(True)
 
@@ -124,8 +122,8 @@ def test_trial_that_needed_another_correction_does_not_become_active(tmp_path):
     attempt(trial, "needs_recovery")
     attempt(trial, speed=0.7)
     trial.finish(True)
-    assert episode(path, "C", False).recall("insert")["source"] == "default"
-    hint = episode(path, "C").recall("insert")
+    assert episode(path, "C", False).parameters("insert") is None
+    hint = episode(path, "C").parameters("insert")
     assert hint["source"] == "trial" and hint["speed_scale"] == 0.7
 
 
@@ -136,7 +134,7 @@ def test_successful_reuse_does_not_create_a_duplicate_trial(tmp_path):
     attempt(trial, "needs_recovery", speed=1.0)
     attempt(trial)
     trial.finish(True)
-    assert episode(path, "C").recall("insert")["source"] == "active"
+    assert episode(path, "C").parameters("insert")["source"] == "active"
 
 
 def test_new_proposal_preserves_active_until_independent_replacement(tmp_path):
@@ -149,16 +147,16 @@ def test_new_proposal_preserves_active_until_independent_replacement(tmp_path):
     attempt(correction, "needs_recovery", speed=1.0)
     attempt(correction, speed=0.7)
     correction.finish(True)
-    assert episode(path, "D", False).recall("insert")["speed_scale"] == 0.8
+    assert episode(path, "D", False).parameters("insert")["speed_scale"] == 0.8
     replacement = episode(path, "D")
-    assert replacement.recall("insert")["speed_scale"] == 0.7
+    assert replacement.parameters("insert")["speed_scale"] == 0.7
     attempt(replacement, speed=0.7)
     replacement.finish(True)
-    assert episode(path, "E", False).recall("insert")["speed_scale"] == 0.7
+    assert episode(path, "E", False).parameters("insert")["speed_scale"] == 0.7
     failure = episode(path, "E")
     attempt(failure, speed=0.7)
     failure.finish(False)
-    assert episode(path, "F", False).recall("insert")["source"] == "default"
+    assert episode(path, "F", False).parameters("insert") is None
 
 
 @pytest.mark.parametrize(
@@ -178,7 +176,7 @@ def test_stale_writer_cannot_erase_a_published_version(tmp_path):
     attempt(stale)
     with pytest.raises(RuntimeError):
         stale.finish(True)
-    assert episode(path).recall("insert")["source"] == "trial"
+    assert episode(path).parameters("insert")["source"] == "trial"
 
 
 def test_interrupted_inference_only_archives_used_hint(tmp_path):
@@ -186,7 +184,7 @@ def test_interrupted_inference_only_archives_used_hint(tmp_path):
     propose(path)
     original = path.read_bytes()
     trial = episode(path)
-    attempt(trial, version=trial.recall("insert")["version"])
+    attempt(trial, version=trial.parameters("insert")["version"])
     report = trial.finish(False, publish=False)
     assert report["attempts"][0]["applied"] and not report["changes"]
     assert path.read_bytes() == original

@@ -25,6 +25,8 @@ class RecordedInputs(RestockStation):
     mobile = True
     task = "Restock Coke375"
     sku = "Coke375"
+    episode = {"seed": 42, "sku": sku}
+    trajectory_history = None
     source_index = 0
     dt = 0.002
     ticks = plan_number = pad_count = right_pad_count = overlap_steps = fixture_contact_steps = other_pad_steps = 0
@@ -44,9 +46,10 @@ class RecordedInputs(RestockStation):
         )
         self.base_goal, self.base_velocity = np.zeros(3), np.zeros(3)
         self.base_controls, self.base_forces = [], []
+        self.wheel_trace, self.bus = [], None
         self.opening, self.arm_velocity = {"left": 0, "right": 0}, {}
         self.events_log, self.timeline = [], []
-        self.demos, self.recalled, self.retries, self.corrections, self.checks = {}, {}, {}, {}, {}
+        self.demos, self.retries, self.corrections, self.checks = {}, {}, {}, {}
         self.samples = deque(maxlen=250)
         self.memory = RestockMemory(None, context={"task": "offline"}, initial="carton")
 
@@ -159,6 +162,52 @@ def test_failed_motion_preserves_actual_steps_and_stops_cell(agent, monkeypatch,
     assert agent.sim.claim is None
 
 
+@pytest.mark.parametrize("teacher", [False, True])
+def test_recall_miss_is_data_and_only_explicit_calls_move(new_station, teacher):
+    sim = new_station()
+    sim.start_decisions()
+    agent = Agent(sim, privileged=teacher)
+    assert sim.recall("insert") is None
+    feedback = agent.execute(
+        'h=robo.recall(segment="insert")\nif h is None:\n    robo.set_gripper(arm="left",gripper=-1)'
+    )
+    assert not feedback["exception"]
+    assert agent.cells._locals["h"] is None
+    assert feedback["call_results"][0]["result"] is None
+    assert len(sim.events_log) == 1
+    obs = json.loads(agent.request()["messages"][1]["content"][0]["text"])
+    assert [c["tool"] for c in obs["prior"]] == ["recall", "set_gripper"]
+    assert obs["prior"][0]["result"] is None
+    assert obs["prior"][1]["result"]["receipt_id"] == 1
+    assert sim.ticks == agent.bridge.ledger.env_steps() == 550
+
+
+@pytest.mark.parametrize("teacher", [False, True])
+def test_recall_hit_does_not_apply_history_or_change_plan(new_station, teacher):
+    sim = new_station()
+    sim.start_decisions()
+    hit = dict(source="mujoco", receipt_id=7, keyframes=[{"lift_m": -0.6}, {"lift_m": -0.4}])
+    lookups = []
+
+    def query(sku, segment, arm):
+        lookups.append((sku, segment, arm))
+        return hit
+
+    sim.trajectory_history = SimpleNamespace(recall=query)
+    agent = Agent(sim, privileged=teacher)
+    assert "keyframes" not in str(agent.request()["messages"][1])
+    assert not lookups
+    feedback = agent.execute('h=robo.recall(segment="move_arm",arm="left")')
+    assert not feedback["exception"]
+    assert lookups == [("Coke375", "move_arm", "left")]
+    obs = json.loads(agent.request()["messages"][1]["content"][0]["text"])
+    assert obs["prior"][0]["result"] == agent.cells._locals["h"] == hit
+    assert sim.ticks == agent.bridge.ledger.env_steps() == 0 and not sim.events_log and sim.pending is None
+    assert not agent.execute("if h is not None:\n    robo.move_base(dx=0.02)")["exception"]
+    np.testing.assert_allclose(sim.base_goal, [0.02, 0, 0])
+    assert len(sim.events_log) == 1
+
+
 def test_script_keeps_detailed_host_receipts(new_station):
     from examples.hei_rebot.restock import example_cells
 
@@ -166,9 +215,39 @@ def test_script_keeps_detailed_host_receipts(new_station):
     sim.stage = "settle"
     agent = Agent(sim, privileged=True)
     feedback = agent.execute(next(example_cells({})))
+    assert "recall" not in [call["tool"] for call in feedback["call_results"]]
     result = feedback["call_results"][-1]["result"]
     assert result["verified"] and result["status"] == "completed"
     assert result["allowed_next"] == "base_x"
+
+
+def test_query_receipts_survive_large_cells_without_repeating_frames(new_station):
+    sim = new_station()
+    sim.start_decisions()
+    frames = [{"q_rad": [0.12345678901234] * 6, "lift_m": -0.125, "base_delta_m_rad": [0.123456789] * 3}] * 5
+    sim.trajectory_history = SimpleNamespace(recall=lambda sku, segment, arm: dict(keyframes=frames, segment=segment))
+    agent = Agent(sim)
+    code = 'robo.recall(segment="insert")\n' + 'robo.recall(segment="move_arm")\n' * 30
+    feedback = agent.execute(code)
+    assert not feedback["exception"]
+    assert len(agent.history[-1]["feedback"]["call_results"]) == 31
+    prior = json.loads(agent.request()["messages"][1]["content"][0]["text"])["prior"]
+    assert [entry["result"]["segment"] for entry in prior] == ["insert", "move_arm"]
+    assert all(entry["result"]["keyframes"] == frames for entry in prior)
+    assert sim.ticks == 0
+
+
+def test_script_uses_only_its_numeric_parameters(new_station):
+    from examples.hei_rebot.restock import example_cells
+
+    sim = new_station()
+    sim.stage = "settle"
+    tuning = SimpleNamespace(parameters=lambda segment: {"speed_scale": 0.8, "offset_xyz": [0.0, 0.0, 0.0]})
+    code = next(example_cells({}, tuning))
+    assert "recall" not in code
+    result = Agent(sim, privileged=True).execute(code)
+    assert not result["exception"]
+    assert result["call_results"][0]["arguments"]["speed_scale"] == 0.8
 
 
 def test_teacher_replay_requires_cells(new_station, tmp_path):
@@ -199,9 +278,9 @@ def test_saved_cells_reproduce_policy_branch_and_focus(new_station, tmp_path, te
     interact(agent, lambda _: next(replies), tmp_path)
     assert agent.sim.claim == "stuck"
     sim = new_station()
-    sim.episode, sim.neighbors, sim.origins = {}, [0], sim.data.xpos.copy()
+    sim.neighbors, sim.origins = [0], sim.data.xpos.copy()
     sim.log = SimpleNamespace(save=lambda _: None, summary=dict)
-    sim.model = SimpleNamespace(body_mass=[0.398])
+    sim.model = SimpleNamespace(body_subtreemass=[0.398])
     sim.drive = SimpleNamespace(describe=dict)
     sim.data.time = sim.registration = sim.max_lift = sim.peak_external_force = sim.clearance = 0
     sim.traces, sim.controls, sim.grip_controls, sim.right_controls, sim.contact_counts = [], [], [], [], []
@@ -210,6 +289,15 @@ def test_saved_cells_reproduce_policy_branch_and_focus(new_station, tmp_path, te
     out = tmp_path / "replay"
     report = run(sim, out, cells=cells, replay_teacher=teacher)
     assert report["privileged"] == teacher
+    if not teacher:
+        assert report["depth_sources"]["front"] == "none"
+    assert report["scoring"] == ("designated" if teacher else "order")
+    if teacher:
+        assert "order_score" not in report
+    else:
+        assert report["order_score"]["samples"] == 0
+        assert not report["physical_success"]
+        assert report["planogram"]["sku"] == report["order"]["sku"] == "Coke375"
     assert report["claim"] == agent.sim.claim
     with np.load(out / "controls.npz") as controls:
         assert controls["base_velocity"].shape == controls["base_force"].shape == (sim.ticks, 3)
@@ -217,6 +305,76 @@ def test_saved_cells_reproduce_policy_branch_and_focus(new_station, tmp_path, te
         np.testing.assert_array_equal(controls["base_force"], sim.base_forces)
     turns = json.loads((out / "turns.json").read_text())
     assert [row["feedback"] for row in turns] == [row["feedback"] for row in agent.history]
+
+
+@pytest.mark.parametrize("claim,timed", [("success", False), ("stuck", False), ("success", True)])
+def test_student_runner_scores_the_other_matching_bottle_across_cells(tmp_path, claim, timed):
+    """Feed the real motion loop solved contact frames, without rendering or driving a robot."""
+    import mujoco as mj
+    from scipy.spatial.transform import Rotation
+
+    from examples.hei_rebot.restock import run
+    from examples.hei_rebot.restocking.history import TrajectoryHistory
+
+    sim = RecordedInputs()
+    first, second = "hei_object_stock_Coke375_7", "hei_object_stock_Coke375_18"
+    sim.model = mj.MjModel.from_xml_string(f"""<mujoco><worldbody>
+        <geom name="shelf_top_1" type="box" pos="0 0 0.49" size="0.25 0.45 0.01"/>
+        <geom name="shelf_top_2" type="box" pos="0 0 0.91" size="0.25 0.45 0.01"/>
+        <body name="{first}" pos="0 -1 0.2"><freejoint name="{first}_free"/><geom size="0.1"/></body>
+        <body name="{second}" pos="0.3 -1 0.2"><freejoint name="{second}_free"/><geom size="0.1"/></body>
+        </worldbody></mujoco>""")
+    sim.data = mj.MjData(sim.model)
+    mj.mj_forward(sim.model, sim.data)
+    sim.obj, alt = sim.model.body(first).id, sim.model.body(second).id
+    sim.objects = {sim.obj: first, alt: second}
+    sim.episode = dict(sim.episode, object=first)
+    sim.shelf = sim.model.geom("shelf_top_1").id
+    sim.pads = {"left": [], "right": []}
+    sim.neighbors, sim.origins = [alt], sim.data.xpos[[alt]].copy()
+    sim.log = SimpleNamespace(save=lambda _: None, summary=dict)
+    sim.drive = SimpleNamespace(describe=dict)
+    sim.registration = sim.max_lift = sim.peak_external_force = sim.clearance = sim.height_mm = 0
+    sim.traces, sim.controls, sim.grip_controls, sim.right_controls, sim.contact_counts = [], [], [], [], []
+    sim.attempts, sim.recorded = {}, {}
+    sim.pose = lambda _: (np.zeros(3), Rotation.identity())
+    sim.close = lambda: None
+
+    def next_frame():
+        sim.ticks += 1
+        sim.data.time = sim.ticks * sim.dt
+        sim.data.joint(second + "_free").qpos[:3] = [-0.11, 0.10, 0.5999]
+        mj.mj_forward(sim.model, sim.data)
+        if sim.ticks % 10 == 0:
+            sim.traces.append([sim.data.time, *([0] * 10), sim.ticks * 0.0001])
+
+    sim._step = next_frame
+    sim.rgb = lambda camera: pytest.fail("Motion-only replay should not require a graphics context")
+    out = tmp_path / "other"
+    sim.phase = "start"
+    cells = [
+        'p=robo.get_planogram()\nrobo.set_gripper(arm="left",gripper=-1,steps=10)',
+        'robo.set_gripper(arm="left",gripper=-1,steps=15)',
+        f'robo.finish(status="{claim}",summary="model decision")',
+    ]
+    if timed:
+        cells[1] = "robo.state()"
+        cells = [dict(code=code, wait_steps=n) for code, n in zip(cells, [0, 80, 70], strict=True)]
+    report = run(sim, out, cells=cells, inference_physics=timed)
+    assert report["steps"] == report["ledger_steps"] == 250
+    assert report["physical_success"] and not sim.success
+    assert report["success"] == report["claim_matches_physics"] == (claim == "success")
+    assert report["order_score"]["matched_object"] == second
+    assert report["designated_diagnostics"]["object"] == first
+    assert "verification" in report["designated_diagnostics"]["archive"]["controls.npz"]
+    samples = json.loads((out / "order_window.json").read_text())
+    assert [row["tick"] for row in samples] == list(range(1, 251))
+    assert all(row["supported_objects"] == [second] and row["released"] for row in samples)
+    assert report["planogram"]["side"] == "left"
+    assert all(report["checks"].values())
+    hit = TrajectoryHistory(out).recall("Coke375", "set_gripper")
+    assert hit["episode_success"] == report["success"]
+    assert "hei_object" not in json.dumps(hit)
 
 
 def test_realign_after_a_completed_segment_and_record_early_claim(agent, tmp_path):
@@ -299,6 +457,19 @@ def make_episode(monkeypatch):
     monkeypatch.setattr(station.CartonPhysics, "__init__", init)
     monkeypatch.setattr(RestockStation, "initialize_base", lambda sim: setattr(sim, "applied", sim.base_goal.copy()))
     return lambda **options: RestockStation(model=object(), **options)
+
+
+def test_default_student_renderer_and_explicit_opt_out(make_episode):
+    sim = make_episode(episode_seed=0)
+    assert sim.features == {"mitsuba", "denoise"}
+    assert sim.episode["simulation"]["backend"] == "cuda_ad_rgb"
+    assert sim.episode["simulation"]["spp"] == 8
+    assert make_episode(features=["depth"]).features == {"mitsuba", "denoise", "depth"}
+    assert make_episode(optical_backend="mujoco").features == set()
+    assert make_episode(optical_backend="scalar_rgb").features == {"mitsuba"}
+    assert make_episode(features=["mitsuba"]).features == {"mitsuba"}
+    with pytest.raises(ValueError, match="MuJoCo RGB"):
+        make_episode(optical_backend="mujoco", features=["denoise"])
 
 
 def test_named_sku_binds_selected_carton_body_and_shelf_height(make_episode):

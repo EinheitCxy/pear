@@ -19,17 +19,27 @@ _MODEL = "gpt-6.3-astra"
 def _inputs(body, tmp):
     system, user = body["messages"]
     blocks = user["content"]
+    note = None
+    if len(blocks) in (8, 10):
+        note = blocks[-1]
+        if note.get("type") != "text" or not isinstance(note.get("text"), str):
+            raise ValueError("Expected motion feedback after the images")
+        blocks = blocks[:-1]
     if system["role"] != "system" or user["role"] != "user" or len(blocks) not in (7, 9) or blocks[0]["type"] != "text":
         raise ValueError("Expected HEI prompt and three RGB views")
     labels = CAMERAS + (("focus",) if len(blocks) == 9 else ())
     prompt = "\n\n".join(
         [
             "Return one JSON object with a code string. Do not use tools, files, shell, or web.",
+            "This code runs on the robot and becomes part of its observation history. "
+            "Keep comments task-specific and omit greetings, names and sign-offs.",
             system["content"],
             blocks[0]["text"],
             "Attached images in order: " + ", ".join(labels),
         ]
     )
+    if note:
+        prompt += "\n\n" + note["text"]
     images = []
     for index, camera in enumerate(labels):
         label, image = blocks[1 + 2 * index : 3 + 2 * index]
@@ -52,6 +62,14 @@ def _response(out, meta):
         kind = event["type"]
         if kind in ("item.started", "item.updated", "item.completed"):
             item = event["item"]
+            # Codex can finish the same request over HTTPS after a WebSocket interruption.
+            if (
+                kind == "item.completed"
+                and item["type"] == "error"
+                and item.get("severity") == "warning"
+                and item.get("message", "").startswith("Falling back from WebSockets to HTTPS transport.")
+            ):
+                continue
             if item["type"] not in ("agent_message", "reasoning"):
                 raise ValueError(f"Unexpected Astra tool activity: {item['type']}")
             if kind == "item.completed" and item["type"] == "agent_message":
@@ -125,12 +143,13 @@ class Astra:
                         args, cwd=cwd, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, start_new_session=True
                     )
                     try:
-                        proc.communicate(input=prompt.encode(), timeout=120)
-                    except subprocess.TimeoutExpired as exc:
+                        # A slow reply still belongs to this exact observation.
+                        proc.communicate(input=prompt.encode())
+                    except KeyboardInterrupt:
                         with suppress(ProcessLookupError):
                             os.killpg(proc.pid, signal.SIGKILL)
-                        proc.wait(timeout=5)
-                        raise TimeoutError("Astra exceeded 120 seconds") from exc
+                        proc.wait()
+                        raise
                     finally:
                         meta["returncode"] = proc.returncode
                 if proc.returncode:

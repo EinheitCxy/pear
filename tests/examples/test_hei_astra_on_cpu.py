@@ -2,13 +2,12 @@
 
 import base64
 import json
-import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from examples.hei_rebot.astra import Astra
+from examples.hei_rebot.astra import Astra, _inputs, _response
 
 
 def body():
@@ -57,6 +56,39 @@ def test_astra_prompt_and_logs(tmp_path):
     assert meta["usage"] is None
 
 
+def test_robot_code_is_an_artifact_with_task_only_comments(tmp_path):
+    request = body()
+    prompt, _ = _inputs(request, tmp_path)
+    assert "omit greetings, names and sign-offs" in prompt
+    assert "rules\n\nlift\n\nAttached images in order: front, left_wrist, right_wrist" in prompt
+    assert request == body()
+
+
+def test_completed_astra_turn_with_transport_warning(tmp_path):
+    warning = dict(
+        type="error",
+        severity="warning",
+        message="Falling back from WebSockets to HTTPS transport. stream disconnected before completion: tls handshake eof",
+    )
+    reply = dict(type="agent_message", text=json.dumps(dict(code="robo.state()")))
+    usage = dict(output_tokens=122, reasoning_output_tokens=13)
+    events = [
+        dict(type="item.completed", item=warning),
+        dict(type="item.completed", item=reply),
+        dict(type="turn.completed", usage=usage),
+    ]
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(event) + "\n" for event in events))
+    meta = {}
+    assert _response(tmp_path, meta) == "robo.state()"
+    assert meta["usage"] == usage
+    for changed in ({"severity": "error"}, {"message": "Unrelated warning"}, {"type": "command_execution"}):
+        events[0]["item"] = dict(warning, **changed)
+        path.write_text("".join(json.dumps(event) + "\n" for event in events))
+        with pytest.raises(ValueError, match="Unexpected Astra tool activity"):
+            _response(tmp_path, {})
+
+
 def test_medium_usage_includes_rejected_completion(tmp_path):
     usage = {"input_tokens": 64, "cached_input_tokens": 12, "output_tokens": 9}
     teacher = Astra(tmp_path, effort="medium")
@@ -89,14 +121,26 @@ def test_invalid_response(tmp_path, raw, tool):
         Astra(tmp_path)(body())
 
 
-def test_timeout(tmp_path):
+def test_wait_for_single_teacher_process_without_deadline(tmp_path):
     with patch("subprocess.Popen") as proc, patch("os.killpg") as kill:
+        child = proc.return_value
+        child.returncode = 0
+        with patch("examples.hei_rebot.astra._response", return_value="robo.state()"):
+            assert Astra(tmp_path)(body()) == "robo.state()"
+        proc.assert_called_once()
+        child.communicate.assert_called_once()
+        assert child.communicate.call_args.kwargs.get("timeout") is None
+        kill.assert_not_called()
+
+
+def test_manual_cancel_cleans_up_teacher(tmp_path):
+    with patch("subprocess.Popen") as proc, patch("os.killpg") as kill:
+        proc.return_value.communicate.side_effect = KeyboardInterrupt()
         proc.return_value.returncode = -9
-        proc.return_value.communicate.side_effect = subprocess.TimeoutExpired("codex", 120)
-        with pytest.raises(TimeoutError):
+        with pytest.raises(KeyboardInterrupt):
             Astra(tmp_path)(body())
         kill.assert_called_once()
-        assert "error" in json.loads((tmp_path / "astra/0001/metadata.json").read_text())
+        proc.return_value.wait.assert_called_once()
 
 
 def test_cli_error_and_prompt(tmp_path):

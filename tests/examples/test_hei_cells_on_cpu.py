@@ -5,6 +5,14 @@ import pytest
 from examples.hei_rebot.cells import Cells
 
 
+def test_unpacking_error_explains_how_to_split_assignments_before_motion():
+    calls = []
+    code = "fx, fy = 0.0721, -0.9974\nrobo.move(dx=fx)"
+    with pytest.raises(ValueError, match="one name per statement"):
+        Cells(("move",)).execute(code, lambda name, args: calls.append(args))
+    assert not calls
+
+
 def test_persistent_observations_and_control_flow():
     calls = []
 
@@ -42,6 +50,51 @@ def test_failure_or_finish_stops_nested_execution(result):
     assert calls == ["move"]
 
 
+def test_print_obeys_loop_and_failed_call_semantics():
+    calls = []
+    session = Cells(("sense",))
+
+    def dispatch(name, args):
+        calls.append(args)
+        return {"status": "execution_failed" if args["i"] else "ok"}
+
+    session.execute("for i in range(3):\n    print(robo.sense(i=i))", dispatch)
+    assert calls == [{"i": 0}, {"i": 1}]
+    assert session.stdout == "{'status': 'ok'}\n{'status': 'execution_failed'}\n"
+
+
+def test_print_measurements_does_not_prevent_the_next_proposal():
+    session = Cells(("propose_grasps",))
+    calls = []
+    session.execute(
+        "bottom_est = [0.02208, -0.55462, 0.21892 - 0.2105]\n"
+        'print("bottom estimate:", bottom_est)\n'
+        'result = robo.propose_grasps(sku="Coke375", bottom_xyz=bottom_est, approach="top", top_k=3)\n'
+        'print("items", result["count"], "z", bottom_est[2])',
+        lambda name, kwargs: calls.append((name, kwargs)) or {"count": 1},
+    )
+    assert len(calls) == 1 and calls[0][0] == "propose_grasps"
+    xyz = calls[0][1]["bottom_xyz"]
+    assert xyz == pytest.approx([0.02208, -0.55462, 0.00842])
+    assert session.stdout == f"bottom estimate: {xyz}\nitems 1 z {xyz[2]}\n"
+    with pytest.raises(ValueError, match="output too large"):
+        session.execute('x="' + "x" * 2100 + '"\nprint(x,x)', None)
+
+
+@pytest.mark.parametrize("status", ["moved", "execution_failed"])
+def test_literal_after_motion_is_only_stdout_and_never_runs_on_failure(status):
+    calls = []
+    session = Cells(("move_pose",))
+    session.execute(
+        'g = {"pre_xyz": [0.01, -0.65, 0.35]}\n'
+        'robo.move_pose(arm="right", xyz=g["pre_xyz"])\n'
+        'print("moved to pre-grasp")',
+        lambda name, args: calls.append((name, args)) or {"status": status},
+    )
+    assert calls == [("move_pose", {"arm": "right", "xyz": [0.01, -0.65, 0.35]})]
+    assert session.stdout == ("moved to pre-grasp\n" if status == "moved" else "")
+
+
 @pytest.mark.parametrize(
     "tail",
     [
@@ -55,6 +108,19 @@ def test_failure_or_finish_stops_nested_execution(result):
         "robo.move(x=(1,2))",
         "robo.move(x={1: 2})",
         "robo.move(x=robo.move())",
+        "print(robo.other())",
+        "print(robo.move(1))",
+        "print(robo.move(), file=out)",
+        "print(robo.move(), robo.move())",
+        'print("a",robo.move())',
+        "print(b'bytes')",
+        "print(open('file'))",
+        "print(print(robo.move()))",
+        "print(x.__class__)",
+        "print(x, file=out)",
+        "print(robo.move()['status'])",
+        "v = print(robo.move())",
+        "for i in range(32):\n    print(robo.move())",
         "x = robo.__class__",
         "robo = 2",
         "x = 2 ** 1000000",

@@ -13,7 +13,7 @@ from examples.hei_rebot.agent import Agent
 def model():
     from examples.hei_rebot.restocking import RestockStation
 
-    scene = RestockStation()
+    scene = RestockStation(optical_backend="mujoco")
     scene.close()
     assert not scene.model.vis.global_.bvactive
     return scene.model
@@ -23,7 +23,7 @@ def model():
 def station(model):
     from examples.hei_rebot.restocking import RestockStation
 
-    sim = RestockStation(model=model, episode_seed=0, slot_y=0.13)
+    sim = RestockStation(optical_backend="mujoco", model=model, episode_seed=0, slot_y=0.13)
     yield sim
     sim.close()
 
@@ -324,7 +324,7 @@ def test_unassisted_cola_requires_verified_transfer(high_bay_model, tmp_path):
     from examples.hei_rebot.restock import run
     from examples.hei_rebot.restocking import RestockStation
 
-    station = RestockStation(model=high_bay_model, upper_z=1.20, episode_seed=0, slot_y=0.13)
+    station = RestockStation(optical_backend="mujoco", model=high_bay_model, upper_z=1.20, episode_seed=0, slot_y=0.13)
     out = tmp_path / "unassisted"
     result = run(station, out, script=True)
     assert not result["grasp_assist"]
@@ -524,8 +524,8 @@ def test_cooler_and_chassis_contacts(station):
 def test_random_sku_replays_with_explicit_product(model):
     from examples.hei_rebot.restocking import RestockStation
 
-    draw = RestockStation(model=model, episode_seed=42, sku="random")
-    replay = RestockStation(model=model, episode_seed=42, sku=draw.sku)
+    draw = RestockStation(optical_backend="mujoco", model=model, episode_seed=42, sku="random")
+    replay = RestockStation(optical_backend="mujoco", model=model, episode_seed=42, sku=draw.sku)
     assert draw.episode == replay.episode
 
 

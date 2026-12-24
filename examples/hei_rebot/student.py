@@ -1,49 +1,91 @@
-"""Evaluate the local Qwen3.8-27B-FP8 student on saved HEI observations."""
+"""Evaluate the local Qwen3.8-27B W4A16 student on saved HEI observations."""
 
 import argparse
 import json
 from collections import Counter
 from pathlib import Path
 from statistics import mean, median
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from ..so_arm.serve_qwen_mtp import DEFAULT_KV_CACHE_BYTES, DEFAULT_MODEL
 from .agents.protocol import CODE_SCHEMA, parse_code
 from .carton import load_carton
 from .perception.client import SegmentClient
+
+REQUEST_TIMEOUT = 120
+THINKING_TIMEOUT = 600
 
 
 class QwenStudent:
     """A callable cell policy for the existing PEAR MTP-3 service."""
 
-    def __init__(self, port=5599, *, record=None):
+    def __init__(self, port=5599, *, record=None, thinking=False):
+        self.thinking = thinking
         self.record = record
         self.url = f"http://127.0.0.1:{port}"
-        with urlopen(self.url + "/health", timeout=10) as response:
+        # Health checks wait in the same serial queue as inference.
+        self._timeout = THINKING_TIMEOUT if thinking else REQUEST_TIMEOUT
+        with urlopen(self.url + "/health", timeout=self._timeout) as response:
             self.health = json.load(response)
         model = Path(self.health["model"])
         if (
             self.health["status"] != "ok"
-            or model.name != "Qwen3.8-27B-FP8"
+            or model.name != DEFAULT_MODEL.name
+            or self.health.get("kv_cache_memory_bytes") != DEFAULT_KV_CACHE_BYTES
             or self.health["draft"] != 3
-            or self.health["thinking"] is not False
+            or self.health["thinking"] is not thinking
         ):
-            raise ValueError(f"Expected Qwen3.8-27B-FP8 MTP-3 with thinking off, got {self.health}")
+            raise ValueError(
+                f"Expected {DEFAULT_MODEL.name}, 3 GiB KV, MTP-3 with thinking={thinking}, got {self.health}"
+            )
         config = json.loads((model / "config.json").read_text())
-        if config.get("quantization_config", {}).get("quant_method") != "fp8":
-            raise ValueError("Student checkpoint must use FP8")
+        quant = config.get("quantization_config") or {}
+        groups = quant.get("config_groups") or {}
+        if (
+            quant.get("quant_method") != "compressed-tensors"
+            or config.get("text_config", {}).get("dtype") not in ("bfloat16", "float16")
+            or not groups
+            or any(
+                group.get("weights", {}).get("type") != "int"
+                or group.get("weights", {}).get("num_bits") != 4
+                or group.get("input_activations") is not None
+                or group.get("output_activations") is not None
+                for group in groups.values()
+            )
+        ):
+            raise ValueError("Expected a W4A16 student checkpoint")
 
     def sample(self, body):
         data = dict(messages=body["messages"], max_tokens=body["max_tokens"], response_schema=CODE_SCHEMA)
+        if "answer_reserve" in body:
+            data["answer_reserve"] = body["answer_reserve"]
         request = Request(self.url + "/sample", json.dumps(data).encode(), {"Content-Type": "application/json"})
-        with urlopen(request, timeout=120) as response:
-            reply = json.load(response)
+        try:
+            with urlopen(request, timeout=self._timeout) as response:
+                reply = json.load(response)
+        except HTTPError as exc:
+            # Keep the local service's diagnostic in report.reason. A failed
+            # request has no model reply to archive or execute.
+            with exc:
+                try:
+                    problem = json.loads(exc.read(4096))
+                except ValueError:
+                    raise exc from None
+            if isinstance(problem, dict) and isinstance(problem.get("error"), str):
+                raise RuntimeError(f"Qwen HTTP {exc.code} — {problem['error'][:512]}") from exc
+            raise
         if self.record is not None:
             self.record(reply)
         focus = any(
             b.get("text") == "focus" for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]
         )
-        if reply["images"] != 3 + focus or reply["thinking"] is not False:
-            raise ValueError("Expected HEI views, any requested crop and thinking off")
+        if reply["images"] != 3 + focus or reply["thinking"] is not self.thinking:
+            raise ValueError("Unexpected HEI views or thinking mode")
+        if self.thinking and not (type(reply.get("thinking_tokens")) is int and reply["thinking_tokens"] > 0):
+            raise ValueError("Missing thinking token count")
+        if "answer_reserve" in data and reply.get("thinking_end") not in ("budget", "model"):
+            raise ValueError("Expected explicit thinking boundary from the Qwen service")
         return reply
 
     @staticmethod

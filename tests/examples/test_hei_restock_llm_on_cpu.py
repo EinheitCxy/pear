@@ -15,7 +15,7 @@ from examples.hei_rebot.agent import Agent
 def model():
     from examples.hei_rebot.restocking import RestockStation
 
-    scene = RestockStation()
+    scene = RestockStation(optical_backend="mujoco")
     scene.close()
     return scene.model
 
@@ -24,7 +24,7 @@ def model():
 def station(model):
     from examples.hei_rebot.restocking import RestockStation
 
-    sim = RestockStation(model=model, episode_seed=0, slot_y=0.13)
+    sim = RestockStation(optical_backend="mujoco", model=model, episode_seed=0, slot_y=0.13)
     yield sim
     sim.close()
 
@@ -43,6 +43,40 @@ def observe(agent):
     return json.loads(content[0]["text"])
 
 
+def test_integrated_public_velocity_matches_motion_even_when_chassis_stops_short(station):
+    station.start_decisions()
+    agent = Agent(station)
+    start = station.measured_base.copy()
+    receipt = result(agent.execute("robo.move_base(dx=0.5,dyaw=0.15)"))
+    tracking = receipt["tracking"]
+    actual = station.measured_base - start
+    assert tracking["measured"] == pytest.approx(actual, abs=1e-5)
+    assert tracking["error"] == pytest.approx([0.5, 0, 0.15] - actual, abs=1e-5)
+    assert receipt["executed_steps"] == agent.bridge.ledger.env_steps() > 0
+
+
+def test_student_reports_actual_arm_and_gripper_displacement(station):
+    station.start_decisions()
+    agent = Agent(station)
+    before = np.array(station.state()["measured"][:7])
+    grip = result(agent.execute('robo.set_gripper(arm="right",gripper=-1)'))["tracking"]
+    opened = np.array(station.state()["measured"][:7])
+    assert grip["measured"] == pytest.approx([opened[6] - before[6]], abs=1e-6)
+    assert grip["measured"][0] < 0
+    reach = result(agent.execute('robo.move_delta(arm="right", dxyz=[0,0,-0.005])'))["tracking"]
+    after = station.state()
+    actual = np.array(after["measured"][:7]) - opened
+    command = np.array(after["target"][:7]) - opened
+    assert reach["measured"] == pytest.approx(actual, abs=1e-6)
+    assert reach["error"] == pytest.approx(command - actual, abs=1e-6)
+    assert not agent.execute("robo.set_lift(height_mm=-12)\nprint(robo.state())")["exception"]
+    hands = observe(agent)["sensors"]["arm_fk"]
+    for side, hand in hands.items():
+        centre, rotation = station.pose(side)
+        assert hand["pad_xyz"] == pytest.approx(centre, abs=1e-4)
+        assert hand["approach_axis"] == pytest.approx(rotation.as_matrix()[:, 2], abs=1e-4)
+
+
 def test_choice_is_not_predetermined_and_overlap_is_measured(station):
     station.start_decisions()
     agent = Agent(station, privileged=True)
@@ -53,9 +87,17 @@ def test_choice_is_not_predetermined_and_overlap_is_measured(station):
     assert "allowed_next" not in str(after) and "verified" not in str(after)
     assert "code" not in after["prior"][0]
     assert result(agent.execute(motion("base_y")))["executed_steps"] > 0
-    assert station.clearance <= 0 and not station.failure
+    # The front right wheel meets the fixture on this route. Executing
+    # a segment does not certify the requested alignment.
+    assert station.clearance <= 0 and station.fixture_contact_steps > 0 and not station.failure
+    assert station.events_log[-1]["reason"] == "base_alignment"
+    assert abs(station.measured_base[1] - (station.initial[1] - 0.23)) > 0.001
+    assert observe(agent)["robot"]["restock"]["completed"] == ["settle"]
+    x = station.measured_base[0]
     assert result(agent.execute(motion("base_x")))["executed_steps"] > 0
-    assert observe(agent)["robot"]["restock"]["completed"] == ["settle", "base_y", "base_x"]
+    assert station.measured_base[0] < x - 0.30
+    aligned = abs(station.measured_base[0] - (station.initial[0] - 0.50)) <= 0.001
+    assert observe(agent)["robot"]["restock"]["completed"] == (["settle", "base_x"] if aligned else ["settle"])
 
 
 def test_named_segment_realigns_after_observed_chassis_drift(station):
@@ -192,11 +234,32 @@ def test_release_verdict_is_blind_and_physical_failure_cannot_be_overruled(stati
     assert agent.success == (passed and claim == "success")
 
 
+def test_vision_port_is_independent_of_qwen_port(station, tmp_path, monkeypatch):
+    from examples.hei_rebot import restock
+
+    class Student:
+        health = {"model": "test"}
+
+    def inspect(agent, policy, out, **kwargs):
+        assert agent.bridge.views.segment_client.endpoint == "http://127.0.0.1:5592/v1/objects"
+        agent.execute('robo.finish(status="stuck",summary="no source visible")')
+
+    def policy(out, *, port, **kwargs):
+        assert port == 5597
+        return Student()
+
+    monkeypatch.setattr(restock, "interact", inspect)
+    monkeypatch.setattr(restock, "model_policy", policy)
+    report = restock.run(station, tmp_path / "ports", port=5597, segment_port=5592)
+    assert report["claim"] == "stuck"
+
+
 def test_default_qwen_failure_keeps_receipts_without_teacher_or_script(station, tmp_path, monkeypatch):
     from examples.hei_rebot import astra, student
     from examples.hei_rebot.restock import run
 
-    def offline(port, *, record):
+    def offline(port, *, record, thinking):
+        assert not thinking
         assert port == 5599
         raise ConnectionError("no local model")
 
@@ -248,7 +311,9 @@ def test_policy_owns_recovery_and_final_observation(high_bay_model, tmp_path, mo
     from examples.hei_rebot.restocking import RestockStation
     from examples.hei_rebot.restocking.motion import STAGES
 
-    sim = RestockStation(model=high_bay_model, upper_z=1.20, registration=0.018, episode_seed=0, slot_y=0.13)
+    sim = RestockStation(
+        optical_backend="mujoco", model=high_bay_model, upper_z=1.20, registration=0.018, episode_seed=0, slot_y=0.13
+    )
     out = tmp_path / "recovery"
     decisions = []
 
@@ -312,10 +377,12 @@ def test_truncated_output_is_archived_and_cannot_modify_memory(station, tmp_path
     from examples.hei_rebot import student
     from examples.hei_rebot.restock import run
 
-    root = tmp_path / "Qwen3.8-27B-FP8"
+    root = tmp_path / "Qwen3.8-27B-AWQ-INT4"
     root.mkdir()
-    (root / "config.json").write_text('{"quantization_config":{"quant_method":"fp8"}}')
-    health = dict(model=str(root), draft=3, thinking=False, status="ok")
+    group = dict(weights=dict(num_bits=4, type="int"), input_activations=None, output_activations=None)
+    quant = dict(quant_method="compressed-tensors", config_groups=dict(group_0=group))
+    (root / "config.json").write_text(json.dumps(dict(text_config=dict(dtype="bfloat16"), quantization_config=quant)))
+    health = dict(model=str(root), draft=3, thinking=False, status="ok", kv_cache_memory_bytes=3221225472)
     reply = dict(images=3, thinking=False, finish_reason="length", text='{"code":"robo.')
     responses = iter([health, reply])
     monkeypatch.setattr(student, "urlopen", lambda *a, **kw: BytesIO(json.dumps(next(responses)).encode()))
@@ -393,7 +460,7 @@ def test_manual_interrupt_while_waiting_saves_completed_motion(station, tmp_path
                 raise KeyboardInterrupt
             return 'robo.set_gripper(arm="left",gripper=0,steps=15)'
 
-    monkeypatch.setattr(student, "QwenStudent", lambda port, record: Student())
+    monkeypatch.setattr(student, "QwenStudent", lambda port, record, thinking: Student())
     out = tmp_path / "interrupted"
     with pytest.raises(KeyboardInterrupt):
         run(station, out)

@@ -86,31 +86,32 @@ class RestockMemory:
                 params = _parameters(row["speed_scale"], row["offset_xyz"])
                 self._selected[row["segment"]] = dict(source=row["state"], version=row["version"], **params)
 
-    def recall(self, segment: str) -> dict:
+    def parameters(self, segment: str) -> dict | None:
+        """Numeric corrections for the explicit script experiment only."""
         hint = self._selected.get(segment)
         if hint is None:
-            return dict(source="default", version="default", speed_scale=1.0, offset_xyz=[0.0, 0.0, 0.0])
+            return None
         return dict(hint, offset_xyz=list(hint["offset_xyz"]))
 
     def record(self, segment: str, *, speed_scale: float, offset_xyz: list[float], receipt: dict):
         if self._finished:
             raise RuntimeError("Episode ended")
         params = _parameters(speed_scale, offset_xyz)
-        hint = self.recall(segment)
+        hint = self.parameters(segment)
         steps = receipt["executed_steps"]
         if type(steps) is not int or steps < 0 or type(receipt["verified"]) is not bool:
             raise ValueError("Invalid executed steps or verification result")
         applied = (
             steps > 0
-            and hint["source"] != "default"
+            and hint is not None
             and receipt.get("version", hint["version"]) == hint["version"]
             and all(hint[k] == v for k, v in params.items())
         )
         self._attempts.append(
             dict(
                 segment=segment,
-                source=hint["source"],
-                version=hint["version"],
+                source=hint["source"] if hint else None,
+                version=hint["version"] if hint else None,
                 applied=applied,
                 **params,
                 **{k: receipt[k] for k in ("receipt_id", "status", "reason", "verified", "executed_steps")},

@@ -41,19 +41,32 @@ Inspection sites are calibrated at the initial viewing pose only. Observe again 
 
 
 class Agent:
-    def __init__(self, sim, experience=None, *, segment=None, privileged=False):
+    def __init__(self, sim, experience=None, *, segment=None, privileged=False, capture=None):
         self.sim = sim
-        self.bridge = Bridge(sim, experience.manager if experience else None, segment=segment, privileged=privileged)
+        self.bridge = Bridge(
+            sim, experience.manager if experience else None, segment=segment, privileged=privileged, capture=capture
+        )
         self.notes = experience.read() if experience else ""
         self.cells = Cells(self.bridge.tools)
         self.history = []
         self.decisions = getattr(self.bridge.restock, "decisions", None)
-        if self.decisions:
-            from .restocking.decision import GRASP_PROMPT, PROMPT, STUDENT_PROMPT
+        if self.bridge.student:
+            from .restocking.context import EpisodeContext
 
-            self.system = PROMPT if privileged else STUDENT_PROMPT + "\n" + VISION_PROMPT
-            if "propose_grasps" in self.cells.tools:
-                self.system += "\n" + GRASP_PROMPT
+            self.episode_context = EpisodeContext()
+        if self.decisions:
+            from .restocking.decision import GRASP_PROMPT, HISTORY_PROMPT, PROMPT, student_prompt
+
+            grasps = "propose_grasps" in self.cells.tools
+            if self.bridge.student:
+                from .evaluation.order import OrderScore
+
+                self.system = student_prompt(grasps=grasps)
+                self.decisions.order_score = OrderScore(sim, self.bridge.student.plan["side"])
+            else:
+                self.system = PROMPT + "\n" + HISTORY_PROMPT
+                if grasps:
+                    self.system += "\n" + GRASP_PROMPT
             return
         rules = [
             SYSTEM if "ground" in self.cells.tools else RETAIL_SYSTEM,
@@ -73,12 +86,14 @@ class Agent:
             )
         self.system = "\n".join(rules)
 
+    def observe_cameras(self):
+        views = self.bridge.views
+        return [views.snapshot(cam).rgb if self.bridge.student else self.sim.rgb(cam) for cam in CAMERAS]
+
     def request(self):
         system = self.system
         if self.bridge.student:
-            from .restocking.decision import student_task
-
-            task = student_task(self.sim)
+            task = self.bridge.student.order
             robot = self.bridge.student.state()
         else:
             task = self.sim.task
@@ -95,24 +110,50 @@ class Agent:
                 right_tcp_mm=[round(x * 1000, 2) for x in robot["arms"]["right"]["xyz"]],
                 restock=robot["restock"],
             )
-        text = json.dumps(
-            dict(task=task, robot=robot, prior=prior, reviewed_notes=self.notes),
-            allow_nan=False,
-            separators=(",", ":") if self.decisions else None,
-        )
+        images = [png(image) for image in self.observe_cameras()]
+        payload = dict(task=task, robot=robot, prior=prior, reviewed_notes="" if self.bridge.student else self.notes)
+        if self.bridge.student:
+            from .restocking.context import measurement_note
+            from .restocking.odometry import gripper_gap_mm
+            from .robot.arm_fk import arm_fk
+
+            payload["depth_sources"] = self.bridge.views.depth_sources
+            sensors = dict(
+                cameras={cam: self.bridge.views.frames[cam][1].camera_info() for cam in CAMERAS},
+                base_from_start_m_rad=self.bridge.student.odometry.read(robot["ticks"]),
+                gripper_gap_mm=gripper_gap_mm(robot),
+                arm_fk=arm_fk(robot, self.bridge.views.frames["front"][1].world_from_camera),
+            )
+            payload["sensors"] = sensors
+            payload["episode_context"] = self.episode_context.observe(images, robot, sensors)
+        text = json.dumps(payload, allow_nan=False, separators=(",", ":") if self.decisions else None)
         blocks = [dict(type="text", text=text)]
-        for cam in CAMERAS:
-            blocks.extend([dict(type="text", text=cam), dict(type="image", image=png(self.sim.rgb(cam)))])
+        for cam, image in zip(CAMERAS, images, strict=True):
+            blocks.extend([dict(type="text", text=cam), dict(type="image", image=image)])
         self.bridge.views.attach(blocks)
+        if self.bridge.student:
+            note = measurement_note(payload, self.history)
+            if note:
+                blocks.append(note)
         return dict(messages=[dict(role="system", content=system), dict(role="user", content=blocks)], max_tokens=512)
 
     def execute(self, code):
         if self.sim.claim is not None:
             raise ValueError("Episode ended")
-        receipt = execute_cell(self.cells, code, self.bridge.call, stop_on_finish=True)
+        receipt = execute_cell(
+            self.cells, code, self.bridge.call, stop_on_finish=True, archive_calls=self.decisions is not None
+        )
         self.history.append(dict(code=code, feedback=receipt))
+        if self.bridge.student:
+            self.episode_context.record(self.history[-1])
         return receipt
 
     @property
+    def physical_success(self):
+        if self.bridge.student:
+            return self.decisions.order_score.result()["success"]
+        return self.sim.success
+
+    @property
     def success(self):
-        return self.sim.claim == "success" and self.sim.success
+        return self.sim.claim == "success" and self.physical_success
