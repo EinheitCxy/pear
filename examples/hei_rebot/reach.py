@@ -145,7 +145,7 @@ def trial(
                     *d.xpos[obj],
                     len(touched),
                     s.current["left"],
-                    s.current["left"] * s.drive.kt_output_nm_a,
+                    s.drive.torque(s.current["left"]),
                     s.drive.pad_force(s.current["left"]),
                     *pad_normals(m, d, s.pads["left"], obj),
                 ]

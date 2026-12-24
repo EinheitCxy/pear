@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass
+from functools import cached_property
 from math import isfinite
 from pathlib import Path
 
@@ -26,9 +27,12 @@ class Drive:
     position_gain_s: float = 40.0
     speed_gain_nm_s_rad: float = 0.08
     output_inertia_kg_m2: float = 0.0004
+    rows: tuple[tuple[float, float, float], ...] | None = None
 
     def __post_init__(self):
-        if any(type(x) not in (float, int) or not isfinite(x) or x <= 0 for x in asdict(self).values()):
+        params = asdict(self)
+        del params["rows"]
+        if any(type(x) not in (float, int) or not isfinite(x) or x <= 0 for x in params.values()):
             raise ValueError("Expected finite positive drive parameters")
         if (
             self.rack_efficiency > 1
@@ -37,36 +41,71 @@ class Drive:
             or not (self.current_raw <= 10000 and self.velocity_raw <= 65535)
         ):
             raise ValueError("Invalid rack efficiency or position-force word")
+        if self.rows is not None:
+            from .calibration import knots
+
+            object.__setattr__(self, "rows", knots(self.rows, self.imax_a, RADIUS))
 
     @classmethod
     def load(cls, path):
-        return cls(**json.loads(Path(path).read_text())) if path else cls()
+        config = json.loads(Path(path).read_text()) if path else {}
+        if config.get("rows") is not None:
+            if "imax_a" not in config or {"kt_output_nm_a", "rack_efficiency"} & config.keys():
+                raise ValueError("Measured rows require imax_a and replace linear Kt and rack efficiency")
+        return cls(**config)
+
+    @cached_property
+    def _curve(self):
+        return np.asarray(((0, 0, 0), *self.rows)).T
 
     @property
     def current_limit(self):
-        return self.imax_a * self.current_raw / 10000
+        limit = self.imax_a * self.current_raw / 10000
+        return min(limit, self.rows[-1][0]) if self.rows else limit
 
     @property
     def speed_limit(self):
         return self.velocity_raw / 100
 
+    def torque(self, current_a):
+        if self.rows:
+            amps, torque, _ = self._curve
+            return np.sign(current_a) * np.interp(np.abs(current_a), amps, torque)
+        return current_a * self.kt_output_nm_a
+
     def pad_force(self, current_a):
+        if self.rows:
+            amps, _, pad = self._curve
+            return np.sign(current_a) * np.interp(np.abs(current_a), amps, pad)
         return current_a * self.kt_output_nm_a * self.rack_efficiency / (2 * RADIUS)
+
+    def config(self):
+        result = asdict(self)
+        if self.rows:
+            del result["kt_output_nm_a"], result["rack_efficiency"]
+        else:
+            del result["rows"]
+        return result
 
     def describe(self):
         return dict(
-            **asdict(self),
+            **self.config(),
             radius_m=RADIUS,
             speed_limit_rad_s=self.speed_limit,
             phase_limit_a=self.current_limit,
-            torque_limit_nm=self.current_limit * self.kt_output_nm_a,
+            torque_limit_nm=self.torque(self.current_limit),
             symmetric_pad_limit_n=self.pad_force(self.current_limit),
         )
 
     def command(self, target_rad, angle_rad, speed_rad_s):
         # Closing is positive shaft rotation and negative L rack travel.
         speed = max(-self.speed_limit, min(self.speed_limit, self.position_gain_s * (target_rad - angle_rad)))
-        current = self.speed_gain_nm_s_rad * (speed - speed_rad_s) / self.kt_output_nm_a
+        requested = self.speed_gain_nm_s_rad * (speed - speed_rad_s)
+        if self.rows:
+            amps, torque, _ = self._curve
+            current = np.sign(requested) * np.interp(abs(requested), torque, amps)
+        else:
+            current = requested / self.kt_output_nm_a
         return max(-self.current_limit, min(self.current_limit, current))
 
 
