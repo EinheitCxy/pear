@@ -125,6 +125,12 @@ class _RestockBase(Args):
     dyaw: float = 0
 
 
+class _Navigate(Args):
+    x: float
+    y: float
+    yaw: float
+
+
 class _Lift(Args):
     height_mm: float
 
@@ -151,6 +157,7 @@ RESTOCK = {"recall": _Recall, "tune_segment": _Tune, "execute_segment": _Execute
 TABLETOP = {"ground": _Ground}
 MOTION = {"move_pose": _Pose, "move_delta": _Delta, "set_gripper": _Gripper, "home": _Home, "finish": _Finish}
 MOBILE = {"move_base": _Base, "set_lift": _Lift}
+NAVIGATION = {"navigate": _Navigate}
 
 
 _Bounds = Annotated[list[float], Field(min_length=6, max_length=6)]

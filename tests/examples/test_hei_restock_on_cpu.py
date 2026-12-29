@@ -28,6 +28,92 @@ def station(model):
     sim.close()
 
 
+def test_supermarket_robot_contact_coverage(station):
+    """A disabled wrist, finger or link must fail even without a particular trajectory."""
+    m = station.model
+    solid = (m.geom_contype | m.geom_conaffinity) != 0
+    robot = np.flatnonzero(solid & (m.geom_bodyid > 0) & (m.geom_bodyid < station.fixture_body))
+    assert len(robot) >= 30
+    for arm in ("left", "right"):
+        assert set(station.pads[arm]) <= set(robot)
+        assert m.body(arm + "_wrist_camera_link").id in m.geom_bodyid[robot]
+    for i in robot:
+        accepts = (m.geom_contype[i] & m.geom_conaffinity) | (m.geom_conaffinity[i] & m.geom_contype)
+        blocked = np.flatnonzero(solid & (accepts == 0))
+        assert not blocked.size, (m.body(m.geom_bodyid[i]).name, blocked[:10])
+        body = m.geom_bodyid[i]
+        assert m.body_contype[body] & m.geom_contype[i]
+        assert m.body_conaffinity[body] & m.geom_conaffinity[i] == m.geom_conaffinity[i]
+    assert not m.nexclude
+    ids = set(robot)
+    assert not any(set(c.geom) <= ids and c.dist < 0 for c in station.data.contact)
+
+
+def test_supermarket_collision_extents_match_hei_meshes(model):
+    """Compare local bounds after undoing MuJoCo's mesh recentering."""
+    from scipy.spatial.transform import Rotation
+
+    m = model
+    for b in range(1, m.body("retail_fixture").id):
+        geoms = np.flatnonzero(m.geom_bodyid == b)
+        if not len(geoms):
+            continue
+        clouds = {True: [], False: []}
+        for g in geoms:
+            mesh = m.geom_dataid[g]
+            assert mesh >= 0
+            start = m.mesh_vertadr[mesh]
+            vertices = m.mesh_vert[start : start + m.mesh_vertnum[mesh]]
+            rot = Rotation.from_quat(np.roll(m.geom_quat[g], -1))
+            clouds[bool(m.geom_contype[g])].append(rot.apply(vertices) + m.geom_pos[g])
+        solid, visual = (np.vstack(group) for group in clouds.values())
+        for bound in (np.min, np.max):
+            np.testing.assert_allclose(bound(solid, axis=0), bound(visual, axis=0), atol=1e-6, err_msg=m.body(b).name)
+
+
+def test_supermarket_self_contacts_generate_force(station):
+    import mujoco as mj
+
+    m, d = station.model, station.data
+    # Two commanded poses from the archived A order. Static probes only.
+    d.qpos[m.jnt_qposadr[station.arms["right"]]] = [0.549, -2.291, -1.549, 0.846, -0.009, 1.171]
+    for left, pair in [
+        ([-0.806, -2.038, -0.701, -0.585, -0.688, -0.511], ("a_right_link6", "b_left_link6")),
+        ([-1.102, -2.586, -0.748, -1.037, -0.940, -0.695], ("lift_carriage_link", "b_left_link4")),
+    ]:
+        d.qpos[m.jnt_qposadr[station.arms["left"]]] = left
+        for arm in station.arms.values():
+            for j in arm:
+                d.actuator("hei_physics_" + m.joint(j).name).ctrl[0] = d.qpos[m.jnt_qposadr[j]]
+        mj.mj_forward(m, d)
+        assert _max_normal_force(m, d, *(m.body(name).id for name in pair)) > 0
+
+
+@pytest.mark.parametrize("link", ["left_wrist_camera_link", "right_wrist_camera_link", "a_right_link6", "b_left_link6"])
+def test_supermarket_product_contact_generates_force(station, link):
+    import mujoco as mj
+
+    # Place the free stock bottle across the housing surface for one static solve.
+    m, d = station.model, station.data
+    b = m.body(link).id
+    geom = np.flatnonzero((m.geom_bodyid == b) & (m.geom_contype != 0))[0]
+    d.joint(station.objects[station.obj] + "_free").qpos[:3] = d.geom_xpos[geom] + [0.025, 0, 0]
+    mj.mj_forward(m, d)
+    assert _max_normal_force(m, d, b, station.obj) > 0
+
+
+def _max_normal_force(model, data, first, second):
+    import mujoco as mj
+
+    wrench = np.empty(6)
+    peak = 0.0
+    for i, contact in enumerate(data.contact):
+        if contact.efc_address >= 0 and set(model.geom_bodyid[contact.geom]) == {first, second}:
+            mj.mj_contactForce(model, data, i, wrench)
+            peak = max(peak, wrench[0])
+    return peak
+
+
 def test_restock_reuses_collision_pass_and_scores_integrated_pose(station):
     from copy import copy
 
@@ -75,7 +161,7 @@ def test_aisle_matches_coke375_tour(station):
     assert station.state()["restock"]["slot_mm"] == [535, 130, 605.25]
 
 
-def test_only_three_new_calls_and_receipt_reaches_next_turn(station):
+def test_offline_segment_tools_keep_receipts_and_images_out_of_model_requests(station):
     agent = Agent(station, privileged=True)
     tools = set(agent.cells.tools)
     assert {"state", "tune_segment", "execute_segment", "recall", "move_delta", "set_lift"} <= tools
@@ -85,10 +171,11 @@ def test_only_three_new_calls_and_receipt_reaches_next_turn(station):
     assert agent.bridge.ledger.records[-1].env_steps == 150
     assert agent.cells._locals["r"]["verified"] is True
     assert "remaining_steps" not in station.state()["restock"]
-    body = agent.request()["messages"][-1]["content"]
-    assert len([b for b in body if b["type"] == "image"]) == 3
-    assert json.loads(body[0]["text"])["robot"]["restock"]["stage"] == "base_x"
-    assert "executed_steps" in body[0]["text"]
+    assert station.state()["restock"]["stage"] == "base_x"
+    assert agent.cells._locals["r"]["executed_steps"] == 150
+    assert len(agent.observe_cameras()) == 3
+    with pytest.raises(ValueError, match="offline"):
+        agent.request()
 
 
 def test_claim_is_recorded_without_a_score_and_plans_expire(station):
@@ -228,19 +315,67 @@ def test_calibration_offset_does_not_first_pull_away(station):
     station._apply_pose()
     motion = transfer(station, "insert", [-0.021, 0.0, 0.0], 1.0, "script")
     assert np.min(motion.points[:, 0]) >= -0.20
-    assert motion.points[-1, 0] == pytest.approx(0.014)
+    # Check the corrected tool endpoint, independent of the offline reference's stance.
+    assert motion.points[-1, :2] + station.script_reach_xy == pytest.approx(station.slot + [-0.021, 0.0])
 
 
 def test_short_retry_has_distinct_record_and_slow_speed(station):
     from examples.hei_rebot.restocking.motion import transfer
 
-    station.base_goal[:2] = [0.055, -0.1]
+    goal = station.slot - station.script_reach_xy
+    station.base_goal[:2] = goal + [0.020, 0.0]
     station.initialize_base()
     station._apply_pose()
     station.retries["insert"] = 1
     motion = transfer(station, "insert", [0.0, 0.0, 0.0], 1.0, "script")
     assert np.max(np.abs(np.diff(motion.points[:, 0]))) / station.dt <= 0.040001
-    assert motion.points[-1, 0] == pytest.approx(0.035)
+    assert motion.points[-1, :2] == pytest.approx(goal)
+    assert motion.points[-1, 0] - station.base_goal[0] == pytest.approx(-0.020)
+    assert np.all(np.diff(motion.points[:, 0]) <= 0)
+
+
+def test_right_grip_log_uses_right_opening_and_tracks_each_hand_separately(station, monkeypatch):
+    # Keep the two contact sequences distinct without relying on a particular initial grasp.
+    station.set_gripper("left", -1, steps=55)
+    start = station.ticks
+
+    def contacts():
+        station.pad_count = 0
+        station.right_pad_count = 0 if 8 <= station.ticks - start <= 11 else 2
+
+    monkeypatch.setattr(station, "_contacts", contacts)
+    station.set_gripper("right", 1, steps=15)
+    event = station.events_log[-1]
+    actual = station._measured_opening("right")
+    assert actual + 0.02 < station._measured_opening("left")
+    assert event["opening_m"] == event["measurements"]["opening_m"] == pytest.approx(actual)
+    assert event["max_zero_pad_steps"] == 4
+    hands = event["measurements"]["hands"]
+    assert hands["left"]["max_zero_pad_steps"] == 150
+    assert hands["right"]["max_zero_pad_steps"] == 4
+    assert hands["right"]["gap_m"] == pytest.approx(2 * actual)
+    assert event["measurements"]["object"] == station.objects[station.obj]
+
+    station.set_gripper("left", -1, steps=2)
+    second = station.events_log[-1]
+    assert second["max_zero_pad_steps"] == 20
+    assert second["measurements"]["hands"]["right"]["max_zero_pad_steps"] == 0
+    assert hands["right"]["max_zero_pad_steps"] == 4
+
+
+def test_host_log_distinguishes_unsampled_gripper_pulse_from_delivery(station):
+    from examples.hei_rebot.restocking.realism import MotorBus
+
+    station.bus = MotorBus(station._packet(), seed=5)
+    station.set_gripper("right", 1, steps=57)
+    station.set_gripper("right", -1, steps=1)
+    station.set_gripper("right", 1, steps=55)
+    close, pulse, reclose = station.events_log
+    assert close["command_bus"]["sampled"] > 0 and close["command_bus"]["applied_by_end"]
+    assert pulse["command_bus"] == dict(sampled=0, applied_by_end=False)
+    assert reclose["command_bus"]["applied_by_end"]
+    assert not any(570 * station.dt <= t < 580 * station.dt for t in station.bus.history)
+    assert station.ticks == 1130
 
 
 def test_free_opening_does_not_require_a_failed_close(station):
@@ -292,7 +427,12 @@ def test_feedback_reports_actual_opening_and_usage(station, tmp_path):
         assert data["verification"].shape == (150, 6)
         assert data["right_arm_gripper"].shape == (150, 8)
         assert data["gripper"].shape == (150, 2)
-        np.testing.assert_allclose(data["gripper"], 0, atol=1e-10)
+        # Closed HEI pads now meet under load. Both racks receive equal and opposite commands.
+        force = data["gripper"]
+        np.testing.assert_allclose(force[:, 0], -force[:, 1], atol=1e-10)
+        assert force[0] == pytest.approx([-0.7, 0.7])
+        assert np.max(abs(force)) <= station.drive.pad_force(station.drive.current_limit)
+        assert not station.other_pad_steps
 
 
 def test_raw_lift_has_no_stage_target_or_dwell(station):
@@ -533,17 +673,18 @@ def test_standard_bay_intersects_nominal_insert_path(station):
     """Static contact probe at the known obstruction, without stepping through it."""
     import mujoco as mj
 
-    from examples.hei_rebot.restocking.motion import LIFT, plan
+    from examples.hei_rebot.restocking.motion import plan
 
+    # Keep the original single-arm obstruction independent of the high-bay reference.
     model, data = station.model, station.data
     data.joint("base_x").qpos[0], data.joint("base_y").qpos[0] = station.initial[:2] - [0.50, 0.23]
-    data.joint("lift_joint").qpos[0] = LIFT["ready"]
+    data.joint("lift_joint").qpos[0] = -0.480
     mj.mj_forward(model, data)
     approach = plan(station, "approach", 1, np.zeros(3), "script")[0]
     data.qpos[model.jnt_qposadr[station.arms["left"]]] = approach.points[-1]
     data.joint("base_x").qpos[0] = -0.10
     data.joint("base_y").qpos[0] = station.slot[1] - 0.23
-    data.joint("lift_joint").qpos[0] = LIFT["clear"]
+    data.joint("lift_joint").qpos[0] = -0.125
     mj.mj_forward(model, data)
     shelf, elbow = model.geom("shelf_top_2").id, model.body("b_left_link4").id
     assert any(shelf in c.geom and elbow in model.geom_bodyid[c.geom] and c.dist < 0 for c in data.contact)

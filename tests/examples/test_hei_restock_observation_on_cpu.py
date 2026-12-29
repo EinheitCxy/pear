@@ -54,8 +54,19 @@ class Inputs:
     propose_grasps = staticmethod(propose_grasps)
 
 
+def fixture_observation(agent):
+    """Test the serializer on synthetic inputs without opening a live model connection."""
+    assert isinstance(agent.sim, Inputs)
+    student = agent.bridge.student
+    body = agent._format_observation(student.order, student.state())
+    # The frozen archive format included an empty notes field. Live observations omit it.
+    text = body["messages"][1]["content"][0]
+    text["text"] = json.dumps(dict(json.loads(text["text"]), reviewed_notes=""), separators=(",", ":"))
+    return body
+
+
 def observe(agent):
-    body = agent.request()
+    body = fixture_observation(agent)
     content = body["messages"][1]["content"]
     assert sum(part["type"] == "image" for part in content) == 3
     return body["messages"][0]["content"], json.loads(content[0]["text"])
@@ -76,7 +87,14 @@ def test_online_loop_archives_the_same_output_limit_sent_to_the_model(tmp_path, 
         return "print(robo.get_planogram())"
 
     policy.thinking = thinking
-    interact(agent, policy, tmp_path)
+    stub = SimpleNamespace(
+        sim=sim,
+        bridge=SimpleNamespace(student=SimpleNamespace(sensors=object())),
+        history=agent.history,
+        request=lambda: fixture_observation(agent),
+        execute=agent.execute,
+    )
+    interact(stub, policy, tmp_path)
     assert json.loads((tmp_path / "requests.jsonl").read_text())["max_tokens"] == expected
     assert json.loads((tmp_path / "requests.jsonl").read_text()).get("answer_reserve") == (512 if thinking else None)
 
@@ -113,11 +131,11 @@ def test_student_only_receives_public_work_order_motors_and_rgb():
     receipt = agent.execute("s = robo.state()")
     assert receipt["call_results"][0]["result"] == data["robot"] == agent.cells._locals["s"]
     assert "hidden" not in json.dumps([prompt, data, receipt, agent.bridge.ledger.records[-1].to_dict()])
-    previous = agent.request()
+    previous = fixture_observation(agent)
     sim.secret = "another hidden value"
     sim.slot = (0.535, -0.12)
     sim.source_index = 11
-    assert agent.request() == previous
+    assert fixture_observation(agent) == previous
     assert agent.execute('p=robo.tune_segment(segment="approach")')["exception"]
     assert not agent.execute('p=robo.propose_grasps(sku="Coke375", bottom_xyz=[0,0,0])')["exception"]
     _, after = observe(agent)
@@ -146,7 +164,7 @@ def test_policy_explains_world_travel_and_nominal_vertical_reach_from_hei_links(
 
     prompt = student_prompt(grasps=True)
     assert "dx=d*fx" in prompt and "dy=d*fy" in prompt
-    assert "passed/total" in prompt and "0.613 m" in prompt
+    assert "passed/total" in prompt and "0.543 m" in prompt
     assert "passed/total" not in student_prompt(grasps=False)
     for _, links, pad in _chains().values():
         # Vertical J1 and pad axes allow only their horizontal offsets to add to the span.
@@ -154,14 +172,32 @@ def test_policy_explains_world_travel_and_nominal_vertical_reach_from_hei_links(
         assert j1[:3, :3] @ axis == pytest.approx([0, 0, 1])
         radius = np.linalg.norm(j1[:2, 3]) + np.linalg.norm((j1[:3, :3] @ j2[:3, 3])[:2])
         radius += np.linalg.norm(j3[:3, 3]) + np.linalg.norm(j4[:3, 3])
-        # The axial part of J5->J6 stays fixed through J5 rotation.
-        # Combine it with J4->J5 before bounding the remaining transverse component.
-        assert np.linalg.norm(wrist_axis) == pytest.approx(1)
+        # J2-J4 pitch about parallel axes. J5 rotates the forearm X axis
+        # toward horizontal Y. It cannot make its vertical component larger.
+        for origin, _ in links:
+            np.testing.assert_allclose(origin[:3, :3], np.eye(3), atol=1e-9)
+        np.testing.assert_allclose(np.abs([a for _, a in links[1:4]]), [[0, 1, 0]] * 3)
+        np.testing.assert_allclose(np.abs(wrist_axis), [0, 0, 1])
+        np.testing.assert_allclose(np.abs(links[5][1]), [1, 0, 0])
+        assert abs(pad[0, 2]) > 0.99999
+        # Bound both position and angle conservatively using the IK residual.
+        from examples.hei_rebot.robot.arm_fk import IK_TOLERANCE_M, ROTATION_WEIGHT_M
+
+        tilt = IK_TOLERANCE_M / ROTATION_WEIGHT_M + np.linalg.norm(pad[1:3, 2])
         offset = j6[:3, 3]
         axial = wrist_axis * (wrist_axis @ offset)
-        radius += np.linalg.norm(j5[:3, 3] + j5[:3, :3] @ axial) + np.linalg.norm(offset - axial)
-        radius += np.linalg.norm((pad[:3, :3].T @ pad[:3, 3])[:2])
-        assert 0.612 < radius <= 0.613
+        wrist = j5[:3, 3] + axial
+        radius += np.linalg.norm(wrist[1:]) + abs(wrist[0]) * tilt + np.linalg.norm(offset - axial)
+        radius += np.linalg.norm(pad[1:3, 3]) + abs(pad[0, 3]) * tilt + IK_TOLERANCE_M
+        assert 0.542 < radius <= 0.543
+        # Without an orientation constraint bound the total link lengths,
+        # combining the fixed J5 offset and axial part of the next link.
+        from examples.hei_rebot.robot.arm_fk import PAD_SPAN_MM
+
+        general = sum(np.linalg.norm(p[:2, 3]) for p in (j1, j2))
+        general += sum(np.linalg.norm(p[:3, 3]) for p in (j3, j4, pad))
+        general += np.linalg.norm(wrist) + np.linalg.norm(offset - axial) + IK_TOLERANCE_M
+        assert (PAD_SPAN_MM - 1) / 1000 < general <= PAD_SPAN_MM / 1000
 
 
 def test_arm_fk_uses_encoder_angles_and_front_calibration_only(front_rgbd):
@@ -172,7 +208,7 @@ def test_arm_fk_uses_encoder_angles_and_front_calibration_only(front_rgbd):
     state["target"][:] = state["measured"]
     front_rgbd.state = lambda: state
     agent = Agent(front_rgbd)
-    body = agent.request()
+    body = fixture_observation(agent)
     blocks = body["messages"][1]["content"]
     payload = json.loads(blocks[0]["text"])
     hands = payload["sensors"]["arm_fk"]
@@ -282,6 +318,178 @@ def test_gap_and_pad_history_is_anchored_after_a_close_never_a_holding_verdict()
     assert "left" not in view(32100, end, 29.4)
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        "missed",
+        "delayed",
+        "opened",
+        "before_reclose",
+        "during_reclose",
+        "after_reclose",
+        "no_response",
+        "arm_motion",
+        "state_before_lift",
+        "state_no_change",
+    ],
+)
+def test_open_without_encoder_travel_does_not_erase_the_close_baseline(response):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+    from examples.hei_rebot.restocking.odometry import tracking
+    from examples.hei_rebot.robot.gripper import RADIUS, TRAVEL_RAD
+
+    ctx = EpisodeContext()
+
+    def send(grip, before, after, tick, arm_motion=False):
+        target = -TRAVEL_RAD if grip == -1 else 0.0
+        prefix = [0.0] * 6 if arm_motion else []
+        endpoints = [[*prefix, -gap / (2000 * RADIUS)] for gap in (before, after)]
+        source = "arm_encoder_rad" if arm_motion else "gripper_encoder_rad"
+        track = tracking(source, [*prefix, target - endpoints[0][-1]], *endpoints)
+        result = dict(status="moved", tracking=track)
+        if grip == 1:
+            result["close_sample"] = dict(tick=tick, gap_mm=after, pad_xyz=[0, 0, 0.3])
+        return dict(
+            tool="move_pose" if arm_motion else "set_gripper", arguments=dict(arm="right", gripper=grip), result=result
+        )
+
+    def record(*calls):
+        ctx.record(dict(code="pass", feedback=dict(exception=None, call_results=list(calls))))
+
+    def sample(tick, gap):
+        robot = dict(ticks=tick, measured=[0], target=[0])
+        sensors = dict(
+            base_from_start_m_rad=None,
+            arm_fk={"right": dict(pad_xyz=[0.0, 0.0, 0.4])},
+            gripper_gap_mm={"right": dict(measured=gap)},
+        )
+        return ctx.observe(["f", "l", "r"], robot, sensors)["since_close_mm"]
+
+    record(send(1, 72, 29, 570))
+    sample(570, 29)
+    pulse = send(-1, 29, 72 if response == "opened" else 29, 580, arm_motion=response == "arm_motion")
+    if response == "delayed":
+        record(pulse)
+        assert sample(580, 29)["right"]["from_tick"] == 570
+        record()
+        assert not sample(600, 32)
+        return
+    if response in ("state_before_lift", "state_no_change"):
+        from examples.hei_rebot.robot.channels import CHANNELS, GRIPPER_INDEX
+
+        record(pulse, send(1, 29, 29, 590))
+        assert sample(590, 29)["right"]["from_tick"] == 570
+        measured = [0.0] * len(CHANNELS)
+        gap = 36 if response == "state_before_lift" else 29
+        measured[GRIPPER_INDEX["right"]] = -gap / (2000 * RADIUS)
+        state = dict(ticks=610, names=list(CHANNELS), measured=measured, target=[0.0] * len(CHANNELS))
+        record(
+            dict(tool="state", result=state, arguments={}),
+            dict(tool="set_lift", arguments=dict(height_mm=-100), result=dict(status="moved")),
+        )
+        if response == "state_before_lift":
+            assert not sample(1160, 29)
+        else:
+            assert sample(1160, 32)["right"]["from_tick"] == 570
+        return
+    if response in ("after_reclose", "no_response"):
+        record(pulse, send(1, 29, 29, 590))
+        assert sample(590, 29)["right"]["from_tick"] == 570
+        record()
+        if response == "after_reclose":
+            assert not sample(610, 36)
+            record(send(1, 36, 32, 1160))
+            measurement = sample(1160, 32)["right"]
+            assert measurement["from_tick"] == 1160 and measurement["gap_then"] == 32
+        else:
+            assert sample(610, 29)["right"]["from_tick"] == 570
+            record()
+            # A later passive change cannot confirm the short command forever.
+            assert sample(1160, 32)["right"]["from_tick"] == 570
+        return
+    if response == "during_reclose":
+        record(pulse, send(1, 29, 36, 1130))
+        measurement = sample(1130, 36)["right"]
+        assert measurement["from_tick"] == 1130 and measurement["gap_then"] == 36
+        return
+    opened = response in ("opened", "before_reclose")
+    record(pulse, send(1, 72 if opened else 29, 29, 1130))
+    measurement = sample(1130, 29)["right"]
+    assert measurement["from_tick"] == (1130 if opened else 570)
+    assert measurement["pad_travel"][2] == 100
+
+
+@pytest.mark.parametrize("angle", [-0.002812501, -1.812812501])
+def test_angle_rounding_alone_cannot_clear_the_closed_hand_history(angle):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+    from examples.hei_rebot.restocking.odometry import _gap_mm
+    from examples.hei_rebot.robot.gripper import TRAVEL_RAD
+
+    gap = _gap_mm(angle)
+    context = EpisodeContext()
+
+    def step(tick, command, z):
+        tracking = dict(requested=[round((-TRAVEL_RAD if command == -1 else 0) - angle, 7)], measured=[0.0])
+        result = dict(status="moved", tracking=tracking)
+        if command == 1:
+            result["close_sample"] = dict(tick=tick, gap_mm=gap, pad_xyz=[0, 0, z])
+        call = dict(tool="set_gripper", arguments=dict(arm="right", gripper=command), result=result)
+        context.record(dict(code="pass", feedback=dict(exception=None, call_results=[call])))
+        robot = dict(ticks=tick, measured=[angle], target=[0])
+        sensors = dict(
+            base_from_start_m_rad=None,
+            arm_fk={"right": dict(pad_xyz=[0, 0, z])},
+            gripper_gap_mm={"right": dict(measured=gap)},
+        )
+        return context.observe(["f", "l", "r"], robot, sensors)["since_close_mm"]
+
+    step(570, 1, 0.30)
+    step(1120, -1, 0.40)
+    hand = step(1720, 1, 0.40)["right"]
+    assert hand["from_tick"] == 570 and hand["gap_then"] == gap
+    assert hand["pad_travel"] == [0.0, 0.0, 100.0]
+
+
+@pytest.mark.parametrize("angle", [-1.812812501, -1.81281256])
+def test_delayed_open_at_reclose_uses_the_direct_encoder_gap(angle):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+    from examples.hei_rebot.restocking.odometry import _gap_mm, tracking
+    from examples.hei_rebot.robot.gripper import TRAVEL_RAD
+
+    context = EpisodeContext()
+
+    def grip(tick, command, start, end):
+        target = -TRAVEL_RAD if command < 0 else 0.0
+        track = tracking("gripper_encoder_rad", [round(target - start, 7)], [start], [end])
+        result = dict(status="moved", tracking=track)
+        if command > 0:
+            result["close_sample"] = dict(tick=tick, gap_mm=_gap_mm(end), pad_xyz=[0, 0, 0.3])
+        return dict(tool="set_gripper", arguments=dict(arm="right", gripper=command), result=result)
+
+    initial = -1.8125
+    calls = [grip(550, 1, -4.5, initial), grip(560, -1, initial, initial), grip(570, 1, initial, angle)]
+    context.record(dict(code="pass", feedback=dict(exception=None, call_results=calls)))
+    # Both encoder values display 29.01 mm. Rounded deltas can reconstruct 29.00 mm instead.
+    robot = dict(ticks=570, measured=[angle], target=[0])
+    sensors = dict(
+        base_from_start_m_rad=None,
+        arm_fk={"right": dict(pad_xyz=[0, 0, 0.3])},
+        gripper_gap_mm={"right": dict(measured=_gap_mm(angle))},
+    )
+    hand = context.observe(["f", "l", "r"], robot, sensors)["since_close_mm"]["right"]
+    assert (hand["from_tick"], hand["gap_then"]) == (570, 29.01)
+
+
+def test_grip_receipt_distinguishes_a_zero_endpoint_from_out_of_range_measurements():
+    from examples.hei_rebot.restocking.odometry import grip_endpoints_mm
+
+    # The recorded seven-place deltas sum back to zero. Binary cancellation alone
+    # would put the closing jaw a fraction of an ulp outside the encoder range.
+    track = dict(requested=[-4.498], measured=[0.002])
+    assert grip_endpoints_mm(-1, track) == (0.03, 0.0)
+    assert grip_endpoints_mm(-1, dict(track, measured=[0.0020001])) == (0.03, None)
+
+
 def test_close_records_only_the_single_proposal_preceding_that_command():
     from examples.hei_rebot.restocking.context import EpisodeContext
 
@@ -348,20 +556,22 @@ def test_recent_grasp_preserves_pose_and_width_across_cells_without_selecting_an
     agent.execute("print(result)")
     recent = observe(agent)[1]["episode_context"]["recent"]
     summary = recent[-2]["feedback"]
-    assert "top width_mm 32.0" in summary and "xyz [0.0219, -0.5548, 0.2539]" in summary
-    assert "[0] top" in summary and "contact_xyz [0.0219, -0.5548, 0.2024]" in summary
+    (top,) = original["candidates"]
+    assert "top width_mm 32.0" in summary
+    assert "[0] top" in summary and "contact_xyz [0.0219, -0.5548, 0.2044]" in summary
     assert "quaternion_xyzw [1.0, 0.0, 0.0, 0.0]" in summary
-    assert "pre_xyz [0.0219, -0.5548, 0.3189]" in summary
+    for key in ("xyz", "pre_xyz"):
+        assert f" {key} {[round(x, 4) for x in top[key]]}" in summary
     assert "test lift" in prompt and "width_mm" in prompt and "Omitting quaternion_xyzw" in prompt
     assert agent.cells._locals["result"] == original
     assert all(word in prompt for word in ("contact_xyz", "cap", "body", "opposite", "torque", "slip"))
     agent.execute(query.replace('"top"', '"auto"'))
-    body = agent.request()
+    body = fixture_observation(agent)
     data = _student_payload(body, agent.bridge.student.order, agent.history)
     options = data["episode_context"]["recent"][-1]["feedback"]
     assert "2 candidates" in options
-    assert "[0] side width_mm 56.0 contact_xyz [0.0219, -0.5548, 0.1196]" in options
-    assert "[1] top width_mm 32.0 contact_xyz [0.0219, -0.5548, 0.2024]" in options
+    assert "[0] side width_mm 57.0 contact_xyz [0.0219, -0.5548, 0.1191]" in options
+    assert "[1] top width_mm 32.0 contact_xyz [0.0219, -0.5548, 0.2044]" in options
     assert options in _inputs(body, tmp_path)[0]
 
 
@@ -387,7 +597,7 @@ def test_student_teacher_and_sft_share_the_choice_of_grasp_geometry(front_rgbd, 
     from examples.hei_rebot.restocking.samples import _student_payload
 
     agent = Agent(front_rgbd)
-    body = agent.request()
+    body = fixture_observation(agent)
     _student_payload(body, agent.bridge.student.order, agent.history)
     prompt = body["messages"][0]["content"]
     teacher, _ = _inputs(body, tmp_path)
@@ -395,7 +605,8 @@ def test_student_teacher_and_sft_share_the_choice_of_grasp_geometry(front_rgbd, 
     assert "Use CAD for a known upright product with an accurately located bottom centre" in prompt
     assert "Prefer front RGB-D for tilted, fallen or unknown bottles and cans" in prompt
     assert "even if the SKU is known" in prompt
-    assert 'robo.propose_grasps(sku=obj["sku"], bottom_xyz=obj["bottom_xyz"]' in prompt
+    assert 'robo.propose_grasps(sku=h["query"], bottom_xyz=obj["bottom_xyz"]' in prompt
+    assert "query is the requested SKU" in prompt
     assert 'robo.propose_grasps(frame_id=h["frame_id"], box_xyxy=obj["box_xyxy"]' in prompt
     assert 'arm=g["arm"]' in prompt
     assert "Use CAD" not in student_prompt(grasps=False)
@@ -420,7 +631,7 @@ def test_grasp_uses_one_original_candidate_for_approach_and_contact(front_rgbd):
     assert g["approach"] == "top" and g["contact_xyz"] != g["xyz"]
     assert g["xyz"][2] != round(g["xyz"][2], 4)
     for field in ("pre_xyz", "xyz"):
-        body = agent.request()
+        body = fixture_observation(agent)
         _student_payload(body, agent.bridge.student.order, agent.history)
         command = f'robo.move_pose(arm="left", xyz=g["{field}"], quaternion_xyzw=g["quaternion_xyzw"])'
         assert command in prompt
@@ -448,6 +659,26 @@ def test_recent_keeps_the_actual_saved_grasp_name_after_a_long_cell(front_rgbd, 
     assert json.loads(agent.execute(next_cell)["stdout"]) == expected
 
 
+@pytest.mark.parametrize("skipped", [True, False])
+def test_recent_proposal_excerpt_never_points_at_an_unexecuted_query(front_rgbd, skipped):
+    agent = Agent(front_rgbd)
+    observe(agent)
+    query = 'robo.propose_grasps(sku="Coke375", bottom_xyz=[0.02, -0.55, 0.008])'
+    cell = f"top = {query}\n" + "# " + "x" * 580 + "\n"
+    if skipped:
+        cell += f'if top["candidates"] == []:\n    side = {query}\n'
+    else:
+        cell += f"# side = {query}\n"
+    reply = agent.execute(cell)
+    assert not reply["exception"] and len(reply["call_results"]) == 1
+    assert "side" not in agent.cells._locals
+    latest = observe(agent)[1]["episode_context"]["recent"][-1]
+    assert "contact_xyz" in latest["feedback"]
+    assert len(latest["code"]) <= 512 and "side =" not in latest["code"]
+    if not skipped:
+        assert f"top = {query}" in latest["code"]
+
+
 def test_grasp_note_points_to_saved_candidates_without_selecting_one(front_rgbd, tmp_path):
     from examples.hei_rebot.astra import _inputs
     from examples.hei_rebot.restocking.samples import _student_payload
@@ -456,7 +687,7 @@ def test_grasp_note_points_to_saved_candidates_without_selecting_one(front_rgbd,
     observe(agent)
     query = 'robo.propose_grasps(sku="Coke375", bottom_xyz=[0.02, -0.55, 0.008])'
     assert not agent.execute(f"p = {query}\nprint(p)")["exception"]
-    body = agent.request()
+    body = fixture_observation(agent)
     note = body["messages"][1]["content"][-1]
     assert note["type"] == "text"
     assert 'p["candidates"][0]' in note["text"] and 'p["candidates"][1]' in note["text"]
@@ -466,7 +697,7 @@ def test_grasp_note_points_to_saved_candidates_without_selecting_one(front_rgbd,
     _student_payload(body, agent.bridge.student.order, agent.history)
     side = query[:-1] + ', approach="side")'
     assert not agent.execute(f"if 1:\n    side = {side}\nall_poses = {query}")["exception"]
-    references = agent.request()["messages"][1]["content"][-1]["text"]
+    references = fixture_observation(agent)["messages"][1]["content"][-1]["text"]
     assert 'side["candidates"][0]' in references and 'side["candidates"][1]' not in references
     assert 'all_poses["candidates"][1]' in references
     for code in (
@@ -477,7 +708,7 @@ def test_grasp_note_points_to_saved_candidates_without_selecting_one(front_rgbd,
         "print(p)",
     ):
         assert not agent.execute(code)["exception"]
-        blocks = agent.request()["messages"][1]["content"]
+        blocks = fixture_observation(agent)["messages"][1]["content"]
         assert blocks[-1]["type"] != "text" or '["candidates"]' not in blocks[-1]["text"]
 
 
@@ -568,7 +799,7 @@ def test_planogram_is_semantic_reproducible_and_independent_of_the_hidden_assign
         sim = Inputs()
         sim.episode = dict(seed=seed, sku=sim.sku)
         agent = Agent(sim)
-        before = agent.request()
+        before = fixture_observation(agent)
         assert "robo.get_planogram()" in before["messages"][0]["content"]
         feedback = agent.execute("p=robo.get_planogram()")
         assert not feedback["exception"]
@@ -579,7 +810,7 @@ def test_planogram_is_semantic_reproducible_and_independent_of_the_hidden_assign
         assert sim.ticks == 42
         sim.slot, sim.source_index = (-9, 77), 11
         alternate = Agent(sim)
-        assert alternate.request() == before
+        assert fixture_observation(alternate) == before
         assert alternate.execute("p=robo.get_planogram()") == feedback
     assert seen == {"left", "right"}
 
@@ -647,7 +878,7 @@ def test_all_camera_bounds_and_real_fov_precede_any_tool_call(front_rgbd):
     assert cameras["right_wrist"]["fov_deg"][1] == 80
     assert observe(Agent(Inputs()))[1]["sensors"]["cameras"]["front"]["fov_deg"] is None
     assert not agent.execute("robo.show(box_xyxy=[0,0,8,6])")["exception"]
-    agent.request()
+    fixture_observation(agent)
     assert "8x6" in agent.execute("robo.show(box_xyxy=[0,0,8,7])")["exception"]["message"]
 
 
@@ -750,7 +981,40 @@ def test_print_state_after_lift_uses_native_motor_scalars_and_rejects_nonfinite(
         assert type(public[kind][-1]) is float
         assert isinstance(state[kind][-1], np.floating)
     state["target"][-1] = np.float64(np.inf)
-    assert agent.execute("print(robo.state())")["exception"]
+    failure = agent.execute("print(robo.state())")
+    assert failure["exception"] and not failure["call_results"]
+    json.dumps(agent.history, allow_nan=False)
+
+
+@pytest.mark.parametrize("error", [OSError, KeyboardInterrupt])
+def test_failed_read_after_motion_keeps_the_partial_cell_and_propagates_the_device_error(error):
+    sim = Inputs()
+    sample = sim.state()
+    outage = error("read /private/device failed")
+    sim.state = Mock(side_effect=[sample, sample, outage])
+
+    def lift(height_mm):
+        sim.ticks += 20
+        sample["ticks"] = sim.ticks
+        return dict(status="moved", executed_steps=20, receipt_id="m01")
+
+    sim.set_lift = lift
+    agent = Agent(sim)
+    code = 'r = robo.set_lift(height_mm=-100)\nprint(r["status"])\nrobo.state()\nrobo.set_lift(height_mm=-120)'
+    with pytest.raises(error) as caught:
+        agent.execute(code)
+    assert caught.value is outage and sim.ticks == 62
+    (turn,) = agent.history
+    assert turn["code"] == code
+    receipt = turn["feedback"]
+    (move,) = receipt["call_results"]
+    assert move["result"]["receipt_id"] == "m01" and move["result"]["executed_steps"] == 20
+    assert receipt["stdout"] == "moved\n"
+    assert receipt["exception"]["type"] == error.__name__
+    assert "/private" not in json.dumps(agent.history, allow_nan=False)
+    assert "set_lift" in json.dumps(agent.episode_context.recent[-1])
+    assert agent.execute("print(r['status'])")["stdout"] == "moved\n"
+    assert agent.history[-1]["feedback"]["call_results"] == []
 
 
 @pytest.mark.parametrize("arm,index,focus", [("left", 13, False), ("right", 6, True)])
@@ -765,12 +1029,12 @@ def test_pad_clearance_after_images_is_measured_only_and_validated(front_rgbd, a
     front_rgbd.set_gripper = lambda **kw: dict(status="moved", executed_steps=1)
     agent = Agent(front_rgbd)
     task = agent.bridge.student.order
-    initial = agent.request()
+    initial = fixture_observation(agent)
     assert initial["messages"][1]["content"][-1]["type"] == "image"
     assert not agent.execute(f'robo.set_gripper(arm="{arm}",gripper=1)')["exception"]
     if focus:
         agent.bridge.views.focus = initial["messages"][1]["content"][2]["image"]
-    body = agent.request()
+    body = fixture_observation(agent)
     blocks = body["messages"][1]["content"]
     assert blocks[-1]["type"] == "text" and blocks[-2]["type"] == "image"
     assert f"{arm} fingers" in blocks[-1]["text"] and "0 mm" in blocks[-1]["text"]
@@ -785,9 +1049,15 @@ def test_pad_clearance_after_images_is_measured_only_and_validated(front_rgbd, a
     blocks.pop()
     with pytest.raises(ValueError):
         _student_payload(body, task)
-    for value in (-0.001, -2.0, 0.01):
+    motor["measured"][index] = -0.001
+    near_zero = fixture_observation(agent)
+    note = near_zero["messages"][1]["content"][-1]
+    assert note["type"] == "text" and f"{arm} encoder reads 0.02 mm" in note["text"]
+    assert "no positive nominal clearance" in note["text"]
+    _student_payload(near_zero, task)
+    for value in (-0.004, -2.0, 0.01):
         motor["measured"][index] = value
-        assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+        assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
 
 
 def test_first_upward_reach_compares_measured_rise_with_public_bottle_height():
@@ -820,15 +1090,15 @@ def test_zero_gap_after_reaching_without_a_close_does_not_fabricate_history(fron
     front_rgbd.state = lambda: motor
     front_rgbd.move_delta = lambda **kw: dict(status="moved", executed_steps=1)
     agent = Agent(front_rgbd)
-    agent.request()
+    fixture_observation(agent)
     assert not agent.execute('robo.move_delta(arm="left",dxyz=[0,0,0.05])')["exception"]
-    body = agent.request()
+    body = fixture_observation(agent)
     blocks = body["messages"][1]["content"]
     assert blocks[-1]["type"] == "text" and "left fingers" in blocks[-1]["text"]
     payload = _student_payload(body, agent.bridge.student.order, agent.history)
     assert payload["episode_context"]["since_close_mm"] == {}
     motor["target"][13] = -4.5
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
 
 
 def test_opening_estimates_from_the_two_motors_are_checked_during_export():
@@ -840,7 +1110,7 @@ def test_opening_estimates_from_the_two_motors_are_checked_during_export():
     state["measured"][6], state["target"][6] = -2.0, 0.0
     state["measured"][13], state["target"][13] = 0.0, -4.5
     agent = Agent(sim)
-    body = agent.request()
+    body = fixture_observation(agent)
     task = agent.bridge.student.order
     block = body["messages"][1]["content"][0]
     payload = json.loads(block["text"])
@@ -851,6 +1121,19 @@ def test_opening_estimates_from_the_two_motors_are_checked_during_export():
     block["text"] = json.dumps(payload)
     with pytest.raises(ValueError, match="public work order"):
         _student_payload(body, task)
+
+
+@pytest.mark.parametrize("arm, channel", [("left", 13), ("right", 6)])
+def test_multi_grasp_rounding_preserves_encoder_gap_at_single_exposure(arm, channel):
+    from examples.hei_rebot.agents.protocol import observation_text
+    from examples.hei_rebot.restocking.odometry import gripper_gap_mm
+
+    robot = Inputs().state()
+    robot["measured"][channel] = robot["target"][channel] = -2.000312499
+    query = dict(tool="propose_grasps", result=dict(candidates=[{}] * 4))
+    exposed = json.loads(observation_text(dict(robot=robot, prior=[query])))["robot"]
+    assert gripper_gap_mm(robot)[arm] == dict(measured=32.0, target=32.0)
+    assert gripper_gap_mm(exposed) == gripper_gap_mm(robot)
 
 
 def test_lift_receipt_is_relative_to_the_measured_start_even_if_it_stops_short():
@@ -902,9 +1185,9 @@ def test_chassis_summary_uses_only_recent_known_travel_and_matches_sft(tmp_path)
     sim.move_base = lambda **kwargs: dict(status="moved", executed_steps=0)
     agent = Agent(sim)
     for i in range(1, 5):
-        agent.request()
+        fixture_observation(agent)
         agent.execute(f"robo.move_base(dx=0.0{i},dy=-0.05,dyaw=0.5)")
-    body = agent.request()
+    body = fixture_observation(agent)
     blocks = body["messages"][1]["content"]
     note = blocks[-1]["text"]
     assert note.count("Requested") == 3 and "Requested [10.0," not in note
@@ -915,7 +1198,218 @@ def test_chassis_summary_uses_only_recent_known_travel_and_matches_sft(tmp_path)
     with pytest.raises(ValueError):
         _student_payload(body, agent.bridge.student.order, agent.history)
     agent.execute("robo.get_planogram()")
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
+
+
+@pytest.mark.parametrize("tick,fk,valid", [(42, True, True), (44, True, False), (42, False, False)])
+def test_pad_ranges_require_a_shared_exposure_and_localization(tick, fk, valid):
+    from examples.hei_rebot.restocking.context import _surface_heights
+
+    point = dict(world_xyz=[0.1, 0.0, 0.3], pixel_xy=[1, 2], capture_tick=42)
+    call = dict(tool="pixel_to_world", result=point)
+    hands = {"right": dict(pad_xyz=[0, 0, 0.3])} if fk else None
+    payload = dict(
+        robot=dict(ticks=tick),
+        sensors=dict(arm_fk=hands),
+        prior=[call],
+        episode_context=dict(since_close_mm={"right": {}}),
+    )
+    note = _surface_heights(payload, [dict(feedback=dict(call_results=[call]))])
+    if valid:
+        assert "100 mm from the right pad" in note["text"]
+    else:
+        assert note is None or "from the right pad" not in note["text"]
+    assert payload["prior"][0]["result"] == point
+
+
+def test_request_uses_the_same_clock_for_motors_and_all_views(front_rgbd):
+    agent = Agent(front_rgbd)
+    student = agent.bridge.student
+    state = student.state()
+    front_rgbd.ticks += 1
+    with pytest.raises(ValueError, match="tick"):
+        agent._format_observation(student.order, state)
+
+
+def test_same_sensor_request_retry_keeps_the_causal_frame_sequence(front_rgbd, tmp_path):
+    from examples.hei_rebot.training.sensor_orders import _observation_ticks
+
+    front_rgbd.ticks = 0
+    agent = Agent(front_rgbd)
+    student = agent.bridge.student
+
+    def motors():
+        return {k: v for k, v in front_rgbd.state().items() if k in ("ticks", "names", "measured", "target")}
+
+    student.sensors = SimpleNamespace(
+        state=motors,
+        capture=lambda camera, *, robot: front_rgbd.capture_frame(camera),
+        odometry=SimpleNamespace(last_tick=0),
+        displacement=lambda: None,
+        fine_motion=None,
+    )
+    student.navigation = SimpleNamespace(observe=Mock(return_value=dict(pose=None)), record=Mock())
+    views = agent.bridge.views
+    first = agent.request()
+    first["max_tokens"] = 5120
+    retry = agent.request()
+    assert retry["max_tokens"] == 512
+    assert first["messages"] == retry["messages"]
+    assert not agent.execute("robo.image()")["exception"]
+    assert _observation_ticks(tmp_path, agent.history, dict(steps=0)) == [0]
+    assert student.navigation.observe.call_count == 1
+    assert views.frame_id == 4
+    agent.request()
+    assert views.frame_id == 7
+    front_rgbd.ticks += 1
+    agent.request()
+    assert views.frame_id == 10
+    assert all(frame.tick == 1 for _, frame in views.frames.values())
+    assert not agent.execute("robo.state()")["exception"]
+    student.navigation.observe.side_effect = OSError("map sensor interrupted")
+    with pytest.raises(OSError, match="interrupted"):
+        agent.request()
+    assert views.frame_id == 10 and not views.frames
+    student.navigation.observe.side_effect = None
+    agent.request()
+    assert views.frame_id == 13
+
+
+def test_retry_keeps_requested_crop_through_failed_recapture(front_rgbd):
+    agent = Agent(front_rgbd)
+    fixture_observation(agent)
+    assert not agent.execute('robo.show(camera="right_wrist",box_xyxy=[1,0,4,2])')["exception"]
+    views = agent.bridge.views
+    expected = views.focus
+    capture = views.capture
+
+    def interrupted(camera, **kwargs):
+        if camera == "right_wrist":
+            raise OSError("wrist disconnected")
+        return capture(camera, **kwargs)
+
+    views.capture = interrupted
+    with pytest.raises(OSError, match="disconnected"):
+        fixture_observation(agent)
+    assert not views.frames and views.front_measured is None
+    assert views.frame_id == 3
+    views.capture = capture
+    for _ in range(2):
+        blocks = fixture_observation(agent)["messages"][1]["content"]
+        assert blocks[7:9] == [dict(type="text", text="focus"), dict(type="image", image=expected)]
+    assert not agent.execute("robo.state()")["exception"]
+    assert len([b for b in fixture_observation(agent)["messages"][1]["content"] if b["type"] == "image"]) == 3
+
+
+def test_failed_camera_batch_expires_every_view_and_can_be_recaptured(front_rgbd):
+    agent = Agent(front_rgbd)
+    fixture_observation(agent)
+    views = agent.bridge.views
+    capture = views.capture
+
+    def interrupted(camera, **kwargs):
+        if camera == "right_wrist":
+            raise OSError("wrist disconnected")
+        return capture(camera, **kwargs)
+
+    views.capture = interrupted
+    front_rgbd.ticks += 1
+    with pytest.raises(OSError, match="disconnected"):
+        fixture_observation(agent)
+    assert not views.frames and getattr(views, "front_measured", None) is None
+    for cam in CAMERAS:
+        with pytest.raises(ValueError, match="expired"):
+            views.show(cam)
+    views.capture = capture
+    fixture_observation(agent)
+    assert set(views.frames) == set(CAMERAS)
+    assert {sample.tick for _, sample in views.frames.values()} == {front_rgbd.ticks}
+
+
+@pytest.mark.parametrize(
+    "method,args", [("set_lift", "height_mm=-350"), ("set_gripper", 'arm="right",gripper=1'), ("home", 'arm="right"')]
+)
+@pytest.mark.parametrize("fault", [OSError, ValueError, "stale"])
+def test_post_motion_sensor_error_retains_receipt_and_stops_cell(front_rgbd, method, args, fault):
+    agent = Agent(front_rgbd)
+    fixture_observation(agent)
+    before = front_rgbd.ticks
+    state = front_rgbd.state
+
+    def read():
+        if front_rgbd.ticks == before:
+            return state()
+        if fault == "stale":
+            return dict(state(), ticks=before)
+        raise fault("failure on private channel")
+
+    def move(**kwargs):
+        front_rgbd.ticks += 20
+        return dict(status="moved", receipt_id=77, executed_steps=20, stage=method)
+
+    front_rgbd.state = read
+    setattr(front_rgbd, method, move)
+    feedback = agent.execute(f"robo.get_planogram()\nrobo.{method}({args})\nrobo.get_planogram()")
+    assert feedback["exception"] is None and "private" not in str(feedback)
+    assert [c["tool"] for c in feedback["call_results"]] == ["get_planogram", method]
+    receipt = feedback["call_results"][-1]["result"]
+    assert receipt["status"] == "execution_failed" and receipt["reason"] == "motor_feedback_unavailable"
+    assert receipt["executed_steps"] == agent.bridge.ledger.records[-1].env_steps == 20
+    assert receipt["receipt_id"] == 77 and not agent.bridge.views.frames
+    assert receipt["tracking"]["measured"] is receipt["tracking"]["error"] is None
+    assert "close_sample" not in receipt
+    front_rgbd.state = state
+    _, payload = observe(agent)
+    assert payload["prior"][-1]["result"] == receipt
+
+
+@pytest.mark.parametrize(
+    "method,args", [("set_lift", "height_mm=-120"), ("set_gripper", 'arm="left",gripper=1'), ("home", 'arm="right"')]
+)
+def test_late_start_sample_never_counts_inference_drift_as_motion(front_rgbd, method, args):
+    agent = Agent(front_rgbd)
+    fixture_observation(agent)
+    stale = front_rgbd.state()
+    stale["measured"][-1] = -100
+    front_rgbd.ticks += 2
+    state = front_rgbd.state
+
+    def delayed():
+        if front_rgbd.ticks == 44:
+            return stale
+        current = state()
+        current["measured"][-1] = -120
+        return current
+
+    def move(**kwargs):
+        front_rgbd.ticks += 20
+        return dict(status="moved", receipt_id=78, executed_steps=20, stage=method)
+
+    front_rgbd.state = delayed
+    setattr(front_rgbd, method, move)
+    (call,) = agent.execute(f"robo.{method}({args})")["call_results"]
+    result = call["result"]
+    assert result["executed_steps"] == agent.bridge.ledger.records[-1].env_steps == 20
+    assert result["receipt_id"] == 78 and front_rgbd.ticks == 64
+    assert result["status"] == "execution_failed" and result["reason"] == "motor_feedback_unavailable"
+    assert result["tracking"] == dict(source="unavailable", requested=None, measured=None, error=None)
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_focus_keeps_its_frame_when_inference_advances_the_robot(front_rgbd, late):
+    agent = Agent(front_rgbd)
+    fixture_observation(agent)
+    state = front_rgbd.state
+    if late:
+        front_rgbd.state = Mock(return_value=state())
+    front_rgbd.ticks += 2
+    (call,) = agent.execute('robo.show(camera="right_wrist",box_xyxy=[0,0,3,2])')["call_results"]
+    front_rgbd.state = state
+    assert call["result"]["frame_id"] == 3 and call["result"]["capture_tick"] == 42
+    blocks = fixture_observation(agent)["messages"][1]["content"]
+    assert "focus" in [block.get("text") for block in blocks]
+    data = json.loads(blocks[0]["text"])
+    assert data["robot"]["ticks"] == 44 and data["prior"][0]["result"]["capture_tick"] == 42
 
 
 def test_surface_heights_are_conditional_on_public_carton_fits_and_rebuilt_for_sft(front_rgbd):
@@ -924,23 +1418,24 @@ def test_surface_heights_are_conditional_on_public_carton_fits_and_rebuilt_for_s
     front_rgbd.data.cam_xpos[0, 2] = 1.3229
     agent = Agent(front_rgbd)
     task = agent.bridge.student.order
-    agent.request()
+    fixture_observation(agent)
     query = "robo.pixel_to_world(pixel_xy=[3,2])"
     assert not agent.execute(query)["exception"]
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
     fits = agent.episode_context.findings
     fits[0] = dict(turn=1, query="Other", support_hint="possible_floor_carton", bottom_xyz=[0, 0, 0.03])
     fits[1] = dict(turn=2, query=task["sku"], support_hint="likely_shelf", bottom_xyz=[0, 0, 1.1])
     assert not agent.execute(query)["exception"]
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
     fits[2] = dict(
         turn=3,
+        frame_id=4,
         query=task["sku"],
         support_hint="possible_floor_carton",
         bottom_xyz=[0.7733, 2.0867, 0.0084],
     )
     assert not agent.execute(query)["exception"]
-    body = agent.request()
+    body = fixture_observation(agent)
     note = body["messages"][1]["content"][-1]
     assert "322.9" in note["text"] and "314.5" in note["text"] and "210.5 mm" in note["text"]
     assert "112.4" not in note["text"]  # An arbitrary surface minus bottle height is not a measured bottom.
@@ -952,10 +1447,10 @@ def test_surface_heights_are_conditional_on_public_carton_fits_and_rebuilt_for_s
     with pytest.raises(ValueError):
         _student_payload(body, task, agent.history)
     agent.execute('robo.pixel_to_world(camera="left_wrist",pixel_xy=[3,2])')
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
     front_rgbd.move_delta = lambda **kw: dict(status="moved", executed_steps=1)
     assert not agent.execute(query + '\nrobo.move_delta(arm="left",dxyz=[0,0,0.05])')["exception"]
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
 
 
 def test_candidate_range_uses_the_current_front_fit_and_mounts_in_both_prompts(front_rgbd, monkeypatch):
@@ -971,10 +1466,10 @@ def test_candidate_range_uses_the_current_front_fit_and_mounts_in_both_prompts(f
     monkeypatch.setattr(Frame, "locate_bottle", locate)
     agent = Agent(front_rgbd, segment=candidates)
     task = agent.bridge.student.order
-    agent.request()
+    fixture_observation(agent)
     query = 'robo.find_object(query="Coke375")'
     assert not agent.execute(query)["exception"]
-    body = agent.request()
+    body = fixture_observation(agent)
     p = _student_payload(body, task, agent.history)
     mounts = p["sensors"]["arm_fk"]
     note = body["messages"][1]["content"][-1]
@@ -983,20 +1478,22 @@ def test_candidate_range_uses_the_current_front_fit_and_mounts_in_both_prompts(f
     for arm in ("left", "right"):
         distance = np.linalg.norm(np.subtract(mounts[arm]["mount_xyz"][:2], [1.25, 1.75]))
         assert f"{arm} {round(1000 * distance)} mm" in text
-    assert "613 mm" in text and "front pixel [1, 1]" in text
+    assert "543 mm" in text and "front pixel [1, 1]" in text
     assert "cannot confirm the SKU" in text and "robo." not in text
     assert not agent.execute("robo.show(box_xyxy=[1, 1, 4, 3])")["exception"]
-    crop = agent.request()
+    crop = fixture_observation(agent)
     blocks = crop["messages"][1]["content"]
     assert blocks[-3]["text"] == "focus" and "3x2 px" in blocks[-1]["text"]
+    retry = fixture_observation(agent)["messages"][1]["content"]
+    assert retry[7:] == blocks[7:]
     _student_payload(crop, task, agent.history)
     blocks.pop()
     with pytest.raises(ValueError, match="measurement feedback"):
         _student_payload(crop, task, agent.history)
     assert not agent.execute("robo.show(box_xyxy=[1, 1, 4, 3])")["exception"]
-    repeated = agent.request()
+    repeated = fixture_observation(agent)
     text = repeated["messages"][1]["content"][-1]["text"]
-    assert "already inspected front crop" in text and "613 mm" not in text
+    assert "already inspected front crop" in text and "543 mm" not in text
     _student_payload(repeated, task, agent.history)
 
 
@@ -1010,17 +1507,17 @@ def test_front_crop_after_motion_uses_measured_views_and_keeps_the_model_in_cont
     task = agent.bridge.student.order
     search = 'robo.find_object(query="Coke375")'
     crop = 'robo.show(camera="front", box_xyxy=[1, 0, 6, 5])'
-    agent.request()
+    fixture_observation(agent)
     assert not agent.execute(search)["exception"]
-    agent.request()
+    fixture_observation(agent)
     assert not agent.execute(crop)["exception"]
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
 
     front_rgbd.ticks += 1
     front_rgbd.decisions.odometry.sample(front_rgbd.state(), 0.1)
-    agent.request()
+    fixture_observation(agent)
     assert not agent.execute(crop + '\nrobo.image(camera="front")')["exception"]
-    body = agent.request()
+    body = fixture_observation(agent)
     blocks = body["messages"][1]["content"]
     assert blocks[-3]["text"] == "focus"
     text = blocks[-1]["text"]
@@ -1032,11 +1529,11 @@ def test_front_crop_after_motion_uses_measured_views_and_keeps_the_model_in_cont
         _student_payload(body, task, agent.history)
 
     assert not agent.execute('robo.show(camera="right_wrist")')["exception"]
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
     assert not agent.execute(search)["exception"]
-    agent.request()
+    fixture_observation(agent)
     assert not agent.execute(crop)["exception"]
-    repeated = agent.request()
+    repeated = fixture_observation(agent)
     note = repeated["messages"][1]["content"][-1]["text"]
     assert "already inspected front crop" in note and "Old pixel coordinates" not in note
     _student_payload(repeated, task, agent.history)
@@ -1073,6 +1570,897 @@ def test_candidate_range_skips_stale_missing_and_unrelated_measurements():
     assert measurement_note(p, history) is None
 
 
+def test_mixed_detections_keep_their_own_reason_and_saved_expression():
+    from examples.hei_rebot.restocking.context import _candidate_range, _outcome
+
+    miss = dict(pixel_xy=[2, 3], bottom_xyz=None, reason="insufficient_geometry", support_hint="unknown")
+    fit = dict(pixel_xy=[8, 4], bottom_xyz=[0.25, -0.7, 0.009], support_hint="possible_floor_carton")
+    result = dict(camera="front", capture_tick=9, query="Coke375", objects=[miss, fit])
+    call = dict(tool="find_object", result=result)
+    summary = _outcome(call)
+    assert "[0] no bottom (insufficient_geometry)" in summary
+    assert "[1] bottom_xyz [0.25, -0.7, 0.009]" in summary
+    data = dict(
+        task=dict(sku="Coke375"),
+        sensors=dict(arm_fk={a: dict(mount_xyz=[0, 0, 0]) for a in ("left", "right")}),
+        robot=dict(ticks=9),
+        episode_context=dict(since_close_mm={}),
+    )
+    turn = dict(code='hits = robo.find_object(query="Coke375")', feedback=dict(call_results=[call], exception=None))
+    note = _candidate_range(data, [turn])["text"]
+    assert 'hits["objects"][1]["bottom_xyz"]' in note and 'hits["objects"][0]' not in note
+    assert "nominal_ik_arms" in note
+    turn["code"] += "\nhits = 1"
+    assert 'hits["objects"]' not in _candidate_range(data, [turn])["text"]
+    data["robot"]["ticks"] += 1
+    assert _candidate_range(data, [turn]) is None
+
+
+def test_find_and_propose_in_one_cell_keeps_measured_horizontal_reach():
+    from examples.hei_rebot.restocking.context import measurement_note
+
+    bottle = dict(pixel_xy=[357, 376], bottom_xyz=[0.256, -0.710, 0.009], support_hint="possible_floor_carton")
+    search = dict(tool="find_object", result=dict(camera="front", capture_tick=25, query="Coke375", objects=[bottle]))
+    cad = dict(tool="propose_grasps", result=dict(candidates=[dict(approach="top", nominal_ik_arms=[])]))
+    turn = dict(
+        code='h = robo.find_object(query="Coke375")\ng = robo.propose_grasps(sku="Coke375", bottom_xyz=h["objects"][0]["bottom_xyz"])',
+        feedback=dict(call_results=[search, cad], exception=None),
+    )
+    arms = {arm: dict(mount_xyz=[x, -0.182, 0.36]) for arm, x in (("left", 0.531), ("right", 0.071))}
+    data = dict(
+        task=dict(sku="Coke375"),
+        sensors=dict(gripper_gap_mm={}, arm_fk=arms),
+        robot=dict(ticks=25),
+        prior=[search, cad],
+        episode_context=dict(last_reach_mm=None, since_close_mm={}, exploration=dict(findings=[])),
+    )
+    text = measurement_note(data, [turn])["text"]
+    assert "left 595 mm and right 559 mm" in text and "543 mm" in text
+    assert 'g["candidates"][0]' in text and 'h["objects"][0]["bottom_xyz"]' in text
+    assert "can assess reach before moving" not in text
+    for invalid in ([search, cad, dict(tool="set_lift", result={})], [search, search, cad]):
+        turn["feedback"]["call_results"] = invalid
+        assert "left 595 mm" not in measurement_note(data, [turn])["text"]
+    turn["feedback"]["call_results"] = [search, cad]
+    data["robot"]["ticks"] += 1
+    assert "left 595 mm" not in measurement_note(data, [turn])["text"]
+
+
+@pytest.mark.parametrize(("limit", "sign", "direction"), [(-700, 1, "lower"), (0, -1, "upper")])
+def test_lift_travel_within_tolerance_after_full_motion_is_not_available(limit, sign, direction):
+    from examples.hei_rebot.restocking.context import _active_view
+
+    height = limit + sign * 0.989
+    p = dict(
+        robot=dict(measured=[height], target=[height]),
+        task=dict(task="restock", sku="Coke375", package_height_m=0.21),
+        sensors=dict(
+            operation_frame="map",
+            navigation=dict(pose=[0, 0, 0]),
+            cameras=dict(front=dict(floor_view=dict(bottom_ray_m=0.41, height_m=0.613))),
+        ),
+        episode_context=dict(since_close_mm={}, unchanged_observations=0, exploration=dict(views=[])),
+    )
+    call = dict(
+        tool="set_lift",
+        arguments=dict(height_mm=limit),
+        result=dict(status="moved", tracking=dict(source="lift_encoder_mm", measured=[-sign * 699.011])),
+    )
+    for history in ([], [dict(feedback=dict(call_results=[call]))]):
+        note = _active_view(p, history)
+        assert f"{direction} limit" in note and "1 mm" in note
+        assert "remaining travel" not in note and "410 mm" in note
+    # On the first full stroke, the motor target may already be at its limit
+    # while the encoder still reads 1.052 mm away from it.
+    p["robot"]["measured"][-1] = limit + sign * 1.052
+    note = _active_view(p, [dict(feedback=dict(call_results=[call]))])
+    assert f"{direction} limit" in note and "remaining travel" not in note
+    assert f"{height:.2f} mm" in note and f"{p['robot']['measured'][-1]:.2f} mm" in note
+    p["robot"]["target"][-1] = limit + sign
+    assert "remaining travel" in _active_view(p, [])
+
+
+def test_loaded_drive_stall_exposes_measurements_without_command_echo():
+    from examples.hei_rebot.restocking.context import _active_view, _motion_echo
+
+    track = dict(source="front_rgbd_map", requested=[0.3, 0, 0], visual=[0.00004, 0, 0], wheel=[0.264, 0, 0])
+    history = [dict(feedback=dict(call_results=[dict(tool="move_base", result=dict(tracking=track))]))] * 3
+    row = dict(code="robo.move_base(dx=0.3)", feedback="move_base requested [0.3, 0, 0] measured [0, 0, 0]")
+    p = dict(
+        task=dict(task="restock"),
+        sensors=dict(operation_frame="map", navigation=dict(pose=[0, 0, 0])),
+        episode_context=dict(since_close_mm=dict(right={}), recent=[row] * 3, unchanged_observations=0),
+    )
+    note = _active_view(p, history)
+    assert all(t in note for t in ("3 drives", "900 mm", "0.1 mm", "792 mm"))
+    assert "robo." not in note and "carton" not in note
+    assert _motion_echo(p, history) == [dict(feedback=row["feedback"])] * 3
+    assert "code" in row
+    track["source"] = "wheel_odometry"
+    assert not _active_view(p, history)
+    assert _motion_echo(p, history) == [row] * 3
+
+
+def test_drive_progress_does_not_count_lateral_or_reverse_slip_towards_the_request():
+    from examples.hei_rebot.restocking.context import _stalled_drives
+
+    request = [-0.3, 0.4, 0]
+
+    def drive(visual, wheel):
+        track = dict(source="front_rgbd_map", requested=request, visual=visual, wheel=wheel)
+        return dict(feedback=dict(call_results=[dict(tool="move_base", result=dict(tracking=track))]))
+
+    # The robot moved 50 mm, but only 14 mm of it was in the commanded direction.
+    slipping = drive([0.03, 0.04, 0], [-0.27, 0.36, 0])
+    note = _stalled_drives([slipping])
+    assert "14.0 mm along" in note and "50.0 mm" in note and "450 mm" in note
+    assert "500 mm requested" in note
+    # Negative motion cannot be counted as forward travel even when its magnitude is large.
+    reverse = drive([0.06, -0.08, 0], [0.08, 0.06, 0])
+    combined = _stalled_drives([slipping, reverse])
+    assert "-86.0 mm along" in combined and "150.0 mm" in combined and "450 mm" in combined
+    assert not _stalled_drives([slipping, drive([-0.03, 0.04, 0], request)])
+
+
+def test_reach_after_base_motion_labels_stale_ik_only_for_a_measured_fit():
+    from examples.hei_rebot.restocking.context import _reach_after_motion
+
+    xy = [0.25601, -0.71001, 0.00898]
+    prior = dict(turn=20, query="Coke375", support_hint="possible_floor_carton", bottom_xyz=[0.256, -0.71, 0.009])
+    data = dict(
+        task=dict(sku="Coke375"),
+        sensors=dict(arm_fk={a: dict(mount_xyz=[x, -0.326, 0.36]) for a, x in (("left", 0.531), ("right", 0.071))}),
+        episode_context=dict(exploration=dict(turn=22, findings=[prior])),
+    )
+    g = dict(approach="top", nominal_ik_arms=[])
+    proposal = dict(tool="propose_grasps", arguments=dict(sku="Coke375", bottom_xyz=xy), result=dict(candidates=[g]))
+    drive = dict(tool="move_base", result=dict(tracking=dict(measured=[0, -0.144, 0])))
+    turns = [dict(feedback=dict(exception=None, call_results=[a])) for a in (proposal, drive)]
+    note = _reach_after_motion(data, turns)
+    assert "turn 20" in note and "472 mm" in note and "426 mm" in note and "does not guarantee IK" in note
+    assert "robo.move_base" not in note
+    assert not _reach_after_motion(data, [*turns, dict(feedback=dict(call_results=[dict(tool="find_object")]))])
+    g["nominal_ik_arms"] = ["right"]
+    assert not _reach_after_motion(data, turns)
+    g["nominal_ik_arms"] = []
+    prior["bottom_xyz"][0] = 0.202
+    assert not _reach_after_motion(data, turns)
+    data["sensors"]["arm_fk"] = None
+    assert not _reach_after_motion(data, turns)
+
+
+def test_drive_echo_uses_receipts_only_for_repeated_stalled_single_calls():
+    from examples.hei_rebot.restocking.context import _drive_echo
+
+    code = "robo.move_base(dy=-0.15)"
+    recent = [dict(code=code, feedback=f"move_base requested -0.15 measured {y}") for y in (-0.14, -0.0001, 0)]
+    shortened = _drive_echo(recent)
+    assert shortened == [dict(feedback=r["feedback"]) for r in recent]
+    assert all(r["code"] == code for r in recent)
+    for text in ("d=" + code, code + "\nx = 1", code + "; robo.state()", "robo.move_base(dy=-0.15) # changed"):
+        assert _drive_echo([dict(r, code=text) for r in recent])[0].get("code") == text
+    assert _drive_echo(recent[:1]) == recent[:1]
+    assert _drive_echo([*recent, dict(code="robo.state()", feedback="state")])[-1]["code"] == "robo.state()"
+
+
+@pytest.mark.parametrize(("end", "sign", "limit"), [(-700, 1, "lower"), (0, -1, "upper")])
+def test_stalled_lift_does_not_advertise_motor_deadband_as_camera_travel(end, sign, limit):
+    from examples.hei_rebot.restocking.context import _active_view, _motion_echo
+
+    tracking = dict(source="lift_encoder_mm", measured=[-0.0015 * sign])
+    prior = dict(tool="set_lift", arguments=dict(height_mm=end), result=dict(status="moved", tracking=tracking))
+    code = f"robo.set_lift(height_mm={end})"
+    row = dict(code=code, feedback="set_lift requested [1.04] measured [0.0015]")
+    rows = [dict(code="a = 3", feedback=""), row, row]
+    data = dict(
+        task=dict(task="restock", sku="Coke375", package_height_m=0.21),
+        robot=dict(measured=[end + sign * 1.05], target=[end + sign * 0.993]),
+        sensors=dict(
+            operation_frame="map",
+            navigation=dict(pose=[0, 0, 0]),
+            cameras=dict(front=dict(floor_view=dict(bottom_ray_m=0.41, height_m=0.613))),
+        ),
+        prior=[prior],
+        episode_context=dict(since_close_mm={}, unchanged_observations=0, exploration=dict(views=[]), recent=rows),
+    )
+    last_lift = [dict(feedback=dict(call_results=[prior]))]
+    note = _active_view(data, last_lift)
+    assert f"already the {limit} limit" in note and "1 mm driver tolerance" in note
+    assert "remaining travel" not in note and "410 mm" in note
+    assert _motion_echo(data, last_lift) == [rows[0], {"feedback": row["feedback"]}, {"feedback": row["feedback"]}]
+    assert row["code"] == code and data["prior"][0] is prior
+    history = [*last_lift, dict(feedback=dict(call_results=[]))]
+    after_query = deepcopy(data)
+    after_query["prior"] = [dict(tool="show", result={})]
+    after_query["episode_context"]["recent"].append(dict(code="robo.show()", feedback="show ok"))
+    assert "driver tolerance" in _active_view(after_query, history)
+    assert "code" not in _motion_echo(after_query, history)[2]
+    assert _motion_echo(after_query, history)[-1]["code"] == "robo.show()"
+    changed = dict(prior, arguments=dict(height_mm=end + 30 * sign))
+    history.append(dict(feedback=dict(call_results=[changed])))
+    assert "driver tolerance" not in _active_view(after_query, history)
+    rows[1] = dict(row, code="z = " + code)
+    assert _motion_echo(data, last_lift)[1] == rows[1]
+    tracking["measured"] = [0.5]
+    assert "driver tolerance" not in _active_view(data, last_lift)
+    assert _motion_echo(data, last_lift) == rows
+    tracking["measured"] = [0]
+    data["robot"]["target"] = [end + sign]
+    assert "driver tolerance" not in _active_view(data, last_lift)
+    data["robot"]["target"] = [end]
+    prior["arguments"]["height_mm"] = end + sign
+    assert "driver tolerance" not in _active_view(data, last_lift)
+    prior["arguments"]["height_mm"] = end
+    tracking["source"] = "unavailable"
+    assert "driver tolerance" not in _active_view(data, last_lift)
+
+
+def test_map_axes_use_only_recent_same_sku_fits_and_current_mounts():
+    from examples.hei_rebot.restocking.workspace import carton_span
+
+    hands = dict(left=dict(mount_xyz=[0.39, 0.018, 0.26]), right=dict(mount_xyz=[-0.07, 0.016, 0.26]))
+    fit = dict(
+        turn=13, camera="front", query="Coke375", bottom_xyz=[0.265, -0.71, 0.009], support_hint="possible_floor_carton"
+    )
+    evidence = dict(turn=14, findings=[fit])
+    text = carton_span(evidence, hands, "Coke375")
+    assert "left [-125, -728]" in text and "right [335, -726]" in text and "Turn 13" in text
+    assert "543 mm" in text and "robo." not in text and "still valid" in text
+    assert not carton_span(evidence, hands, "other")
+    assert not carton_span(dict(evidence, turn=20), hands, "Coke375")
+    assert not carton_span(dict(evidence, findings=[dict(fit, support_hint="likely_shelf")]), hands, "Coke375")
+    assert not carton_span(evidence, None, "Coke375")
+
+
+@pytest.fixture
+def shelf_views():
+    from examples.hei_rebot.navigation.maps import Shelf, ShelfMap
+    from examples.hei_rebot.restocking.order import work_order
+
+    shelf = Shelf("central", "middle", (0.1, 0.2, 0.4), 0.0, 0.4, 0.2, 0.3)
+
+    def request(tick, frame):
+        grid = ShelfMap("aisle", "r1", [shelf]).summary()
+        grid["view"] = dict(tick=tick, frame_id=frame, stamp=tick * 0.002, camera="front", source="rgbd")
+        nav = dict(
+            frame="map",
+            stamp=tick * 0.002,
+            pose=[0.0, 0.0, 0.0],
+            localization="front_rgbd_survey_wheel_odometry",
+            depth="rgbd",
+            map=dict(name="aisle", revision="r1", origin=[0.0, 0.0, 0.0], resolution=0.05, width=40, height=40),
+            shelf_map=grid,
+        )
+        return dict(
+            task=work_order("Coke375"),
+            robot=dict(ticks=tick, measured=[0.0] * 18, target=[0.0] * 18),
+            sensors=dict(
+                operation_frame="map",
+                navigation=nav,
+                front_pose_source="rgbd_survey_wheels_lift_urdf",
+                cameras=dict(front=dict(fov_deg=[60, 45])),
+                gripper_gap_mm={},
+            ),
+            images=["front", "left", "right"],
+            depth_sources=dict(front="rgbd", left_wrist="none", right_wrist="none"),
+        )
+
+    first, second = request(20, 1), request(50, 4)
+    first["sensors"]["navigation"]["shelf_map"]["shelves"][0]["occupied"] = [[0.1, 0.05, 0.2, 0.1]]
+    second["sensors"]["navigation"]["shelf_map"]["shelves"][0]["free"] = [[0.15, 0.0, 0.4, 0.2]]
+    return first, second
+
+
+def test_shelf_change_uses_only_the_previous_committed_view_and_rebuilds_for_sft(shelf_views):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+
+    first, second = shelf_views
+    turn = dict(code="pass", feedback=dict(call_results=[], exception=None))
+    ctx = EpisodeContext()
+    assert not ctx.student_observation(history=[], **first)[1]
+    # A transport retry must neither commit a frame nor replace the previous baseline.
+    assert not ctx.student_observation(history=[], **second)[1]
+    ctx.student_observation(history=[], **first)
+    ctx.record(turn)
+    result = ctx.student_observation(history=[turn], **second)
+    assert ctx.student_observation(history=[turn], **second) == result
+    rebuilt = EpisodeContext()
+    rebuilt.student_observation(history=[], **json.loads(json.dumps(first)))
+    rebuilt.record(turn)
+    assert rebuilt.student_observation(history=[turn], **json.loads(json.dumps(second))) == result
+    changes = [note["text"] for note in result[1] if "measured free" in note["text"]]
+    assert len(changes) == 1
+    (text,) = changes
+    assert "shelf_map.shelves[0]" in text and "[175, 75] mm" in text
+    assert "frame 1" in text and "frame 4" in text and "possible" in text.lower()
+    assert "fallen" not in text and "robo." not in text and "Coke375" not in text
+    ctx.record(turn)
+    assert not any("measured free" in n["text"] for n in ctx.student_observation(history=[turn, turn], **second)[1])
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "adjacent",
+        "unknown",
+        "partial",
+        "history_only",
+        "new_survey",
+        "new_origin",
+        "new_grid",
+        "different_level",
+        "lost_pose",
+        "base_drift",
+        "lift_drift",
+        "stale",
+        "no_depth",
+        "move_base",
+        "navigate",
+        "set_lift",
+    ],
+)
+def test_shelf_change_needs_matching_geometry_pose_and_two_fresh_measurements(shelf_views, change):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+
+    first, second = shelf_views
+    nav = second["sensors"]["navigation"]
+    grid = nav["shelf_map"]
+    deck = grid["shelves"][0]
+    calls = []
+    if change == "adjacent":
+        deck["free"] = [[0.2, 0.05, 0.4, 0.1]]
+    elif change == "unknown":
+        deck["free"] = []
+    elif change == "partial":
+        deck["free"] = [[0.1999, 0.05, 0.4, 0.1]]
+    elif change == "history_only":
+        deck["history"] = [dict(free=deck["free"], occupied=[], products=[], view=grid["view"])]
+        deck["free"] = []
+    elif change == "new_survey":
+        nav["map"]["revision"] = grid["revision"] = "r2"
+    elif change == "new_origin":
+        deck["origin"][0] += 0.1
+    elif change == "new_grid":
+        deck["cell_m"][0] /= 2
+    elif change == "different_level":
+        deck["level"] = "lower"
+    elif change == "lost_pose":
+        nav.update(pose=None, localization="unavailable")
+    elif change == "base_drift":
+        nav["pose"][0] += 0.02
+    elif change == "lift_drift":
+        second["robot"]["measured"][-1] -= 10
+    elif change == "stale":
+        grid["view"]["tick"] = 20
+    elif change == "no_depth":
+        nav["depth"] = "unavailable"
+    else:
+        calls.append(dict(tool=change, arguments={}, result=dict(status="execution_failed", executed_steps=30)))
+    turn = dict(code="pass", feedback=dict(call_results=calls, exception=None))
+    ctx = EpisodeContext()
+    ctx.student_observation(history=[], **first)
+    ctx.record(turn)
+    _, notes = ctx.student_observation(history=[turn], **second)
+    assert all("measured free" not in note["text"] for note in notes)
+
+
+def test_neighbor_recovery_instructions_require_sensor_grasp_tools():
+    from examples.hei_rebot.restocking.decision import student_prompt
+
+    prompt = student_prompt(grasps=True, navigation=True, sensor_map=True)
+    assert "neighbor" in prompt and "original shelf spot" in prompt and "before finish" in prompt
+    assert "front RGB-D robo.propose_grasps" in prompt
+    assert "original shelf spot" not in student_prompt(grasps=False, navigation=True, sensor_map=True)
+
+
+def test_workspace_uses_survey_normal_without_picking_a_goal_or_inventing_a_grip():
+    from examples.hei_rebot.restocking.workspace import shelf_span
+
+    grip = dict(gap_now=54.0, proposal_before_close=dict(index=1))
+    arm = dict(mount_xyz=[-0.2145, -0.58, 0.792], pad_xyz=[0.0336, -0.3927, 0.6079])
+    shelf = dict(origin=[0.75, 0.25, 0.5], inward_xy=[1.0, 0.0])
+    nav = dict(pose=[-0.31, -0.35, 0], shelf_map=dict(shelves=[shelf, dict(shelf, origin=[0.75, 0.25, 0.9])]))
+    sensors = dict(operation_frame="map", arm_fk=dict(right=arm), navigation=nav)
+    context = dict(since_close_mm=dict(right=grip), planogram=dict(side="right"))
+    note = shelf_span(sensors, context)
+    assert note.count("right mount") == 1 and "964 mm" in note and "716 mm" in note
+    assert "739 mm" in note and "robo." not in note and "holding" not in note
+    shelf.update(origin=[1.0, -1.5, 0.5], inward_xy=[0.0, -1.0])
+    nav["shelf_map"]["shelves"] = [shelf]
+    assert "920 mm" in shelf_span(sensors, context)
+    arm["mount_xyz"][1] = -1.4
+    assert not shelf_span(sensors, context)
+    arm["mount_xyz"][1] = -0.58
+    nav["pose"] = None
+    assert not shelf_span(sensors, context)
+    nav["pose"] = [0.0, 0.0, 0.0]
+    grip["gap_now"] = 0.0
+    assert not shelf_span(sensors, context)
+    grip["gap_now"] = 54.0
+    context["planogram"] = None
+    assert not shelf_span(sensors, context)
+
+
+def test_repeated_shelf_fits_do_not_count_as_a_carton_estimate():
+    from examples.hei_rebot.restocking.context import _active_view
+
+    last = dict(
+        turn=18, camera="front", sku="Coke375", located=1, candidates=3, hints={"likely_shelf": 1, "unknown": 2}
+    )
+    ctx = dict(
+        exploration=dict(turn=22, views=[dict(last_search=last)], findings=[]),
+        unchanged_observations=4,
+        since_close_mm={},
+    )
+    p = dict(
+        episode_context=ctx,
+        sensors=dict(operation_frame="map", navigation=dict(pose=[0, 0, 0]), cameras=dict(front={})),
+        task=dict(task="restock", sku="Coke375"),
+    )
+    note = _active_view(p, [])
+    assert "1 likely shelf" in note and "No floor-carton fit" in note and "robo." not in note
+    last["hints"]["possible_floor_carton"] = 1
+    assert "No floor-carton fit" not in _active_view(p, [])
+
+
+def test_latest_translation_note_uses_only_the_synchronized_single_move():
+    from examples.hei_rebot.restocking.context import translation_note
+
+    sample = dict(tick=8, source="front_rgbd_map", visual_reason=None)
+    sensors = dict(operation_frame="map", navigation=dict(pose=[0, 0, 0]), last_fine_motion=sample)
+    data = dict(task=dict(task="restock"), robot=dict(ticks=8), sensors=sensors)
+    track = dict(source="front_rgbd_map", requested=[-0.3, 0.4, 0], visual=[0.003, 0.004, 0], wheel=[-0.27, 0.36, 0])
+    drive = dict(tool="move_base", result=dict(tracking=track))
+    feedback = dict(call_results=[drive])
+    history = [dict(feedback=feedback)]
+    before = deepcopy(history)
+    note = translation_note(data, history)
+    assert note["type"] == "text"
+    assert "500 mm requested, 5.0 mm observed by front RGB-D" in note["text"]
+    assert "1.0% of the request" in note["text"] and "robo." not in note["text"]
+    assert history == before
+    for updates in (
+        dict(requested=[-0.3, 0.4, 0.2]),
+        dict(requested=[0, 0, 0]),
+        dict(requested=[0.005, 0, 0]),
+        dict(visual=[0.03, 0.04, 0]),
+        dict(visual=None, source="wheel_odometry_map"),
+        dict(visual=None, source="unavailable"),
+    ):
+        altered = dict(tool="move_base", result=dict(tracking=dict(track, **updates)))
+        assert translation_note(data, [dict(feedback=dict(call_results=[altered]))]) is None
+    for f in (
+        dict(call_results=[]),
+        dict(call_results=[drive, drive]),
+        dict(feedback, exception="error"),
+        dict(call_results=[dict(tool="state", result={})]),
+    ):
+        assert translation_note(data, [dict(feedback=f)]) is None
+    assert translation_note(data, []) is None
+    for delta in (
+        dict(last_fine_motion=None),
+        dict(last_fine_motion=dict(sample, tick=7)),
+        dict(last_fine_motion=dict(sample, source="wheel_odometry_map")),
+        dict(navigation=dict(pose=None)),
+    ):
+        assert translation_note(dict(data, sensors=dict(sensors, **delta)), history) is None
+    assert translation_note(dict(data, task=dict(task="navigate")), history) is None
+
+
+def test_active_view_reports_geometry_and_persistent_stalls_only_from_sensor_evidence():
+    from examples.hei_rebot.restocking.context import _active_view
+
+    def move(asked, actual):
+        track = dict(requested=[asked, 0, 0], visual=[actual, 0, 0], wheel=[asked, 0, 0], source="front_rgbd_map")
+        return dict(feedback=dict(call_results=[dict(tool="move_base", result=dict(tracking=track))]))
+
+    data = dict(
+        task=dict(task="restock", sku="Coke375", package_height_m=0.21),
+        robot=dict(measured=[-699.1]),
+        sensors=dict(
+            operation_frame="map",
+            navigation=dict(pose=[0, 0, 0]),
+            cameras=dict(front=dict(floor_view=dict(bottom_ray_m=0.41, height_m=0.613))),
+        ),
+        episode_context=dict(
+            since_close_mm={},
+            unchanged_observations=3,
+            exploration=dict(views=[dict(last_search=dict(sku="Coke375", camera="front", candidates=2, located=0))]),
+        ),
+    )
+    history = [move(0.3, 0.00004), move(0, 0), dict(feedback=dict(call_results=[])), move(0.3, 0.00002)]
+    note = _active_view(data, history)
+    assert "2 drives" in note and "600 mm" in note and "0.1 mm" in note
+    assert "2 regions" in note and "410 mm" in note and "1 mm down" in note and "699 mm up" in note
+    assert "bottom centre ray" in note and "410 mm ahead" not in note
+    assert "3 turns" in note
+    assert "robo." not in note and "lowering" not in note.lower()
+    assert "2 drives" in _active_view(data, history + [move(0, 0.00005)])
+    assert "2 drives" not in _active_view(data, history + [move(0, 0.01)])
+    assert "2 drives" not in _active_view(data, history + [move(0.3, 0.26)])
+    assert "2 drives" not in _active_view(data, history[:1] + [move(-0.3, 0)])
+    assert "2 drives" not in _active_view(data, history + [dict(feedback=dict(call_results=[dict(tool="navigate")]))])
+    data["episode_context"]["since_close_mm"]["left"] = {}
+    loaded = _active_view(data, history)
+    assert "2 drives" in loaded and "2 regions" not in loaded and "410 mm" not in loaded
+    assert not _active_view(data, [move(0.3, 0.26)])
+
+
+def test_same_crop_after_a_turn_calls_out_the_missing_measurement_only_when_repeated():
+    from examples.hei_rebot.restocking.context import measurement_note
+
+    pose = dict(xy_m=[0.1, 0.2], lift_mm=-500, yaw_deg=45, turn=8)
+    previous = dict(camera="front", query="Coke375", seen_from=dict(pose, yaw_deg=0))
+    data = dict(
+        task=dict(task="restock", sku="Coke375", package_height_m=0.21),
+        sensors=dict(
+            operation_frame="map",
+            gripper_gap_mm={},
+            navigation=dict(pose=[0, 0, 0]),
+            cameras=dict(front=dict(width=640, height=480)),
+        ),
+        episode_context=dict(
+            last_reach_mm=None,
+            since_close_mm={},
+            unchanged_observations=2,
+            exploration=dict(views=[pose], turn=8, findings=[previous]),
+        ),
+    )
+
+    def crop(x):
+        call = dict(tool="show", result=dict(camera="front", box_xyxy=[x, 200, 640, 480]))
+        return dict(code="robo.show()", feedback=dict(call_results=[call], exception=None))
+
+    data["prior"] = crop(400)["feedback"]["call_results"]
+    changed = measurement_note(data, [crop(300), crop(400)])["text"]
+    assert "Old pixel coordinates" in changed and "robo.find_object" not in changed
+    repeated = measurement_note(data, [crop(400), crop(400)])["text"]
+    assert "cannot add new RGB or depth" in repeated and "robo.find_object" in repeated
+    assert "robo.move_base(" not in repeated and "robo.set_lift(" not in repeated
+    data["episode_context"]["unchanged_observations"] = 0
+    assert "cannot add new RGB or depth" not in measurement_note(data, [crop(400), crop(400)])["text"]
+
+
+def test_loaded_crop_summary_keeps_other_cameras_boxes_and_earlier_observations():
+    from examples.hei_rebot.restocking.context import _motion_echo
+
+    def crop(camera, x):
+        kwargs = dict(camera=camera, box_xyxy=[x, 0, 60, 80])
+        return dict(
+            code=f'robo.show(camera="{camera}",box_xyxy=[{x},0,60,80])',
+            feedback=dict(call_results=[dict(tool="show", result=kwargs)]),
+        )
+
+    history = [
+        crop("right_wrist", 5),
+        crop("right_wrist", 5),
+        crop("front", 5),
+        crop("right_wrist", 0),
+        crop("right_wrist", 5),
+    ]
+    recent = [dict(code=r["code"], feedback="show ok") for r in history]
+    ctx = dict(recent=recent, unchanged_observations=4, since_close_mm={"right": {}})
+    payload = dict(sensors=dict(operation_frame="map"), episode_context=ctx)
+    summary = _motion_echo(payload, history)
+    assert [i for i, r in enumerate(summary) if "code" in r] == [0, 2, 3]
+    assert all("code" in r for r in recent)
+    ctx["unchanged_observations"] = 2
+    assert _motion_echo(payload, history) == recent
+
+
+def test_repeated_loaded_crops_use_camera_and_last_matched_geometry_not_a_grasp_label():
+    from examples.hei_rebot.restocking.context import _motion_echo, _repeated_evidence
+
+    def show(camera):
+        result = dict(camera=camera, box_xyxy=[100, 120, 240, 290])
+        return dict(feedback=dict(call_results=[dict(tool="show", result=result)]))
+
+    grip = dict(
+        gap_then=54.71,
+        gap_now=54.64,
+        pad_travel=[0, 0, 0],
+        proposal_before_close=dict(approach="side", index=1, sku="Coke375", width_mm=57.0, pad_above_bottom_mm=128.9),
+    )
+    shelf = dict(name="aisle", level=2, origin=[0.75, 0.25, 0.5006])
+    sensors = dict(
+        operation_frame="map",
+        arm_fk={"right": dict(pad_xyz=[0.0, 0.0, 0.6079])},
+        navigation=dict(pose=[0.0, 0.0, 0.0], shelf_map=dict(shelves=[shelf])),
+    )
+    history = [show("right_wrist"), show("front"), show("right_wrist")]
+    row = dict(code='robo.show(camera="right_wrist",box_xyxy=[100,120,240,290])', feedback="show ok")
+    bound = dict(code="seen = " + row["code"], feedback=row["feedback"])
+    ctx = dict(unchanged_observations=3, since_close_mm=dict(right=grip), recent=[row, bound, row])
+    payload = dict(sensors=sensors, episode_context=ctx, task=dict(sku="Coke375"))
+    assert not _repeated_evidence(payload, history[:2])
+    note = _repeated_evidence(payload, history)["text"]
+    assert "right_wrist" in note and "54.64" in note and "57" in note
+    assert "479.0" in note and "-21.6" in note and "hypothesis" in note
+    assert "robo." not in note and "held" not in note
+    assert "small motion" in note
+    grip["pad_travel"] = [1.0, 0.0, 389.8]
+    raised = _repeated_evidence(payload, history)["text"]
+    assert "right pad Z change since closing +389.8 mm" in raised
+    assert "small motion" not in raised and "held" not in raised and "robo." not in raised
+    assert "54.64" in raised and "hypothesis" in raised
+    assert _motion_echo(payload, history) == [dict(feedback="show ok"), bound, dict(feedback="show ok")]
+    assert all("code" in r for r in ctx["recent"])
+    sensors["navigation"]["pose"] = None
+    assert "479.0" not in _repeated_evidence(payload, history)["text"]
+    ctx["unchanged_observations"] = 1
+    assert not _repeated_evidence(payload, history)
+    assert _motion_echo(payload, history) == ctx["recent"]
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("error", [None, dict(type="ValueError", message="invalid call")])
+def test_measurement_note_preserves_printed_and_exception_rows_without_tools(closed, error):
+    from examples.hei_rebot.restocking.context import measurement_note
+
+    feedback = dict(stdout="need floor carton\n", exception=error, call_results=[])
+    history = [dict(code="print('need floor carton')", feedback=feedback)]
+    prior = Decisions.prior(history)
+    expected = [dict(printed=feedback["stdout"])]
+    if error:
+        expected.append(dict(code=history[0]["code"], exception=str(error)))
+    data = dict(
+        task=dict(task="restock", sku="Coke375"),
+        sensors=dict(operation_frame="map", navigation=dict(pose=[0, 0, 0]), cameras=dict(front={}), gripper_gap_mm={}),
+        prior=prior,
+        episode_context=dict(
+            since_close_mm=dict(right={}) if closed else {},
+            unchanged_observations=0,
+            last_reach_mm=None,
+            exploration=dict(views=[], findings=[]),
+        ),
+    )
+    assert measurement_note(data, history) is None
+    assert prior == expected
+
+
+def test_lift_after_close_compares_actual_travel_and_conditional_geometry():
+    from examples.hei_rebot.restocking.context import _lift_after_close
+
+    grip = dict(
+        gap_then=54.71,
+        gap_now=54.17,
+        pad_travel=[-32.3, 305.1, 67.6],
+        proposal_before_close=dict(index=1, approach="side", width_mm=57.0, pad_above_bottom_mm=128.9),
+    )
+    ctx = dict(since_close_mm=dict(right=grip))
+    sensors = dict(
+        operation_frame="map",
+        arm_fk={"right": dict(pad_xyz=[0.0, 0.0, 0.6079])},
+        navigation=dict(pose=[0.0, 0.0, 0.0], shelf_map=dict(shelves=[])),
+    )
+    tracking = dict(source="lift_encoder_mm", requested=[69.25], measured=[64.94])
+    call = dict(tool="set_lift", result=dict(tracking=tracking, status="moved"))
+    data = dict(sensors=sensors, robot=dict(measured=[-104.29]), episode_context=ctx, prior=[call])
+    note = _lift_after_close(data)
+    assert "67.6" in note and "54.17" in note and "57" in note and "479.0" in note and "hypothesis" in note
+    assert "-700 to 0" in note and "+69.2" in note and "+64.9" in note and "-104.3" in note
+    assert "robo." not in note and "held" not in note
+    call["result"].update(status="execution_failed", reason="invalid_lift_height")
+    tracking["measured"] = [0.0]
+    assert "invalid_lift_height" in _lift_after_close(data)
+    call["result"]["tracking"] = None
+    assert not _lift_after_close(data)
+    call["result"]["tracking"] = tracking
+    data["prior"] = [dict(omitted_call_results=2), call]
+    assert "Last lift requested" in _lift_after_close(data)
+    data["prior"].append(dict(code="bad()", exception="unknown function"))
+    assert not _lift_after_close(data)
+    data["prior"] = [call, dict(tool="image")]
+    assert not _lift_after_close(data)
+    data["prior"] = [call]
+    ctx["since_close_mm"].clear()
+    assert not _lift_after_close(data)
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.03, 0.055, None])
+def test_lift_receipt_does_not_suggest_release_when_no_arm_has_measured_clearance(gap):
+    from examples.hei_rebot.restocking.context import _lift_after_close
+
+    grips = {"left": dict(gap_then=30.08, gap_now=gap, pad_travel=[0.0, 0.0, -489.0])}
+    tracking = dict(source="lift_encoder_mm", requested=[-500.0], measured=[-497.5])
+    data = dict(
+        episode_context=dict(since_close_mm=grips),
+        robot=dict(measured=[-597.5]),
+        sensors=dict(operation_frame="map"),
+        prior=[dict(tool="set_lift", result=dict(status="moved", tracking=tracking))],
+    )
+    note = _lift_after_close(data)
+    assert "measured -497.5 mm" in note and "left pad Z change since closing -489.0 mm" in note
+    assert "releasing" not in note and "advance the restocking order" not in note
+    grips["right"] = dict(gap_then=51.0, gap_now=50.1, pad_travel=None)
+    assert "releasing" in _lift_after_close(data)
+    tracking["measured"] = None
+    assert not _lift_after_close(data)
+
+
+def test_arm_choice_is_tied_to_the_executed_candidate_and_never_inferred_from_rank():
+    from examples.hei_rebot.restocking.context import EpisodeContext, measurement_note
+
+    ctx = EpisodeContext()
+    robot = dict(ticks=10, measured=[0], target=[0])
+    sensors = dict(
+        base_from_start_m_rad=None,
+        arm_fk={a: dict(pad_xyz=[0.1, 0.2, 0.3]) for a in ("left", "right")},
+        gripper_gap_mm={a: dict(measured=54.0, target=0.0) for a in ("left", "right")},
+    )
+
+    def cell(*calls):
+        turn = dict(
+            code="options=robo.propose_grasps()" if calls and calls[0]["tool"] == "propose_grasps" else "pass",
+            feedback=dict(exception=None, call_results=list(calls)),
+        )
+        ctx.record(turn)
+        return turn, ctx.observe(["f", "l", "r"], robot, sensors)
+
+    ctx.observe(["f", "l", "r"], robot, sensors)
+    g = propose_grasps("Coke375", [0.1, 0.2, 0.05], approach="side")["candidates"][0]
+    g = dict(g, nominal_ik_arms=["right"], closing_axis=[0, 1, 0])
+    a = dict(g, nominal_ik_arms=[], xyz=[0, 0, 0])
+    call = dict(
+        tool="propose_grasps",
+        arguments=dict(sku="Coke375", bottom_xyz=[0.1, 0.2, 0.05]),
+        result=dict(status="completed", candidates=[a, g]),
+    )
+    turn, state = cell(call)
+    msg = measurement_note(
+        dict(sensors=sensors, episode_context=state, prior=[call], task=dict(sku="Coke375")), [turn]
+    )["text"]
+    assert 'options["candidates"][0] neither arm' in msg
+    assert 'options["candidates"][1] right' in msg
+    assert "right gap 54" in msg
+    for candidate, expected in ((a, "neither arm"), (g, "right")):
+        single = dict(call, result=dict(status="completed", candidates=[candidate]))
+        note = measurement_note(
+            dict(sensors=sensors, episode_context=state, prior=[single], task=dict(sku="Coke375")),
+            [dict(turn, feedback=dict(exception=None, call_results=[single]))],
+        )["text"]
+        assert f'options["candidates"][0] {expected}' in note
+        assert "Package" in note and "IK" in note
+        assert ("Changing the base or lift" in note) == (candidate is a)
+    pose = dict(
+        tool="move_pose",
+        arguments=dict(arm="right", xyz=g["xyz"], quaternion_xyzw=g["quaternion_xyzw"]),
+        result=dict(status="moved", executed_steps=1),
+    )
+    close = dict(tool="set_gripper", arguments=dict(arm="right", gripper=1), result=dict(status="moved"))
+    opening = dict(close, arguments=dict(arm="right", gripper=-1))
+    cell(pose)
+    _, state = cell(close)
+    chosen = state["since_close_mm"]["right"]["proposal_before_close"]
+    assert chosen["turn"] == 1 and chosen["arm"] == "right" and chosen["index"] == 1
+    assert chosen["contact_xyz"] == g["contact_xyz"]
+    assert chosen["pad_above_bottom_mm"] == round((g["xyz"][2] - 0.05) * 1000, 1)
+    cell(opening)
+    wrong = dict(pose, arguments=dict(pose["arguments"], quaternion_xyzw=[0, 0, 0, 1]))
+    for invalid in (
+        wrong,
+        dict(pose, result=dict(status="execution_failed")),
+        dict(pose, arguments=dict(pose["arguments"], xyz=g["pre_xyz"])),
+    ):
+        cell(call, invalid)
+        _, state = cell(close)
+        assert "proposal_before_close" not in state["since_close_mm"]["right"]
+        cell(opening)
+    cell(call, pose)
+    cell(dict(tool="move_base", arguments={}, result=dict(status="moved")))
+    assert "proposal_before_close" not in cell(close)[1]["since_close_mm"]["right"]
+
+
+def test_grasp_approach_is_distinct_from_insertion_for_the_explicitly_commanded_candidate():
+    from examples.hei_rebot.restocking.context import _approach_note
+
+    def turn(tool, result=None, **arguments):
+        call = dict(tool=tool, arguments=arguments, result=result or dict(status="moved"))
+        return dict(feedback=dict(call_results=[call]))
+
+    q = [0, 1, 0, 0]
+    pre = [0.24, -0.42, 0.32]
+    g = dict(
+        pre_xyz=pre,
+        xyz=[0.24, -0.42, 0.255],
+        contact_xyz=[0.24, -0.42, 0.205],
+        quaternion_xyzw=q,
+        approach="side",
+        width_m=0.057,
+    )
+    alt = dict(g, quaternion_xyzw=[1, 0, 0, 0], contact_xyz=[0.1, 0.2, 0.3])
+    proposal = turn("propose_grasps", dict(candidates=[alt, g]))
+    approach = turn("move_pose", arm="left", xyz=pre, quaternion_xyzw=q)
+    opening = turn("set_gripper", arm="left", gripper=-1)
+    history = [proposal, approach, opening]
+    sensors = dict(
+        operation_frame="map",
+        navigation=dict(pose=[0, 0, 0]),
+        arm_fk=dict(left=dict(pad_xyz=[0.239, -0.42, 0.32])),
+        gripper_gap_mm=dict(left=dict(measured=72.0, target=72.0)),
+    )
+    payload = dict(sensors=sensors)
+    before = deepcopy(history)
+    text = _approach_note(payload, history)
+    assert "left" in text and "pre_xyz" in text and "65.0 mm" in text
+    assert "[1.0, 0.0, -65.0]" in text and "contact_xyz is [0.24, -0.42, 0.205]" in text
+    assert "robo." not in text and history == before
+    assert not _approach_note(payload, [proposal])
+    assert not _approach_note(payload, [turn("propose_grasps", dict(candidates=[g, g])), approach])
+    assert not _approach_note(payload, [proposal, turn("move_pose", arm="left", xyz=pre)])
+    for action in [
+        turn("move_pose", arm="left", xyz=g["xyz"], quaternion_xyzw=q),
+        turn("find_object"),
+        turn("move_base"),
+        turn("set_lift"),
+        turn("navigate"),
+        turn("move_delta"),
+        turn("propose_grasps", dict(candidates=[])),
+    ]:
+        assert not _approach_note(payload, [*history, action])
+    sensors["arm_fk"]["left"]["pad_xyz"] = g["xyz"]
+    assert not _approach_note(payload, history)
+    sensors["arm_fk"]["left"]["pad_xyz"] = pre
+    sensors["gripper_gap_mm"]["left"]["measured"] = 0
+    empty = _approach_note(payload, history)
+    assert "left encoder reads 0 mm" in empty and "side grasp spans 57 mm" in empty and "-1 opens" in empty
+    for gap in [0.03, 31.7, 56.99]:
+        sensors["gripper_gap_mm"]["left"]["measured"] = gap
+        narrow = _approach_note(payload, history)
+        assert f"left encoder reads {gap} mm" in narrow and "side grasp spans 57 mm" in narrow
+        assert f"{max(0, gap - 0.055):g} mm nominal clearance" in narrow
+        assert "contact_xyz is [0.24, -0.42, 0.205]" in narrow and "65.0 mm" in narrow
+        assert "robo." not in narrow and "pads have met" not in narrow
+    sensors["gripper_gap_mm"]["left"]["measured"] = None
+    unknown = _approach_note(payload, history)
+    assert "opening is unavailable" in unknown and "smaller than" not in unknown
+    sensors["gripper_gap_mm"]["left"]["measured"] = 57.0
+    narrow = _approach_note(payload, history)
+    assert "56.945 mm nominal clearance" in narrow and "smaller than" in narrow
+    assert "Closing here" not in narrow
+    sensors["gripper_gap_mm"]["left"]["measured"] = 57.06
+    assert "smaller than" not in _approach_note(payload, history)
+    sensors["gripper_gap_mm"]["left"]["measured"] = 72
+    sensors["navigation"]["pose"] = None
+    assert not _approach_note(payload, history)
+
+
+def test_repeated_front_fits_keep_sensor_estimates_and_report_vertical_reach_without_selecting():
+    from examples.hei_rebot.restocking.context import measurement_note
+
+    bottle = dict(bottom_xyz=[0.256, -0.7103, 0.0088], pixel_xy=[357, 376], support_hint="possible_floor_carton")
+    hit = dict(camera="front", query="Coke375", objects=[bottle], capture_tick=123)
+    call = dict(tool="find_object", result=hit)
+    turn = dict(code='h = robo.find_object(query="Coke375")', feedback=dict(call_results=[call], exception=None))
+    data = dict(
+        task=dict(task="restock", sku="Coke375", package_height_m=0.21),
+        robot=dict(ticks=123),
+        sensors=dict(
+            operation_frame="map",
+            gripper_gap_mm={},
+            navigation=dict(pose=[0, 0, 0]),
+            cameras=dict(front={}),
+            arm_fk=dict(left=dict(mount_xyz=[0.531, -0.1822, 0.36]), right=dict(mount_xyz=[0.071, -0.1821, 0.36])),
+        ),
+        prior=[call],
+        episode_context=dict(
+            last_reach_mm=None,
+            since_close_mm={},
+            unchanged_observations=2,
+            exploration=dict(views=[], findings=[]),
+        ),
+    )
+    text = measurement_note(data, [turn, turn])["text"]
+    assert "Both horizontal distances exceed" in text
+    assert "already returned 1" in text and "[0.256, -0.7103, 0.0088]" in text
+    assert 'h["objects"][0]["bottom_xyz"]' in text
+    assert "robo.move_base(" not in text and "robo.move_pose(" not in text
+    data["sensors"]["arm_fk"]["right"]["mount_xyz"][1] -= 0.05
+    assert "Both horizontal distances exceed" not in measurement_note(data, [turn, turn])["text"]
+    data["robot"]["ticks"] += 1
+    assert "already returned" not in measurement_note(data, [turn, turn])["text"]
+
+
 def test_find_object_compares_cap_heights_only_to_prior_floor_fits_for_the_order():
     from examples.hei_rebot.restocking.context import measurement_note
 
@@ -1093,26 +2481,35 @@ def test_find_object_compares_cap_heights_only_to_prior_floor_fits_for_the_order
     assert measurement_note(payload, history) is None
     findings.extend([base, base.copy()])
     text = measurement_note(payload, history)["text"]
-    assert "Box 1: top Z 322.9" in text and "Box 2: top Z 323.2" in text
+    assert "objects[0] top Z 322.9" in text and "objects[1] top Z 323.2" in text
     assert "[314.5]" in text and "[314.8]" in text and "If" in text
     assert "robo." not in text and "1.5L" not in text
+    result["objects"].insert(0, dict(support_hint="unknown", bottom_xyz=None))
+    sparse = measurement_note(payload, history)["text"]
+    assert "objects[0]" not in sparse
+    assert "objects[1] top Z 322.9" in sparse and "objects[2] top Z 323.2" in sparse
     result["query"] = "other"
     assert measurement_note(payload, history) is None
     result.update(query="Coke375", objects=[fitted, base])
     assert measurement_note(payload, history) is None
     result["objects"] = [dict(support_hint="unknown", bottom_xyz=None)]
     assert measurement_note(payload, history) is None
+    result["objects"] = [dict(fitted, label="x" * 41000)]
+    history[0]["feedback"]["call_results"] = [prior[0], dict(tool="image", result={})]
+    payload["prior"] = Decisions.prior(history)
+    assert payload["prior"][0]["result"]["objects"]["_omitted"] is True
+    assert measurement_note(payload, history) is None
 
 
 def test_closed_hand_surface_note_uses_measured_pad_distance_without_guessing_a_cap():
     from examples.hei_rebot.restocking.context import measurement_note
 
-    call = dict(tool="pixel_to_world", result=dict(world_xyz=[0.34, 0.27, 0.70], pixel_xy=[450, 250]))
+    call = dict(tool="pixel_to_world", result=dict(world_xyz=[0.34, 0.27, 0.70], pixel_xy=[450, 250], capture_tick=42))
     history = [dict(feedback=dict(call_results=[call]))]
     gap = dict(measured=30.2, target=0)
     sensors = dict(gripper_gap_mm=dict(left=gap), arm_fk=dict(left=dict(pad_xyz=[0.34, 0.24, 0.66])))
     context = dict(last_reach_mm=None, since_close_mm=dict(left=dict(gap_now=30.2)), exploration=dict(findings=[]))
-    payload = dict(prior=[call], episode_context=context, sensors=sensors)
+    payload = dict(prior=[call], robot=dict(ticks=42), episode_context=context, sensors=sensors)
     text = measurement_note(payload, history)["text"]
     assert "[450, 250]" in text and "50 mm from the left pad" in text and "700 mm" in text
     assert "bottle top" not in text and "robo." not in text
@@ -1137,7 +2534,7 @@ def test_zero_command_and_missing_odometry_are_distinct():
     sim.move_base = missing
     result = agent.execute("robo.move_base(dx=0.1)")["call_results"][0]["result"]
     assert result["tracking"]["measured"] is result["tracking"]["error"] is None
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
 
 
 def test_teacher_notes_preserve_only_the_current_public_preamble_and_usage(tmp_path):
@@ -1241,6 +2638,55 @@ def test_search_evidence_survives_revisit_and_is_independent_of_model_notes():
     assert "last_search" not in first["episode_context"]["exploration"]["views"][-1]
 
 
+@pytest.mark.parametrize(("first", "revisit", "bearing"), [(20, 16, 45), (340, 344, 315)])
+def test_same_heading_bucket_preserves_earlier_edge_coverage(first, revisit, bearing):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+
+    ctx = EpisodeContext()
+    sensors = dict(operation_frame="map", cameras=dict(front=dict(fov_deg=[54.81, 42.5])))
+
+    def sample(yaw, *, height=0, commit=True):
+        sensors["navigation"] = dict(pose=[0, 0, np.deg2rad(yaw)])
+        robot = dict(ticks=ctx.turn, measured=[0] * 17 + [height], target=[0] * 18)
+        state = ctx.observe([], robot, sensors)
+        if commit:
+            ctx.record(dict(code="robo.state()", feedback=dict(exception=None, call_results=[])))
+        return state["exploration"]
+
+    sample(first, commit=False)
+    assert bearing in sample(revisit, commit=False)["unseen_bearings_deg"]
+    assert bearing not in sample(first)["unseen_bearings_deg"]
+    sample(180)
+    state = sample(revisit)
+    assert len(state["views"]) == 2
+    assert state["views"][-1]["yaw_deg"] == revisit
+    assert state["views"][-1]["observations"] == 2
+    assert bearing not in state["unseen_bearings_deg"]
+    assert bearing not in sample(180)["unseen_bearings_deg"]
+    assert bearing in sample(revisit, height=-150)["unseen_bearings_deg"]
+
+
+def test_map_view_uses_measured_optical_direction_without_changing_chassis_heading():
+    from examples.hei_rebot.restocking.context import EpisodeContext
+
+    ctx = EpisodeContext()
+    robot = dict(ticks=1, measured=[0] * 18, target=[0] * 18)
+    front = dict(fov_deg=[54.81, 42.5], floor_view=dict(forward_xy=[0, 1]))
+    sensors = dict(operation_frame="map", cameras=dict(front=front), navigation=dict(pose=[0, 0, 0]))
+    state = ctx.observe([], robot, sensors)["exploration"]
+    assert state["views"][-1]["yaw_deg"] == 0
+    assert state["unseen_bearings_deg"] == [0, 45, 135, 180, 225, 270, 315]
+    ctx.record(dict(code="robo.state()", feedback=dict(exception=None, call_results=[])))
+
+    # A vertical optical axis has no map heading and cannot claim new azimuth coverage.
+    front["floor_view"]["forward_xy"] = None
+    assert ctx.observe([], robot, sensors)["exploration"]["unseen_bearings_deg"] is None
+    ctx.record(dict(code="robo.state()", feedback=dict(exception=None, call_results=[])))
+    front["floor_view"]["forward_xy"] = [-1, 0]
+    state = ctx.observe([], robot, sensors)["exploration"]
+    assert state["unseen_bearings_deg"] == [0, 45, 135, 225, 270, 315]
+
+
 def test_view_revisits_use_measured_heading_and_height_and_are_independent_of_ari_counts():
     from examples.hei_rebot.restocking.context import EpisodeContext
 
@@ -1306,9 +2752,9 @@ def test_state_only_feedback_explains_the_current_reading_without_choosing_an_ac
     from examples.hei_rebot.restocking.samples import _student_payload
 
     agent = Agent(Inputs())
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
     assert agent.execute("s = robo.state()")["exception"] is None
-    body = agent.request()
+    body = fixture_observation(agent)
     blocks = body["messages"][1]["content"]
     assert blocks[-1]["type"] == "text"
     text = blocks[-1]["text"]
@@ -1324,9 +2770,9 @@ def test_state_only_feedback_explains_the_current_reading_without_choosing_an_ac
 
     receipt = agent.execute("robo.state()\nprint(robo.get_planogram())")
     assert receipt["exception"] is None
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
     assert agent.execute("robo.state()\nrobo.get_planogram(side=1)")["exception"]
-    assert agent.request()["messages"][1]["content"][-1]["type"] == "image"
+    assert fixture_observation(agent)["messages"][1]["content"][-1]["type"] == "image"
 
 
 def test_repeated_front_evidence_uses_the_streak_and_the_same_six_cells_as_sft(front_rgbd):
@@ -1336,13 +2782,13 @@ def test_repeated_front_evidence_uses_the_streak_and_the_same_six_cells_as_sft(f
         return dict(prompt=prompt, outlines=[[[0, 0], [1, 2], [2, 0]]])
 
     agent = Agent(front_rgbd, segment=candidates)
-    agent.request()
+    fixture_observation(agent)
     search = 'robo.find_object(query="Coke375", camera="front")'
     crop = 'robo.show(camera="front", box_xyxy=[1, 0, 6, 5])'
 
     def submit(code):
         assert not agent.execute(code)["exception"]
-        body = agent.request()
+        body = fixture_observation(agent)
         _student_payload(body, agent.bridge.student.order, agent.history[-6:])
         return body["messages"][1]["content"][-1]
 
@@ -1418,6 +2864,29 @@ def test_sparse_render_noise_does_not_erase_a_repeat_or_accumulate_as_drift():
     assert count(png(image), png(np.full_like(image, 101))) == 0
 
 
+def test_gripper_roundoff_does_not_erase_repeats_or_swallow_drift_and_changed_targets():
+    from examples.hei_rebot.restocking.context import EpisodeContext
+
+    context = EpisodeContext()
+    robot = dict(ticks=0, measured=[0.0] * 18, target=[0.0] * 18)
+
+    def count(gap):
+        robot["ticks"] += 4000
+        robot["measured"][13] = gap
+        state = context.observe(["f", "l", "r"], robot, dict(base_from_start_m_rad=None, gripper_gap_mm={}))
+        context.record(dict(code="robo.state()", feedback=dict(call_results=[], exception=None)))
+        assert robot["measured"][13] == gap
+        return state["unchanged_observations"]
+
+    assert count(-0.0035) == 0
+    assert count(-0.0035 + 5.51e-17) == 1
+    assert count(-0.0035 - 1.5e-16) == 2
+    assert count(-0.0035 - 3e-16) == 0  # Compare to the start of the streak.
+    robot["target"][13] = 1e-17
+    assert count(-0.0035 - 3e-16) == 0
+    assert count(-0.003501) == 0
+
+
 def test_motion_resets_call_counter_even_if_view_and_motors_stay_identical():
     sim = Inputs()
     sim.move_base = lambda **kw: dict(status="execution_failed", reason="no tracking", executed_steps=0)
@@ -1484,14 +2953,30 @@ def test_empty_sku_hint_is_distinct_from_a_failed_service_or_malformed_outline()
     assert agent.bridge.call("pixel_to_world", {"pixel_xy": [0, 0]})["reason"] == "no_depth"
 
 
-def test_teacher_keeps_private_measurements_and_references():
+def test_teacher_measurements_are_only_available_for_offline_replay():
     agent = Agent(Inputs(), privileged=True)
-    _, data = observe(agent)
-    assert "depth_sources" not in data
-    assert data["robot"]["restock"]["object_mm"] == Inputs.secret
+    with pytest.raises(ValueError, match="offline"):
+        agent.request()
     assert {"recall", "tune_segment", "execute_segment"} <= set(agent.cells.tools)
-    assert agent.bridge.call("state", {})["restock"] == data["robot"]["restock"]
-    assert {"segment", "locate"} <= set(agent.cells.tools)
+    assert agent.bridge.call("state", {})["restock"]["object_mm"] == Inputs.secret
+
+
+def test_expired_image_explains_same_cell_usage_without_substituting_the_new_frame(front_rgbd):
+    agent = Agent(front_rgbd)
+    observe(agent)
+    agent.execute('old = robo.image(camera="front")')
+    observe(agent)
+    query = 'robo.pixel_to_world(pixel_xy=[0,0],frame_id=old["frame_id"])'
+    failure = agent.execute(query)
+    assert not failure["call_results"]
+    message = failure["exception"]["message"]
+    assert "expired" in message and "same cell" in message
+    _, data = observe(agent)
+    assert "same cell" in data["prior"][-1]["exception"]
+    retry = agent.execute('old = robo.image(camera="front")\n' + query)
+    assert not retry["exception"]
+    first, second = retry["call_results"]
+    assert first["result"]["frame_id"] == second["result"]["frame_id"]
 
 
 def test_student_frame_survives_inference_delay_but_not_movement():
@@ -1557,7 +3042,7 @@ def test_capture_rejects_mixed_sources_and_wrong_tick():
 
     source, tick = "rgbd", sim.ticks
     agent = Agent(sim, capture=capture)
-    agent.request()
+    fixture_observation(agent)
     source = "predicted"
     assert "source" in agent.execute("robo.image()")["exception"]["message"]
     source, tick = "rgbd", sim.ticks - 1
@@ -1581,10 +3066,10 @@ def test_pixel_tilt_includes_zero_and_round_trips_into_training_without_prior_fi
         )
 
     agent = Agent(sim, capture=capture)
-    agent.request()
+    fixture_observation(agent)
     call = agent.execute("robo.pixel_to_world(pixel_xy=[7,7])")["call_results"][0]
     assert call["result"]["surface_tilt_deg"] == 0
-    body = agent.request()
+    body = fixture_observation(agent)
     note = body["messages"][1]["content"][-1]["text"]
     assert "pixel [7, 7] = 0" in note and "90 means vertical" in note
     _student_payload(body, agent.bridge.student.order, agent.history)
@@ -1600,7 +3085,7 @@ def test_training_receipt_must_match_exposure_and_cannot_invent_missing_depth():
     from examples.hei_rebot.restocking.samples import _check_measurement
 
     agent = Agent(Inputs())
-    agent.request()
+    fixture_observation(agent)
     args = {"pixel_xy": [3, 2]}
     point = agent.bridge.call("pixel_to_world", args)
     report = dict(steps=250, depth_sources={"front": "none"})
@@ -1626,7 +3111,7 @@ def test_training_rejects_hidden_target_in_a_nested_candidate():
         return dict(prompt=prompt, outlines=[[[0, 0], [1, 2], [2, 0]]])
 
     agent = Agent(Inputs(), segment=candidates)
-    agent.request()
+    fixture_observation(agent)
     result = agent.execute('b=robo.find_object(query="Coke375")')
     call = result["call_results"][0]
     report = dict(steps=250, depth_sources={"front": "none"})
@@ -1673,7 +3158,7 @@ def test_export_rejects_non_motor_data_inside_public_channels(bad):
     from examples.hei_rebot.restocking.samples import _student_payload
 
     agent = Agent(Inputs())
-    body = agent.request()
+    body = fixture_observation(agent)
     block = body["messages"][1]["content"][0]
     data = json.loads(block["text"])
     data["robot"]["measured"] = bad
@@ -1700,181 +3185,660 @@ def test_tool_measurements_survive_the_next_request():
     assert after["result"]["objects"][0]["box_xyxy"] == [19, 10, 42, 35]
 
 
-def test_export_keeps_student_inputs_and_rejects_privileged_data(tmp_path, front_rgbd):
-    from examples.hei_rebot.evaluation.order import CHECKS
-    from examples.hei_rebot.restocking.samples import export_verified
+def test_bearing_reminder_only_reports_recent_same_place_revisits_in_map_coordinates():
+    from examples.hei_rebot.restocking.context import EpisodeContext
 
-    agent = Agent(front_rgbd)
-    body = agent.request()
-    code = 'p=robo.get_planogram()\nh=robo.recall(segment="insert")\nrobo.finish(status="success",summary="Released")'
-    checks = dict.fromkeys(CHECKS, True)
-    matched = "hei_object_stock_Coke375_18"
-    report = dict(
-        controller="astra_student_tools",
-        depth_sources=agent.bridge.views.depth_sources.copy(),
-        privileged=False,
-        grasp_assist=False,
-        success=True,
-        physical_success=True,
-        steps=250,
-        ledger_steps=250,
-        cells=1,
-        claim="success",
-        scoring="order",
-        episode=Inputs.episode,
-        elapsed_s=0.5000000000000003,
-        checks=checks,
-        order=agent.bridge.student.order,
-        planogram=agent.bridge.student.plan,
-        order_score=dict(
-            success=True,
-            samples=250,
-            checks=checks,
-            matched_object=matched,
-            supported_objects=[matched],
-            max_quantity=1,
-        ),
+    context = EpisodeContext()
+    robot = dict(ticks=0, measured=[0.0] * 18, target=[0.0] * 18)
+    sensors = dict(operation_frame="map", cameras=dict(front=dict(fov_deg=[65, 50])), gripper_gap_mm={})
+
+    def visit(deg, *, x=0, lift=0, commit=True, held=False):
+        robot["measured"][-1] = lift
+        sensors["navigation"] = dict(pose=None if deg is None else [x, 0, np.deg2rad(deg)])
+        state = context.observe([], robot, sensors)
+        if held:
+            state["since_close_mm"] = {"left": {}}
+        note = context.bearing_note(dict(task=dict(task="restock"), sensors=sensors, episode_context=state))
+        if commit:
+            context.record(dict(code="robo.state()", feedback=dict(call_results=[], exception=None)))
+        return note and note["text"]
+
+    assert not visit(0)
+    assert not visit(90)
+    assert not visit(90)
+    note = visit(0, commit=False)
+    assert "headings in degrees were [0.0, 90.0, 0.0]" in note
+    assert "[45, 135, 180, 225, 270, 315]" in note and "[0.785, 2.356, 3.142, -2.356, -1.571, -0.785]" in note
+    assert "robo." not in note
+    assert not visit(0, commit=False, held=True)
+    assert visit(0) == note
+    assert not visit(90, lift=-120)
+    assert not visit(0, x=0.3)
+    assert not visit(None)
+    assert not visit(90)
+    assert not visit(0)
+
+
+def _search_observation(ctx, tick, height, pose=(0, 0, 0)):
+    from examples.hei_rebot.perception.camera import png
+
+    robot = dict(ticks=tick, measured=[0.0] * 17 + [height], target=[0.0] * 18)
+    sensors = dict(operation_frame="map", navigation=dict(pose=pose), cameras={"front": dict(fov_deg=[60, 45])})
+    photo = png(np.zeros((6, 8, 3), dtype=np.uint8))
+    return dict(
+        episode_context=ctx.observe([photo] * 3, robot, sensors),
+        task=dict(task="restock", sku="Coke375"),
+        sensors=sensors,
+        robot=robot,
     )
-    calls = [
-        dict(tool="get_planogram", arguments={}, result=report["planogram"]),
-        dict(tool="recall", result=None),
-        dict(tool="finish", arguments=dict(status="success", summary="Released"), result=dict(status="finished")),
-    ]
-    turn = dict(code=code, feedback=dict(exception=None, call_results=calls))
-    source = tmp_path / "astra" / "0001"
-    source.mkdir(parents=True)
-    meta = dict(model="gpt-6.3-astra", reasoning_effort="medium", returncode=0)
-    (source / "metadata.json").write_text(json.dumps(meta))
-    (source / "response.txt").write_text(json.dumps(dict(code=code)))
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    (tmp_path / "report.json").write_text(json.dumps(report))
-    requests = tmp_path / "requests.jsonl"
-    requests.write_text(json.dumps(Agent(Inputs(), privileged=True).request()))
-    with pytest.raises(ValueError, match="public"):
-        export_verified(tmp_path)
-    assert not (tmp_path / "sft.jsonl").exists()
-    for patch in (
-        {"sensors": {"slot_xyz_m": [0.53, -0.14, 0.6]}},
-        {"task": "Move Coke375 from floor carton row 1, column 1 to world XY [0.535, 0.13]"},
-        {"task": dict(report["order"], source_index=0)},
-        {"slot_mm": [535, 130, 605]},
-        {"reviewed_notes": "hidden pose"},
-        {"depth_sources": {"front": "sim_rgbd"}},
-        {"depth_sources": dict.fromkeys(CAMERAS, "hidden pose")},
-    ):
-        stale = deepcopy(body)
-        text = stale["messages"][1]["content"][0]
-        text["text"] = json.dumps(json.loads(text["text"]) | patch)
-        requests.write_text(json.dumps(stale))
-        with pytest.raises(ValueError, match="public"):
-            export_verified(tmp_path)
-    stale = deepcopy(body)
-    stale["messages"][0]["content"] += "\nUse the designated bottle at row 1."
-    requests.write_text(json.dumps(stale))
-    with pytest.raises(ValueError, match="public"):
-        export_verified(tmp_path)
-    stale = deepcopy(body)
-    text = stale["messages"][1]["content"][0]
-    payload = json.loads(text["text"])
-    payload["prior"] = [dict(tool="recall", result=dict(pads=2, speed_scale=1.0))]
-    text["text"] = json.dumps(payload)
-    requests.write_text(json.dumps(stale))
-    with pytest.raises(ValueError, match="prior"):
-        export_verified(tmp_path)
-    stale = deepcopy(body)
-    text = stale["messages"][1]["content"][0]
-    payload = json.loads(text["text"])
-    payload["episode_context"]["planogram"] = report["planogram"]
-    text["text"] = json.dumps(payload)
-    requests.write_text(json.dumps(stale))
-    with pytest.raises(ValueError, match="episode context"):
-        export_verified(tmp_path)
-    requests.write_text(json.dumps(body))
-    calls[-1]["arguments"]["status"] = "stuck"
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    with pytest.raises(ValueError, match="finish"):
-        export_verified(tmp_path)
-    calls[-1]["arguments"]["status"] = "success"
-    calls.insert(
-        1,
+
+
+def _search_result(ctx, tick, xyz=None):
+    result = dict(
+        hint_only=True,
+        query="Coke375",
+        camera="front",
+        frame_id=ctx.turn * 3 + 1,
+        capture_tick=tick,
+        objects=[dict(bottom_xyz=xyz, pixel_xy=[1, 1], support_hint="possible_floor_carton")],
+    )
+    ctx.record(
         dict(
-            tool="segment",
-            arguments={"query": "Coke375"},
-            result=dict(
-                query="Coke375",
-                camera="front",
-                source="SAM 3.1",
-                hint_only=True,
-                instances=[dict(box_xyxy=[1, 1, 3, 3], pixel_xy=[2, 2], polygon_xy=[], object_mm=[1, 2, 3])],
-            ),
-        ),
+            code='robo.find_object(query="Coke375")',
+            feedback=dict(call_results=[dict(tool="find_object", result=result)], exception=None),
+        )
     )
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    with pytest.raises(ValueError, match="privileged"):
-        export_verified(tmp_path)
-    calls.pop(1)
-    point = agent.bridge.call("pixel_to_world", {"pixel_xy": [0, 0]})
-    calls.insert(1, dict(tool="pixel_to_world", arguments={"pixel_xy": [0, 0]}, result=dict(point, slot_xyz=[0, 1, 2])))
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    with pytest.raises(ValueError, match="slot_xyz"):
-        export_verified(tmp_path)
-    calls.pop(1)
-    calls[0]["result"] = dict(report["planogram"], slot_xyz_m=[0.535, 0.13, 0.6])
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    with pytest.raises(ValueError, match="planogram"):
-        export_verified(tmp_path)
-    calls[0]["result"] = report["planogram"]
-    calls[1]["result"] = {"source": "default", "offset_xyz": [0, 0, 0]}
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    with pytest.raises(ValueError, match="trajectory"):
-        export_verified(tmp_path)
-    calls[1]["result"] = None
-    (tmp_path / "turns.json").write_text(json.dumps([turn]))
-    for patch in (
-        dict(scoring="designated"),
-        dict(elapsed_s=None),
-        dict(elapsed_s=0.25),
-        dict(elapsed_s=0.49995),
-        dict(order_score=dict(report["order_score"], samples=249)),
-        dict(order_score=dict(report["order_score"], checks=dict(checks, vacant=False))),
-        dict(order_score=dict(report["order_score"], matched_object="hei_object_stock_Coke375XL_18")),
-        dict(planogram=dict(report["planogram"], side="right")),
+
+
+def test_distinct_carton_fits_survive_one_grid_cell_and_repeated_searches():
+    from examples.hei_rebot.restocking.context import EpisodeContext, _bottle_offsets
+
+    ctx = EpisodeContext()
+    _search_observation(ctx, 10, -200)
+    points = [[0.076, 0.076, 0.009], [0.124, 0.124, 0.009]]
+    items = [
+        dict(bottom_xyz=xyz, pixel_xy=[i * 40 + 1, 1], support_hint="possible_floor_carton")
+        for i, xyz in enumerate(points)
+    ]
+    result = dict(hint_only=True, query="Coke375", camera="front", frame_id=1, capture_tick=10, objects=items)
+    call = dict(tool="find_object", result=result)
+    ctx.record(dict(code="pass", feedback=dict(call_results=[call, call], exception=None)))
+    payload = _search_observation(ctx, 11, -200)
+    payload["task"].update(package_height_m=0.21, max_diameter_mm=60)
+    found = payload["episode_context"]["exploration"]["findings"]
+    assert [f["bottom_xyz"] for f in found] == points
+    note = _bottle_offsets(payload, [dict(frame_id=4, world_xyz=[0.076, 0.076, 0.21])], [])["text"]
+    assert "[0] mm" in note and "[68] mm" in note
+    # A same-frame candidate must not hide an earlier, distinct bottle in the same carton.
+    current = dict(result, frame_id=4, objects=[dict(items[0], bottom_xyz=[0.176, 0.076, 0.009])])
+    point = dict(frame_id=4, world_xyz=[0.076, 0.076, 0.21])
+    note = _bottle_offsets(payload, [point], [dict(tool="find_object", result=current)])["text"]
+    assert "[0] mm" in note and "[68] mm" in note and "[100] mm" in note
+
+    # Crossing a grid boundary by 2 mm is not a third bottle.
+    _search_result(ctx, 11, [0.074, 0.076, 0.009])
+    after = _search_observation(ctx, 12, -200)["episode_context"]["exploration"]["findings"]
+    assert [(item["frame_id"], item["bottom_xyz"][0]) for item in after] == [(1, 0.124), (4, 0.074)]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_requery_of_one_exposure_replaces_its_candidate_list(empty):
+    from examples.hei_rebot.restocking.context import EpisodeContext, _low_fits
+
+    ctx = EpisodeContext()
+    _search_observation(ctx, 10, -200)
+
+    def fit(x, pixel):
+        return dict(bottom_xyz=[x, 0, 0.01], pixel_xy=[pixel, 100], support_hint="possible_floor_carton")
+
+    def search(sku, items):
+        result = dict(hint_only=True, camera="front", query=sku, frame_id=1, capture_tick=10, objects=items)
+        return dict(tool="find_object", result=result)
+
+    a, b = fit(0.15, 100), fit(0.35, 200)
+    unseen = dict(a, bottom_xyz=None, support_hint="unknown")
+    calls = [
+        search("Coke375", [a, b]),
+        search("other", [fit(0.6, 300)]),
+        search("Coke375", [] if empty else [b, unseen]),
+    ]
+    ctx.record(dict(code="pass", feedback=dict(call_results=calls, exception=None)))
+    payload = _search_observation(ctx, 11, -200)
+    assert [f["pixel_xy"] for f in _low_fits(payload)] == ([] if empty else [[200, 100]])
+    findings = payload["episode_context"]["exploration"]["findings"]
+    assert [f["query"] for f in findings] == (["other"] if empty else ["other", "Coke375", "Coke375"])
+
+
+@pytest.mark.parametrize("earlier", [True, False])
+def test_recaptured_bottom_never_changes_an_earlier_pixel_height(earlier):
+    from examples.hei_rebot.restocking.context import EpisodeContext, _surface_heights
+
+    ctx = EpisodeContext()
+    _search_observation(ctx, 42, -100)
+
+    def fit(frame, tick, z):
+        obj = dict(bottom_xyz=[0.1, 0, z], pixel_xy=[7, 7], support_hint="possible_floor_carton")
+        result = dict(hint_only=True, query="Coke375", camera="front", frame_id=frame, capture_tick=tick, objects=[obj])
+        return dict(tool="find_object", result=result)
+
+    def point(frame, tick):
+        return dict(
+            tool="pixel_to_world",
+            result=dict(camera="front", frame_id=frame, capture_tick=tick, pixel_xy=[7, 7], world_xyz=[0.1, 0, 0.2195]),
+        )
+
+    calls = [point(1, 42), dict(tool="image", result={}), fit(4, 46, 0.017)]
+    if earlier:
+        calls.insert(0, fit(1, 42, 0.009))
+    turn = dict(code="pass", feedback=dict(call_results=calls, exception=None))
+    ctx.record(turn)
+    payload = _search_observation(ctx, 46, -100)
+    payload["prior"] = calls
+    payload["task"].update(package_height_m=0.2105, max_diameter_mm=59)
+    note = _surface_heights(payload, [turn])
+    if earlier:
+        assert "210.5" in note["text"] and "202.5" not in note["text"]
+        assert "[9.0]" in note["text"] and "[17.0]" not in note["text"]
+    else:
+        assert note is None
+    calls.append(point(4, 46))
+    both = _surface_heights(payload, [turn])["text"]
+    assert "202.5" in both
+    if earlier:
+        assert "[210.5]" in both and both.index("[210.5]") < both.index("[202.5]")
+
+
+def test_surface_notes_respect_recapture_while_holding_and_label_mixed_frames():
+    from examples.hei_rebot.restocking.context import _surface_heights
+
+    def point(frame, tick, angle):
+        return dict(
+            tool="pixel_to_world",
+            result=dict(
+                frame_id=frame,
+                capture_tick=tick,
+                camera="front",
+                pixel_xy=[7, 7],
+                surface_tilt_deg=angle,
+                world_xyz=[0.1, 0.0, 0.3],
+            ),
+        )
+
+    calls = [point(1, 42, 0), dict(tool="image", result={}), point(4, 46, 45)]
+    history = [dict(feedback=dict(call_results=calls))]
+    payload = dict(
+        robot=dict(ticks=46),
+        sensors=dict(arm_fk={"right": dict(pad_xyz=[0, 0, 0.3])}),
+        prior=calls,
+        episode_context=dict(since_close_mm={"right": {}}, exploration=dict(findings=[])),
+    )
+    note = _surface_heights(payload, history)["text"]
+    assert "pixel [7, 7] = 0" not in note
+    assert "pixel [7, 7] = 45" in note and note.count("100 mm from") == 1
+    payload["robot"]["ticks"] = 47
+    assert _surface_heights(payload, history) is None
+    payload["episode_context"]["since_close_mm"].clear()
+    note = _surface_heights(payload, history)["text"]
+    assert "frame 1 tick 42" in note and "frame 4 tick 46" in note
+    assert "pixel [7, 7] = 0" in note and "pixel [7, 7] = 45" in note
+    # One old depth query followed by recapture is still old, even without a second depth query.
+    calls.pop()
+    note = _surface_heights(payload, history)["text"]
+    assert "front frame 1 tick 42" in note and "pixel [7, 7] = 0" in note
+    payload["task"] = dict(sku="Coke375", max_diameter_mm=59, package_height_m=0.2105)
+    payload["episode_context"]["exploration"]["findings"].append(
+        dict(query="Coke375", turn=1, frame_id=1, support_hint="possible_floor_carton", bottom_xyz=[0.1, 0, 0.05])
+    )
+    del calls[0]["result"]["surface_tilt_deg"]
+    note = _surface_heights(payload, history)["text"]
+    assert "front frame 1 tick 42" in note and "Measured surface Z" in note
+
+
+def test_two_search_cameras_after_wait_retain_their_capture_site():
+    from examples.hei_rebot.restocking.context import EpisodeContext
+
+    ctx = EpisodeContext()
+    _search_observation(ctx, 42, -100)
+    calls = []
+    for camera, frame, tick in (("right_wrist", 4, 44), ("front", 5, 46), ("left_wrist", 6, 46)):
+        calls.append(
+            dict(
+                tool="find_object",
+                result=dict(
+                    hint_only=True,
+                    query="Coke375",
+                    camera=camera,
+                    frame_id=frame,
+                    capture_tick=tick,
+                    objects=[dict(bottom_xyz=None, pixel_xy=[1, 1], support_hint=None)],
+                ),
+            )
+        )
+    ctx.record(dict(code="pass", feedback=dict(call_results=calls, exception=None)))
+    body = _search_observation(ctx, 46, -100, (0.2, 0, 0))
+    evidence = body["episode_context"]["exploration"]
+    by_camera = {item["camera"]: item["seen_from"] for item in evidence["findings"]}
+    assert by_camera["front"] == by_camera["left_wrist"] == dict(xy_m=[0.2, 0], yaw_deg=0, lift_mm=-100)
+    assert by_camera["right_wrist"] is None
+    assert evidence["views"][-1]["last_search"]["camera"] == "left_wrist"
+    assert body == _search_observation(ctx, 46, -100, (0.2, 0, 0))
+    ctx.record(dict(code="pass", feedback=dict(call_results=[], exception=None)))
+    later = _search_observation(ctx, 48, -100, (0.7, 0, 0))
+    assert later["episode_context"]["exploration"]["findings"] == evidence["findings"]
+
+
+@pytest.mark.parametrize("next_tick", [46, 47])
+def test_new_search_after_inference_does_not_repeat_older_missing_bottom(next_tick):
+    from examples.hei_rebot.restocking.context import EpisodeContext, _active_view
+
+    ctx = EpisodeContext()
+    _search_observation(ctx, 42, -100)
+    _search_result(ctx, 42)
+    prior = _search_observation(ctx, 44, -100)
+    assert "no 3D bottoms" in _active_view(prior, [])
+    _search_result(ctx, 46, xyz=[1, 0, 0])
+    current = _search_observation(ctx, next_tick, -100)
+    assert "no 3D bottoms" not in _active_view(current, [])
+    evidence = current["episode_context"]["exploration"]
+    view = evidence["views"][-1]
+    finding = evidence["findings"][-1]
+    if next_tick == 46:
+        assert view["last_search"]["located"] == 1 and view["last_search"]["turn"] == 2
+        assert finding["seen_from"]["lift_mm"] == -100
+    else:
+        assert "last_search" not in view and finding["seen_from"] is None
+    assert "no 3D bottoms" in _active_view(prior, [])
+    assert current == _search_observation(ctx, next_tick, -100)
+
+
+@pytest.mark.parametrize(("height", "pose"), [(-220, (0, 0, 0)), (-188, (0.018, 0, 0)), (-188, (0, 0, 0.1))])
+def test_search_reading_is_never_relocated_within_a_view_bin(height, pose):
+    from examples.hei_rebot.restocking.context import EpisodeContext, height_note
+
+    ctx = EpisodeContext()
+    for tick, lift in [(42, -100), (44, -188)]:
+        _search_observation(ctx, tick, lift)
+        _search_result(ctx, tick)
+    data = _search_observation(ctx, 46, height, pose)
+    assert height_note(data) is None
+    evidence = data["episode_context"]["exploration"]
+    assert "last_search" not in evidence["views"][-1]
+    assert evidence["findings"][-1]["seen_from"]["lift_mm"] == -188
+
+
+def test_lift_search_interval_uses_recent_failed_depth_fits_without_picking_a_height():
+    from examples.hei_rebot.restocking.context import height_note
+
+    def view(height, *, yaw=359, x=0, camera="front", sku="Coke375", count=2, located=0):
+        search = dict(camera=camera, sku=sku, candidates=count, located=located)
+        return dict(xy_m=[x, 0], yaw_deg=yaw, lift_mm=height, last_search=search)
+
+    def note(*views, held=False, pose=(0, 0, 0)):
+        context = dict(exploration=dict(views=views), since_close_mm={"right": {}} if held else {})
+        obs = dict(operation_frame="map", navigation=dict(pose=pose))
+        return height_note(dict(task=dict(task="restock", sku="Coke375"), episode_context=context, sensors=obs))
+
+    a, b = view(-699), view(-401, yaw=1)
+    hint = note(a, b)
+    assert "[-699, -401] mm" in hint["text"] and "298 mm" in hint["text"]
+    assert "robo." not in hint["text"] and "-550" not in hint["text"]
+    assert note(a, b, held=True) is note(a, b, pose=None) is None
+    assert note(a, view(-500, count=0), b) is None
+    assert note(a, {k: v for k, v in b.items() if k != "last_search"}) is None
+    for changes in (dict(yaw=90), dict(x=0.25), dict(camera="left_wrist"), dict(sku="water"), dict(located=1)):
+        assert note(a, view(-401, **changes)) is None
+    assert note(a, view(-650)) is None
+    assert note(a, b, view(-560))["text"].count("159 mm") == 1
+
+
+def test_current_encoder_gap_supersedes_prior_grip_belief_without_assigning_a_state():
+    from examples.hei_rebot.restocking.context import grip_note
+
+    close = dict(gap_then=54.72, gap_now=0.0)
+    ctx = dict(since_close_mm=dict(right=close), turns_without_motion_call=3)
+    data = dict(episode_context=ctx, robot=dict(ticks=55))
+    text = grip_note(data)["text"]
+    assert "54.72 mm" in text and "now 0.0 mm" in text and "hypothesis" in text
+    assert "robo." not in text and "dropped" not in text and "lost" not in text
+    close["gap_now"] = 0.3
+    assert grip_note(data) is None
+    close["gap_now"] = None
+    assert grip_note(data) is None
+    close["gap_now"] = 0.0
+    ctx["since_close_mm"]["left"] = dict(gap_then=32, gap_now=32)
+    assert "left" not in grip_note(data)["text"]
+    close["gap_then"] = 0
+    assert grip_note(data) is None
+
+
+def test_lift_uses_measured_height_when_the_motor_is_far_from_the_setpoint():
+    from examples.hei_rebot.restocking.context import _lift_travel
+
+    note = _lift_travel(dict(measured=[-39.74], target=[-699.01]))
+    assert "encoder -39.74 mm" in note and "target -699.01 mm" in note
+    assert "-659.27 mm" in note and "remaining travel" not in note
+    assert "obstruction" not in note and "robo." not in note
+    assert "remaining travel" in _lift_travel(dict(measured=[-499.5], target=[-500.0]))
+
+
+@pytest.mark.parametrize("gap_now", [0.01, 0.03, 0.05])
+def test_nominal_jaw_overlap_keeps_raw_gap_without_assuming_contact(gap_now):
+    from examples.hei_rebot.restocking.context import _grip_geometry, grip_note, measurement_note
+    from examples.hei_rebot.restocking.workspace import shelf_span
+
+    grip = dict(
+        from_tick=274136,
+        to_tick=312783,
+        gap_then=30.08,
+        gap_now=gap_now,
+        pad_travel=[0.1, -0.1, 98.0],
+        proposal_before_close=dict(index=1, arm="right", approach="top", width_mm=32.0, pad_above_bottom_mm=245.5),
+    )
+    ctx = dict(
+        since_close_mm=dict(right=grip), last_reach_mm=None, turns_without_motion_call=8, planogram=dict(side="right")
+    )
+    shelf = dict(name="window", level=2, origin=[0.75, 0.25, 0.5], inward_xy=[1.0, 0.0])
+    sensors = dict(
+        operation_frame="map",
+        navigation=dict(pose=[0, 0, 0], shelf_map=dict(shelves=[shelf])),
+        gripper_gap_mm=dict(right=dict(target=0, measured=gap_now)),
+        arm_fk=dict(right=dict(mount_xyz=[-0.4, -0.05, 0.4], pad_xyz=[0.02, -0.1, 0.35])),
+    )
+    payload = dict(episode_context=ctx, sensors=sensors, task={})
+    assert not shelf_span(sensors, ctx)
+    assert not _grip_geometry(payload)
+    diagnostic = measurement_note(payload, [])["text"]
+    assert f"{gap_now} mm" in diagnostic and "0.055 mm" in diagnostic and "32 mm" in diagnostic
+    assert "nominal" in diagnostic and "pads have met" not in diagnostic
+    note = grip_note(payload)["text"]
+    assert f"now {gap_now} mm" in note and "30.08 mm" in note
+    assert not any(s in diagnostic + note for s in ("dropped", "lost", "robo.", "held", "implied bottom"))
+    assert sensors["gripper_gap_mm"]["right"]["measured"] == gap_now == grip["gap_now"]
+    for measured in (0.06, 0.3, None):
+        grip["gap_now"] = sensors["gripper_gap_mm"]["right"]["measured"] = measured
+        assert grip_note(payload) is None
+        assert bool(shelf_span(sensors, ctx)) == (measured is not None)
+        assert bool(_grip_geometry(payload)) == (measured is not None)
+
+
+def test_positive_gap_after_a_matched_top_close_is_evidence_not_a_grasp_verdict():
+    from examples.hei_rebot.restocking.context import grip_note
+
+    proposal = dict(approach="top", arm="left", width_mm=32, index=0)
+    sample = dict(
+        from_tick=39746, gap_then=30.07, gap_now=30.04, pad_travel=[0.1, 0.2, 0.0], proposal_before_close=proposal
+    )
+    data = dict(
+        episode_context=dict(since_close_mm=dict(left=sample), turns_without_motion_call=0),
+        sensors=dict(operation_frame="map"),
+    )
+    text = grip_note(data)["text"]
+    assert "left close executed at tick 39746" in text
+    assert "30.07 mm then, 30.04 mm now" in text and "[0.1, 0.2, 0.0]" in text
+    assert "width 32 mm" in text and "contact_xyz" in text and "robo." not in text
+    assert "holding" not in text and "success" not in text
+    sample["pad_travel"][-1] = 50.0
+    assert grip_note(data) is None
+    sample["pad_travel"][-1] = 0.0
+    proposal["arm"] = "right"
+    assert grip_note(data) is None
+    proposal["arm"] = "left"
+    proposal["approach"] = "side"
+    assert grip_note(data) is None
+    proposal["approach"] = "top"
+    del proposal["index"]
+    assert grip_note(data) is None
+    proposal["index"] = 0
+    sample["gap_now"] = 0.0
+    assert "current zero gap" in grip_note(data)["text"]
+
+
+def test_out_of_reach_is_conditioned_on_measured_motion_since_latest_sku_proposal():
+    from examples.hei_rebot.restocking.context import _stale_ik
+
+    data = dict(
+        task=dict(sku="Coke375"),
+        sensors=dict(operation_frame="map", navigation=dict(pose=[0, 0, 0]), arm_fk={"left": {}}),
+        episode_context=dict(since_close_mm={}),
+    )
+    opts = [dict(nominal_ik_arms=[]) for _ in range(2)]
+    proposal = dict(
+        tool="propose_grasps", arguments=dict(sku="Coke375", bottom_xyz=[1, 2, 3]), result=dict(candidates=opts)
+    )
+    drive = dict(tool="move_base", result=dict(tracking=dict(measured=[0, 0.04, 0])))
+    no_op = dict(tool="move_base", result=dict(tracking=dict(measured=[0, 0, 0])))
+    rise = dict(tool="set_lift", result=dict(tracking=dict(measured=[-203.0])))
+
+    def note(*steps):
+        hist = [dict(feedback=dict(exception=None, call_results=[s])) for s in (proposal, *steps)]
+        return _stale_ik(data, hist)
+
+    assert "Current reach is untested" in note(dict(tool="state"), drive, no_op)
+    assert "propose_grasps" in note(rise)
+    reverse = dict(tool="move_base", result=dict(tracking=dict(measured=[0, -0.04, 0])))
+    assert not note(drive, reverse)
+    assert not note(rise, dict(tool="set_lift", result=dict(tracking=dict(measured=[202.9]))))
+    assert "Current reach is untested" in note(drive, rise, reverse)
+    assert not note(drive, dict(tool="navigate", result=dict(status="reached")))
+    assert not note(drive, dict(tool="move_base", result=dict(tracking=dict(measured=None))))
+    yaw = dict(tool="move_base", result=dict(tracking=dict(measured=[0.0, 0.0, np.pi])))
+    assert not note(yaw, yaw)
+
+    def joint_step(side, angle, tool):
+        return dict(
+            tool=tool, arguments=dict(arm=side), result=dict(tracking=dict(measured=[angle] + [0.0] * 5 + [0.2]))
+        )
+
+    left = joint_step("left", 0.04, "move_pose")
+    assert not note(left, joint_step("left", -0.04, "home"))
+    assert "Current reach is untested" in note(left, joint_step("right", -0.04, "move_delta"))
+    for arm_tool in ("move_pose", "move_delta", "home"):
+        joints = [0.0] * 6 + [0.2]
+        arm = dict(tool=arm_tool, result=dict(tracking=dict(measured=joints)))
+        assert not note(arm)  # Gripper movement alone does not change the IK seed.
+        joints[5] = 0.02
+        assert "Current reach is untested" in note(arm)
+    assert not note(no_op)
+    assert not note(dict(tool="move_base", result=dict(tracking=dict(measured=None))))
+    for new in ("find_object", "set_gripper", "propose_grasps"):
+        assert not note(drive, dict(tool=new, result={}))
+    assert not note(drive, *[dict(tool="state") for _ in range(8)])
+    opts[1]["nominal_ik_arms"] = ["right"]
+    assert not note(drive)
+    opts[1]["nominal_ik_arms"] = []
+    data["task"]["sku"] = "other"
+    assert not note(drive)
+    data["task"]["sku"] = "Coke375"
+    data["episode_context"]["since_close_mm"] = {"right": {}}
+    assert not note(rise)
+    data["episode_context"]["since_close_mm"] = {}
+    data["sensors"]["navigation"]["pose"] = None
+    assert not note(drive)
+
+
+def test_repeated_front_positions_keep_new_data_despite_unlocated_region_jitter():
+    from examples.hei_rebot.restocking.context import _repeated_query
+
+    p = dict(
+        task=dict(sku="Coke375"),
+        robot=dict(ticks=120),
+        episode_context=dict(unchanged_observations=2, since_close_mm={}),
+    )
+
+    def turn(*objects, tick=120, query="Coke375", camera="front"):
+        r = dict(camera=camera, query=query, objects=objects, capture_tick=tick)
+        return dict(feedback=dict(call_results=[dict(tool="find_object", result=r)]))
+
+    bottle = dict(bottom_xyz=[0.26, -0.71, 0.0088], support_hint="possible_floor_carton")
+    other = dict(bottom_xyz=None, box_xyxy=[316, 224, 408, 427], visible_z_m=[0.1, 0.2673])
+    now = turn(bottle, dict(other, box_xyxy=[316, 225, 408, 426], visible_z_m=[0.1, 0.2675]))
+    crop = dict(
+        feedback=dict(call_results=[dict(tool="show", result=dict(camera="front", box_xyxy=[327, 374, 390, 480]))])
+    )
+    # Two fitted positions on the very same tick, separated by an RGB crop.
+    assert _repeated_query(p, [turn(bottle, other), crop, now]) is now["feedback"]["call_results"][0]
+    assert _repeated_query(p, [turn(bottle, other), crop, now])["result"]["objects"][1]["visible_z_m"] == [0.1, 0.2675]
+    for previous in (
+        turn(other),
+        turn(bottle, other, tick=119),
+        turn(bottle, query="other"),
+        turn(bottle, camera="right_wrist"),
+        turn(dict(bottle, bottom_xyz=[0.261, -0.71, 0.0088])),
+        turn(bottle, dict(bottle, bottom_xyz=[0.36, -0.71, 0.0088])),
     ):
-        (tmp_path / "report.json").write_text(json.dumps(report | patch))
-        with pytest.raises(ValueError, match="order"):
-            export_verified(tmp_path)
-    assert not (tmp_path / "sft.jsonl").exists()
-    other_sources = dict(report["depth_sources"], right_wrist="predicted")
-    (tmp_path / "report.json").write_text(json.dumps(dict(report, depth_sources=other_sources)))
-    with pytest.raises(ValueError, match="depth sources"):
-        export_verified(tmp_path)
-    (tmp_path / "report.json").write_text(json.dumps(report))
-    export_verified(tmp_path)
-    sample = json.loads((tmp_path / "sft.jsonl").read_text())
-    assert sample["body"] == body and sample["code"] == code
+        assert _repeated_query(p, [previous, crop, now]) is None
+    assert _repeated_query(p, [turn(other), crop, turn(other)]) is None
+    # The same camera and SKU must be compared with their last measurement,
+    # including a query issued after one or more explicit recaptures.
+    earlier = turn(bottle)
+    for changed in (turn(other), turn(dict(bottle, bottom_xyz=[0.261, -0.71, 0.0088])), turn()):
+        assert _repeated_query(p, [earlier, changed, now]) is None
+        changed["feedback"]["call_results"][:0] = [
+            dict(tool="image", result=dict(camera=camera)) for camera in ("left_wrist", "front")
+        ]
+        assert _repeated_query(p, [earlier, changed, now]) is None
+    recaptured = turn(bottle)
+    recaptured["feedback"]["call_results"].insert(0, dict(tool="image", result=dict(camera="front")))
+    assert _repeated_query(p, [recaptured, crop, now]) is now["feedback"]["call_results"][0]
+    for unrelated in (turn(other, query="other"), turn(other, camera="right_wrist")):
+        assert _repeated_query(p, [earlier, unrelated, now]) is now["feedback"]["call_results"][0]
+    p["episode_context"]["since_close_mm"] = {"left": {}}
+    assert _repeated_query(p, [turn(bottle), crop, now]) is None
 
-    # Rebuild a later request from a successful query, a failed cell and a local print.
-    multi = tmp_path / "multi"
-    student = Agent(front_rgbd)
-    bodies = []
-    for command in ("plan=robo.get_planogram()", "print(missing)", "print(plan)"):
-        bodies.append(student.request())
-        student.execute(command)
-    bodies.append(student.request())
-    turns = [*student.history, turn]
-    for index, entry in enumerate(turns, 1):
-        source = multi / "astra" / f"{index:04d}"
-        source.mkdir(parents=True)
-        (source / "metadata.json").write_text(json.dumps(meta))
-        (source / "response.txt").write_text(json.dumps(dict(code=entry["code"])))
-    (multi / "report.json").write_text(json.dumps(report | {"cells": len(turns)}))
-    (multi / "turns.json").write_text(json.dumps(turns))
-    (multi / "requests.jsonl").write_text("\n".join(map(json.dumps, bodies)))
-    export_verified(multi)
-    rows = [json.loads(line) for line in (multi / "sft.jsonl").read_text().splitlines()]
-    assert [row["turn"] for row in rows] == [1, 4]
-    assert rows[-1]["body"] == bodies[-1]
 
-    (tmp_path / "report.json").write_text(json.dumps(dict(report, physical_success=False)))
-    with pytest.raises(ValueError, match="physically"):
-        export_verified(tmp_path)
+def test_handoff_uses_the_executed_pose_from_the_same_cells_earlier_query():
+    from examples.hei_rebot.restocking.context import EpisodeContext, _approach_note, _measurement_note
+
+    bottom = [0.48, -0.3, 0.5]
+    pose = propose_grasps("Coke375", bottom, approach="side", yaw_rad=2.35)["candidates"][0]
+    other = propose_grasps("Coke375", bottom, approach="side", yaw_rad=1.57)["candidates"][0]
+    sensors = dict(
+        base_from_start_m_rad=None,
+        operation_frame="map",
+        navigation=dict(pose=[0, 0, 0]),
+        cameras=dict(front=dict(fov_deg=None)),
+        arm_fk={"right": dict(pad_xyz=pose["pre_xyz"])},
+        gripper_gap_mm={"right": dict(measured=54.0)},
+    )
+    robot = dict(ticks=10, measured=[0], target=[0])
+
+    def query(*items):
+        return dict(
+            tool="propose_grasps",
+            arguments=dict(sku="Coke375", bottom_xyz=bottom),
+            result=dict(status="completed", candidates=list(items)),
+        )
+
+    def move(key):
+        return dict(
+            tool="move_pose",
+            arguments=dict(arm="right", xyz=pose[key], quaternion_xyzw=pose["quaternion_xyzw"]),
+            result=dict(status="moved"),
+        )
+
+    def run(*queries):
+        ctx = EpisodeContext()
+        history = []
+        ctx.observe(["f", "l", "r"], robot, sensors)
+
+        def cell(*calls):
+            turn = dict(code="pass", feedback=dict(exception=None, call_results=list(calls)))
+            history.append(turn)
+            ctx.record(turn)
+            return ctx.observe(["f", "l", "r"], robot, sensors)
+
+        cell(*queries)
+        cell(move("pre_xyz"))
+        note = _approach_note(dict(sensors=sensors), history)
+        cell(move("xyz"))
+        state = cell(dict(tool="set_gripper", arguments=dict(arm="right", gripper=1), result=dict(status="moved")))
+        return note, state["since_close_mm"]["right"].get("proposal_before_close")
+
+    note, chosen = run(query(other, pose), query(other))
+    assert "contact_xyz" in note
+    assert chosen["index"] == 1 and chosen["turn"] == 1
+    assert chosen["contact_xyz"] == pose["contact_xyz"]
+    assert chosen["pad_above_bottom_mm"] == round(1000 * (pose["xyz"][2] - bottom[2]), 1)
+    latest = propose_grasps("Coke375", bottom, approach="top")["candidates"][0]
+    _, chosen = run(query(pose), query(latest))
+    assert chosen["width_mm"] != 1000 * latest["width_m"]
+    payload = dict(
+        sensors=dict(gripper_gap_mm={"right": dict(measured=0.03)}),
+        episode_context=dict(last_reach_mm=None, since_close_mm={"right": dict(proposal_before_close=chosen)}),
+    )
+    note = _measurement_note(payload, [])["text"]
+    assert f"before the right gripper closed was {chosen['width_mm']:g} mm wide" in note
+    assert "last grasp proposal" not in note
+    assert run(query(pose), query(pose)) == ("", None)
+    assert run(query(other)) == ("", None)
+    assert run(query(pose), dict(tool="set_lift", arguments={}, result=dict(status="moved")), query(other)) == (
+        "",
+        None,
+    )
+
+
+def test_only_compact_grasp_turns_archive_exact_public_motors_before_execution(front_rgbd):
+    agent = Agent(front_rgbd)
+    _, initial = observe(agent)
+    query = 'robo.propose_grasps(sku="Coke375",bottom_xyz=[0.0172,-0.5444,0.0085],yaw_rad=0.37)'
+    reply = agent.execute(f"a={query}\nb={query}")
+    assert not reply["exception"]
+    assert "observation_motors" not in agent.history[-1]
+    raw = agent.bridge.student.state()
+    raw["measured"][0] = 0.123456789
+    expected = deepcopy(raw)
+    body = agent._format_observation(agent.bridge.student.order, raw)
+    data = json.loads(body["messages"][1]["content"][0]["text"])
+    assert sum(len(c["result"]["candidates"]) for c in data["prior"]) > 3
+    assert data["robot"]["measured"][0] == 0.1234568
+    raw["measured"][0] = 0.88
+    agent.execute("print(1)")
+    assert agent.history[-1]["observation_motors"] == expected
+    assert set(expected) == set(initial["robot"]) == {"ticks", "names", "measured", "target"}
+    assert "observation_motors" not in json.dumps(fixture_observation(agent))
+    agent.execute("print(2)")
+    assert "observation_motors" not in agent.history[-1]
+
+
+def test_dense_grasp_prompt_keeps_full_contact_and_execution_geometry():
+    from examples.hei_rebot.agent import observation_text
+
+    point = [0.4884123124, -0.3044444432, 0.6392369668246445]
+    candidate = dict(
+        approach="side",
+        contact_xyz=point,
+        xyz=point,
+        pre_xyz=point,
+        closing_axis=point,
+        quaternion_xyzw=[0.12345678901, 0.0, 0.0, 0.99234938219],
+        nominal_ik_arms=["right"],
+        tilt_rad=0.5235987755982988,
+        width_m=0.057,
+        tcp_offset_m=0.0325,
+    )
+    first = dict(tool="propose_grasps", result=dict(candidates=[candidate] * 3))
+    payload = dict(
+        task=dict(sku="Coke375"),
+        robot=dict(ticks=42000, names=["j"], measured=[0.123456789], target=[-0.000123456789]),
+        prior=[first, dict(tool="state", result={}), dict(omitted_call_results=1)],
+        episode_context=dict(recent=[dict(feedback="contact_xyz for all candidates")]),
+    )
+    assert json.loads(observation_text(payload)) == payload
+    payload["prior"].append(dict(tool="propose_grasps", result=dict(candidates=[candidate] * 2)))
+    original = deepcopy(payload)
+    obj = json.loads(observation_text(payload))
+    assert payload == original
+    assert obj["episode_context"] == original["episode_context"]
+    assert obj["prior"][1:3] == original["prior"][1:3]
+    assert json.loads(observation_text(obj)) == obj
+    assert obj["robot"]["ticks"] == payload["robot"]["ticks"]
+    assert obj["robot"]["measured"] == [0.1234568]
+    for i in (0, 3):
+        rows = obj["prior"][i]["result"]["candidates"]
+        assert len(rows) == len(payload["prior"][i]["result"]["candidates"])
+        for item in rows:
+            assert item["contact_xyz"] == point
+            assert item["nominal_ik_arms"] == ["right"]
+            assert item["xyz"] != point
+            for field in ("xyz", "pre_xyz", "quaternion_xyzw", "closing_axis", "tilt_rad"):
+                np.testing.assert_allclose(item[field], candidate[field], atol=5.1e-8, rtol=0)

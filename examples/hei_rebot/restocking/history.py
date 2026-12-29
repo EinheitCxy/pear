@@ -9,6 +9,12 @@ import numpy as np
 
 _CHANNELS = "seconds,x,y,yaw,lift,q1,q2,q3,q4,q5,q6,opening".split(",")
 _STRIDE = 10  # CartonPhysics._step records after every tenth integration.
+_MOTION_CHANNELS = {
+    "move_base": slice(1, 4),
+    "set_lift": slice(4, 5),
+    "move_arm": slice(5, 11),
+    "set_gripper": slice(11, 12),
+}
 
 
 def _read_sku(report, episode_path):
@@ -110,10 +116,21 @@ class TrajectoryHistory:
                 return None
             first, stop = start // _STRIDE, end // _STRIDE
             rows = self.trace[first:stop]
-            if len(rows) < 2 or np.allclose(rows[:, 1:], rows[0, 1:], rtol=0, atol=1e-8):
+            if len(rows) < 2:
                 return None
+            # Named phases may span multiple joints. A single-device receipt
+            # needs evidence from that device, even when the chassis drifts.
+            motion = rows[:, _MOTION_CHANNELS.get(stage, slice(1, None))]
+            change = np.max(np.abs(motion - motion[0]), axis=1)
+            indices = np.linspace(0, len(rows) - 1, min(5, len(rows)), dtype=int)
+            if change.max() <= 1e-8:
+                return None
+            if change[indices].max() <= 1e-8:
+                # An excursion and return can fall between uniform samples.
+                peak = change.argmax()
+                indices[1 + np.abs(indices[1:-1] - peak).argmin()] = peak
             frames = []
-            for i in np.linspace(first, stop - 1, min(5, len(rows)), dtype=int):
+            for i in indices + first:
                 row = self.trace[i]
                 frames.append(
                     dict(

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..scenes import retail_mjcf
+from .neighbors import NeighborAudit
 
 _STOCK = "hei_object_stock_"
 
@@ -29,6 +30,7 @@ CHECKS = (
     "in_region",
     "vacant",
     "stable",
+    "neighbors_restored",
 )
 
 
@@ -78,6 +80,8 @@ class OrderScore:
         self.axes = s.data.geom_xmat[s.shelf].reshape(3, 3).copy()
         self.depth, self.width, top = s.model.geom_size[s.shelf]
         upper = s.data.geom_xpos[s.model.geom("shelf_top_2").id]
+        if not np.isfinite([*self.origin, *upper, *self.axes.ravel(), self.depth, self.width, top]).all():
+            raise ValueError("Missing initial shelf geometry")
         ceiling = (upper - self.origin) @ self.axes[:, 2]
         self.stock = {i: name for i, name in s.objects.items() if name.startswith(_STOCK)}
         self.matches = {i for i, name in self.stock.items() if name[len(_STOCK) :].rsplit("_", 1)[0] == s.sku}
@@ -85,9 +89,15 @@ class OrderScore:
         self.pads = set(s.pads["left"] + s.pads["right"])
         # Goods start just above the shelf, so contacts alone would miss occupied spaces.
         display = np.array([i for i in s.objects if i not in self.stock], dtype=int)
-        x, y, z = ((s.data.xpos[display] - self.origin) @ self.axes).T
+        positions = (s.data.xpos[display] - self.origin) @ self.axes
+        if not np.isfinite(positions).all():
+            raise ValueError("Missing initial shelf occupancy")
+        x, y, z = positions.T
         on_shelf = (abs(x) <= self.depth) & (abs(y) <= self.width) & (top < z) & (z < ceiling)
         self.occupied = np.array([self._footprint(i) for i in display[on_shelf]]).reshape(-1, 2, 2)
+        if not np.isfinite(self.occupied).all():
+            raise ValueError("Missing initial shelf footprint")
+        self.neighbors = NeighborAudit(s, self.pads, self.matches, self.window.maxlen)
         self.started = True
 
     def observe(self):
@@ -97,12 +107,17 @@ class OrderScore:
         contact = s.data.contact
         pairs = contact.geom
         active = contact.efc_address >= 0
+        self.neighbors.observe(contact, active)
         rows, sides = np.nonzero((pairs == s.shelf) & active[:, None])
         # Contact normals point from geom 0 to geom 1. A cap against the
         # underside or a bottle brushing the edge is not supported on top.
         normal = (contact.frame[rows, :3] @ self.axes) * (1 - 2 * sides[:, None])
-        above = (contact.pos[rows] - self.origin) @ self.axes[:, 2] > 0
-        on_top = above & (normal[:, 2] > abs(normal[:, :2]).max(axis=1))
+        height = (contact.pos[rows] - self.origin) @ self.axes[:, 2]
+        # A missing normal must not make a second supported product disappear.
+        if rows.size and not (np.isfinite(normal).all() and np.isfinite(height).all()):
+            self.window.clear()
+            return
+        on_top = (height > 0) & (normal[:, 2] > abs(normal[:, :2]).max(axis=1))
         others = s.model.geom_bodyid[pairs[rows[on_top], 1 - sides[on_top]]]
         supported = frozenset(i for i in others if i in self.stock)
         if len(supported) != 1 or supported.isdisjoint(self.matches):
@@ -120,6 +135,12 @@ class OrderScore:
         low, high = self._footprint(body)
         overlap = (self.occupied[:, 0] < high) & (self.occupied[:, 1] > low)
         velocity = s.data.joint(self.stock[body] + "_free").qvel
+        speed = float(np.linalg.norm(velocity[:3]))
+        spin = float(np.linalg.norm(velocity[3:]))
+        # A missing sample interrupts the half-second window. max() can silently skip a later NaN.
+        if not np.isfinite([speed, spin, *axis, x, y, *low, *high]).all():
+            self.window.clear()
+            return
         self.window.append(
             _Sample(
                 s.ticks,
@@ -128,8 +149,8 @@ class OrderScore:
                 float(axis[2]),
                 bool(in_region),
                 not overlap.all(axis=1).any(),
-                float(np.linalg.norm(velocity[:3])),
-                float(np.linalg.norm(velocity[3:])),
+                speed,
+                spin,
             )
         )
 
@@ -173,9 +194,15 @@ class OrderScore:
             vacant=bool(window) and all(row.vacant for row in window),
             stable=one and ids <= self.matches and speed < 0.01 and spin < 0.10,
         )
-        success = all(checks.values())
+        placement = all(checks.values())
+        delivered = next(iter(ids)) if len(ids) == 1 and ids <= self.matches else None
+        neighbors = self.neighbors.report(delivered) if self.started else dict(status="incomplete", events=[])
+        checks["neighbors_restored"] = neighbors["status"] in ("clean", "contact_only", "restored")
+        success = placement and checks["neighbors_restored"]
         return dict(
             success=success,
+            placement_success=placement,
+            neighbors=neighbors,
             samples=len(window),
             matched_object=self.stock[next(iter(ids))] if success else None,
             checks=checks,

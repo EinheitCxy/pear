@@ -29,6 +29,7 @@ def station(monkeypatch, request):
     )
     model = mj.MjModel.from_xml_string(
         f"""<mujoco><worldbody>
+        <geom name="stock_floor" type="box" pos="0 -1 -0.0099" size="0.3 0.2 0.01"/>
         <geom name="shelf_top_1" type="box" pos="0 0 0.49" size="0.25 0.45 0.01" euler="0 0 {yaw}"/>
         <geom name="shelf_top_2" type="box" pos="0 0 0.91" size="0.25 0.45 0.01"/>
         <geom name="left" type="box" pos="-0.1 0.24 0.7095" size="0.01 0.01 0.01"/>
@@ -50,6 +51,12 @@ def station(monkeypatch, request):
 
 def place(sim, name, x=-0.1, y=0.1, z=0.5999):
     sim.data.joint(name + "_free").qpos[:3] = [x, y, z]
+
+
+def return_to_carton(sim, name):
+    joint = sim.data.joint(name + "_free")
+    start = sim.model.jnt_qposadr[joint.id]
+    joint.qpos[:] = sim.model.qpos0[start : start + 7]
 
 
 def record(sim, score, steps=250):
@@ -108,6 +115,56 @@ def test_independent_placement_failures(station, name, xyz, check):
     assert not result["checks"][check]
 
 
+@pytest.mark.parametrize("channel", ["shelf", "upper", "display", "footprint"])
+def test_cannot_establish_vacancy_from_missing_initial_geometry(station, channel):
+    m, d = station.model, station.data
+    display = m.body(DISPLAY).id
+    point = {
+        "shelf": d.geom_xpos[station.shelf],
+        "upper": d.geom_xpos[m.geom("shelf_top_2").id],
+        "display": d.xpos[display],
+        "footprint": d.geom_xpos[m.body_geomadr[display]],
+    }[channel]
+    point[0] = float("nan")
+    score = OrderScore(station, "right")
+    with pytest.raises(ValueError, match="initial shelf"):
+        score.begin()
+    assert not score.started and not score.result()["success"]
+
+
+@pytest.mark.parametrize("channel", ["frame", "pos"])
+def test_bad_second_contact_cannot_look_like_exactly_one_supported_product(station, channel):
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, FIRST)
+    place(station, SECOND, y=-0.1)
+    mj.mj_forward(station.model, station.data)
+    contact = station.data.contact
+    rows = (station.model.geom_bodyid[contact.geom] == station.model.body(SECOND).id).any(1)
+    assert rows.any()
+    getattr(contact, channel)[rows, 2] = float("nan")
+    for tick in range(1, WINDOW + 1):
+        station.ticks = tick
+        score.observe()
+    assert score.evidence() == [] and not score.result()["success"]
+    return_to_carton(station, SECOND)
+    assert not record(station, score, WINDOW - 1)["success"]
+    assert record(station, score, 1)["success"]
+
+
+@pytest.mark.parametrize("fault", [KeyError, IndexError, ArithmeticError, TypeError, ValueError])
+def test_private_scoring_error_never_becomes_a_program_error(fault):
+    from examples.hei_rebot.restocking.motion import _record_evidence
+
+    def fail():
+        raise fault("shelf_top_2")
+
+    with pytest.raises(RuntimeError, match="Order evidence collection failed") as err:
+        _record_evidence(fail)
+    assert isinstance(err.value.__cause__, fault)
+    assert "shelf_top" not in str(err.value)
+
+
 def test_initial_occupancy_cannot_be_vacated_by_pushing_stock_aside(station):
     score = OrderScore(station, "right")
     score.begin()
@@ -120,12 +177,103 @@ def test_initial_occupancy_cannot_be_vacated_by_pushing_stock_aside(station):
     assert not result["success"]
 
 
+def test_undelivered_candidate_is_not_reported_as_a_damaged_neighbor(station):
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, FIRST, y=-1, z=0.25)
+    result = record(station, score)
+    assert not result["success"]
+    assert not result["neighbors"]["events"]
+    assert result["neighbors"]["unassigned_candidates"][0]["object"] == FIRST
+    # Once the second item is delivered, damage to the first one counts.
+    place(station, SECOND)
+    result = record(station, score)
+    assert result["placement_success"] and not result["success"]
+    assert result["neighbors"]["events"][0]["object"] == FIRST
+
+
+def test_stationary_matching_stock_is_not_a_carried_bottle(station):
+    place(station, WRONG, x=0.0599, y=-1, z=0.1)
+    mj.mj_forward(station.model, station.data)
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, FIRST)
+    result = record(station, score)
+    assert result["neighbors"] == dict(status="clean", events=[])
+    assert result["success"]
+
+
+def test_displaced_display_blocks_other_vacancy_until_same_product_is_restored(station):
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, SECOND)
+    place(station, DISPLAY, x=-0.15, y=-0.65, z=0.1)
+    failed = record(station, score)
+    assert failed["checks"]["vacant"] and failed["placement_success"]
+    assert not failed["success"] and not failed["checks"]["neighbors_restored"]
+    assert failed["neighbors"]["status"] == "unresolved"
+    # High enough but floating at the old XY must not count as restoration.
+    place(station, DISPLAY, x=-0.15, y=-0.30, z=0.604)
+    assert not record(station, score)["success"]
+    place(station, DISPLAY, x=-0.15, y=-0.30)
+    assert not record(station, score, WINDOW - 1)["success"]
+    final = record(station, score, 1)
+    assert final["success"] and final["matched_object"] == SECOND
+    assert final["neighbors"]["status"] == "restored"
+    (event,) = final["neighbors"]["events"]
+    assert event["object"] == DISPLAY and event["dropped"]
+    assert event["stable_steps"] == WINDOW and event["first_tick"] == 1
+
+
+@pytest.mark.parametrize("cause", ["pad", "body", "product"])
+def test_neighbor_contact_is_archived_even_after_recovery(station, cause):
+    pad = station.model.geom("left").id
+    if cause == "body":
+        station.pads["left"] = []
+        station.robot = [pad]
+    if cause == "product":
+        # The carried bottle touches its neighbour but the robot does not.
+        place(station, DISPLAY, x=-0.10, y=0.1599)
+    else:
+        place(station, DISPLAY, x=-0.10, y=0.24)
+    mj.mj_forward(station.model, station.data)
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, SECOND)
+    result = record(station, score)
+    assert not result["checks"]["neighbors_restored"]
+    (event,) = result["neighbors"]["events"]
+    assert event["object"] == DISPLAY and event["contact_steps"] == WINDOW
+    assert event["via"] == ["product" if cause == "product" else "robot"]
+    assert not event["displaced"]
+    if cause == "product":
+        place(station, SECOND, y=0.06)
+    else:
+        place(station, DISPLAY, x=-0.10, y=0.24, z=0.599)
+    final = record(station, score)
+    assert final["neighbors"]["status"] == "contact_only"
+    assert final["success"]
+
+
+def test_carton_neighbor_tilt_and_incomplete_evidence_are_not_a_clean_order(station):
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, FIRST)
+    station.data.joint(WRONG + "_free").qpos[3:] = [0.70710678, 0.70710678, 0, 0]
+    result = record(station, score)
+    assert not result["success"] and result["neighbors"]["events"][0]["tipped"]
+    station.data.joint(WRONG + "_free").qpos[3:] = [1, 0, 0, 0]
+    station.ticks += 1
+    result = record(station, score)
+    assert not result["success"] and result["neighbors"]["status"] == "incomplete"
+
+
 def test_two_half_windows_do_not_add_up_and_later_correction_is_allowed(station):
     score = OrderScore(station, "left")
     score.begin()
     place(station, FIRST)
     record(station, score, 125)
-    place(station, FIRST, y=-1)
+    return_to_carton(station, FIRST)
     place(station, SECOND)
     result = record(station, score, 125)
     assert result["checks"]["quantity"] and not result["checks"]["same_object"]
@@ -140,7 +288,7 @@ def test_extra_fallen_wrong_sku_in_other_half_counts_even_for_one_step(station):
     place(station, WRONG, x=0.1, y=-0.2, z=0.5299)
     station.data.joint(WRONG + "_free").qpos[3:] = [0.70710678, 0.70710678, 0, 0]
     record(station, score, 1)
-    place(station, WRONG, y=-1)
+    return_to_carton(station, WRONG)
     result = record(station, score, 249)
     assert not result["success"] and not result["checks"]["quantity"]
     assert record(station, score, 1)["success"]
@@ -157,6 +305,25 @@ def test_peak_velocity_including_first_sample_is_strict(station, channel, limit)
     velocity[channel] = 0
     result = record(station, score, 249)
     assert not result["checks"]["stable"] and not result["success"]
+    assert record(station, score, 1)["success"]
+
+
+@pytest.mark.parametrize("channel,bad", [(0, float("nan")), (4, float("nan")), (1, float("inf"))])
+@pytest.mark.parametrize("fault", [1, 127, 250])
+def test_missing_velocity_breaks_the_continuous_window(station, channel, bad, fault):
+    score = OrderScore(station, "left")
+    score.begin()
+    place(station, FIRST)
+    mj.mj_forward(station.model, station.data)
+    velocity = station.data.joint(FIRST + "_free").qvel
+    for tick in range(1, WINDOW + 1):
+        station.ticks = tick
+        velocity[channel] = bad if tick == fault else 0.001
+        score.observe()
+    assert not score.result()["success"]
+    json.dumps([score.result(), score.evidence()], allow_nan=False)
+    velocity[channel] = 0
+    assert not record(station, score, fault - 1)["success"]
     assert record(station, score, 1)["success"]
 
 

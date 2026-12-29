@@ -1,15 +1,24 @@
 """Privileged sensing for the mixed HEI supermarket aisle and supply carton."""
 
 from collections import deque
+from typing import NamedTuple
 
 import mujoco as mj
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..evaluation.contacts import ContactLog
+from ..evaluation.contacts import ContactLog, PadGaps
 from ..evaluation.order import window_steps
 from ..evaluation.probe import CartonProbe, contact_settings
-from .drive import BaseDrive
+from .drive import BaseDrive, JointDrive
+
+
+class MotorPacket(NamedTuple):
+    base_goal: np.ndarray
+    base_velocity: np.ndarray
+    joints: np.ndarray  # left J1-6, right J1-6 (rad) and lift (m)
+    opening: dict
+    lift_speed_scale: float
 
 
 class FixtureBounds:
@@ -114,12 +123,13 @@ class DisplayBroadphase:
 class CartonPhysics(CartonProbe):
     """A physical step includes contact checks, metering and evidence collection."""
 
+    bus = None
+
     def __init__(self, model, drive, slot):
         self.chassis = None
-        self.bus = None
         self.display_broadphase = None
         self.wheel_trace = []
-        super().__init__("left", model=model, drive=drive)
+        super().__init__("left", model=model, drive=drive, _owned_model=True)
         self.chassis = BaseDrive(model)
         m, d = self.model, self.data
         contact_settings(m, m.opt.timestep, 10, False)
@@ -150,13 +160,20 @@ class CartonPhysics(CartonProbe):
         ]
         self.clearance = np.inf
         self.max_lift = self.peak_external_force = 0.0
-        self.lost_steps = self.pad_count = 0
-        self.overlap_steps = self.other_pad_steps = self.longest_contact_gap = 0
+        self.pad_gaps = PadGaps()
+        self.pad_count = 0
+        self.overlap_steps = self.other_pad_steps = 0
         self.other_pad_contact = False
         self.right_pad_count = 0
         self.right_controls = []
         self.right_act = [m.actuator("hei_physics_" + m.joint(j).name).id for j in self.arms["right"]]
         self.right_act += [m.actuator("hei_physics_" + name).id for name in self.fingers["right"]]
+        self.axes = np.array([*self.arm_act[:-1], *self.right_act[:-2], self.arm_act[-1]])
+        self.axis_qpos = m.jnt_qposadr[m.actuator_trnid[self.axes, 0]]
+        self.joint_drive = JointDrive(d.ctrl[self.axes], self.dt)
+        self.lift_speed_scale = 1.0
+        self.last_delivery_s = d.time
+        self.drive_trace, self.lift_motor_rad_s = [], []
         self.supported = self.in_carton = False
         self.phase = "start"
         self.samples = deque(maxlen=window_steps(self.dt))
@@ -191,18 +208,43 @@ class CartonPhysics(CartonProbe):
             super()._apply_pose()
             return
         self.chassis.command(self.data, self.base_goal, self.base_velocity)
+        if self.bus is not None:
+            self.data.ctrl[self.axes] = self.joint_drive.reference
+            return
         self.data.ctrl[self.arm_act[:-1]] = self.goals["left"]
         self.data.ctrl[self.arm_act[-1]] = self.height_mm / 1000
         self.data.ctrl[self.right_act[:-2]] = self.goals["right"]
 
     def _packet(self):
-        return (
+        return MotorPacket(
             self.base_goal.copy(),
             self.base_velocity.copy(),
-            self.height_mm,
-            {k: q.copy() for k, q in self.goals.items()},
+            np.concatenate((self.goals["left"], self.goals["right"], [self.height_mm / 1000])),
             self.opening.copy(),
+            self.lift_speed_scale,
         )
+
+    def _bus_step(self):
+        now, previous = self.data.time, self.bus.sent_at
+        host = self._packet()
+        packet = self.bus.sample(now, host)
+        elapsed = None
+        if self.bus.sent_at != previous:
+            elapsed = now - self.last_delivery_s
+            self.last_delivery_s = now
+            if self.chassis.wheels is not None:
+                self.chassis.deliver_wheels(self.data, packet.base_goal, packet.base_velocity, elapsed)
+        self.joint_drive.step(packet.joints, self.bus.hz, self.measured_height_mm, elapsed, packet.lift_speed_scale)
+        requested = self.base_goal, self.base_velocity, self.opening
+        try:
+            self.base_goal, self.base_velocity, self.opening = packet.base_goal, packet.base_velocity, packet.opening
+            super()._step()
+        finally:
+            self.base_goal, self.base_velocity, self.opening = requested
+        self.drive_trace.append(
+            np.stack([host.joints, packet.joints, self.data.ctrl[self.axes], self.data.qpos[self.axis_qpos]])
+        )
+        self.lift_motor_rad_s.append(self.joint_drive.lift_rad_s)
 
     def _integrate(self):
         motors = self.chassis.motors
@@ -248,8 +290,13 @@ class CartonPhysics(CartonProbe):
         self.in_carton = bool(np.any(opposite == self.floor))
         self.pad_count = sum(int(np.any(opposite == pad)) for pad in self.pads["left"])
         self.right_pad_count = sum(int(np.any(opposite == pad)) for pad in self.pads["right"])
-        other = pairs[bodies[:, ::-1] != self.obj]
-        self.other_pad_contact = any(np.any(other == pad) for pad in self.pads["left"] + self.pads["right"])
+        # Keep jaw closure in the solver but out of the unrelated-contact counter.
+        other = bodies[:, ::-1] != self.obj
+        self.other_pad_contact = any(
+            np.any((pairs == pad) & other & (pairs[:, ::-1] != mate))
+            for pads in self.pads.values()
+            for pad, mate in (pads, pads[::-1])
+        )
         touching = bodies[:, ::-1][bodies == self.fixture_body]
         self.fixture_contact_steps += int(np.any((touching > 0) & (touching < self.fixture_body)))
         self.other_pad_steps += int(self.other_pad_contact)
@@ -259,13 +306,7 @@ class CartonPhysics(CartonProbe):
         if self.bus is None:
             super()._step()
         else:
-            requested = self.base_goal, self.base_velocity, self.height_mm, self.goals, self.opening
-            packet = self.bus.sample(self.data.time, self._packet())
-            try:
-                self.base_goal, self.base_velocity, self.height_mm, self.goals, self.opening = packet
-                super()._step()
-            finally:
-                self.base_goal, self.base_velocity, self.height_mm, self.goals, self.opening = requested
+            self._bus_step()
         # Read solved forces above, then refresh geometry for the current score
         # and prepare the next integration without another collision pass.
         if self.display_broadphase is None or not (self.model.opt.enableflags & mj.mjtEnableBit.mjENBL_SLEEP):
@@ -282,8 +323,7 @@ class CartonPhysics(CartonProbe):
         self._contacts()
         if self.phase in ("test_lift", "clear", "clear_carton", "align", "insert", "lower"):
             self.contact_counts[self.pad_count] += 1
-        self.lost_steps = 0 if self.pad_count else self.lost_steps + 1
-        self.longest_contact_gap = max(self.longest_contact_gap, self.lost_steps)
+        self.pad_gaps.observe(self.pad_count, self.right_pad_count)
         velocity = d.joint(self.objects[obj] + "_free").qvel
         upright = d.xmat[obj, 8]
         distance = np.linalg.norm(d.xpos[obj, :2] - self.slot)

@@ -35,7 +35,8 @@ def test_no_false_positive_or_extra_tools():
     result = a.execute("robo.ground(query='red cube')\nrobo.finish(status='success',summary='bad')")
     assert result["call_results"][0]["result"]["reason"] == "occluded"
     assert a.sim.claim is None
-    prompt = a.request()["messages"][1]["content"]
-    assert len(prompt) == 7 and "occluded" in prompt[0]["text"]
+    with pytest.raises(ValueError, match="offline"):
+        a.request()
+    assert not hasattr(a, "system")
     a.execute("robo.finish(status='success',summary='unverified')")
     assert not a.success

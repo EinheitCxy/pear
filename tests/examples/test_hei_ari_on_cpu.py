@@ -49,7 +49,7 @@ def front():
 
 
 def test_rgb_and_plan_are_separate_from_evaluator_and_hidden_slots(tmp_path):
-    from examples.hei_rebot.stock_program import replay
+    from examples.hei_rebot.stock_program import decide
     from examples.hei_rebot.stock_teacher import scenario
 
     case = scenario(4)[0]
@@ -66,15 +66,16 @@ if row["items"][1] == p["lanes"]["B"] and stock["status"] == "unknown":
     robo.place(target="A")
     robo.finish(finding="misplaced")"""
     ledger = tmp_path / "calls"
-    out = replay(case, code, ledger, body=body)
+    out, _ = decide(case, body, lambda _: code, ledger, turns=1)
     assert out["ok"], out
     before = out["feedback"]["call_results"][:3]
     assert before[2]["result"]["items"] == ["spring", "lager"]
     assert [json.loads(r)["stateful"] for r in ledger.read_text().splitlines()][:4] == [False] * 3 + [True]
     # Swap the scoring fixture without touching the policy observation.
-    other = replay(scenario(2)[0], code, body=body)
+    other, _ = decide(scenario(2)[0], body, lambda _: code, turns=1)
     assert not other["ok"] and other["feedback"]["call_results"][:3] == before
-    assert not replay(case, "robo.camera_meta()", body=body)["ok"]
+    invalid, _ = decide(case, body, lambda _: "robo.camera_meta()", turns=1)
+    assert not invalid["ok"]
 
 
 def stock_body(frame):
@@ -84,6 +85,114 @@ def stock_body(frame):
     for camera in ("front", "left_wrist", "right_wrist"):
         blocks.extend([dict(type="text", text=camera), dict(type="image", image=png(frame))])
     return dict(messages=[dict(role="system", content=SYSTEM), dict(role="user", content=blocks)], max_tokens=512)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "system",
+        "role",
+        "extra_message",
+        "raw_text",
+        "wrong_case",
+        "hidden_field",
+        "spoofed_sku",
+        "camera_order",
+        "missing_view",
+        "extra_image_field",
+        "alpha",
+        "wrong_size",
+        "invalid_png",
+        "history",
+        "max_tokens",
+    ],
+)
+def test_invalid_initial_observation_never_reaches_policy(change):
+    from examples.hei_rebot.stock_program import decide
+    from examples.hei_rebot.stock_teacher import brief, scenario
+
+    case = scenario(4)[0]
+    body = stock_body(front())
+    system, user = body["messages"]
+    blocks = user["content"]
+    if change == "system":
+        system["content"] += " hidden slot"
+    elif change == "role":
+        user["role"] = "assistant"
+    elif change == "extra_message":
+        body["messages"].append(dict(role="user", content="private"))
+    elif change == "raw_text":
+        blocks[0]["text"] = "hidden inventory"
+    elif change == "wrong_case":
+        blocks[0]["text"] = brief(scenario(12)[0])
+    elif change == "hidden_field":
+        body["seed"] = 12
+    elif change == "spoofed_sku":
+        case["sku"] = "spring with lot 123"
+        blocks[0]["text"] = brief(case)
+    elif change == "camera_order":
+        blocks[3], blocks[5] = blocks[5], blocks[3]
+    elif change == "missing_view":
+        del blocks[-2:]
+    elif change == "extra_image_field":
+        blocks[2]["mask"] = [1, 2]
+    elif change == "alpha":
+        blocks[2]["image"] = png(np.zeros((480, 640, 4), np.uint8))
+    elif change == "wrong_size":
+        blocks[2]["image"] = png(front()[:40])
+    elif change == "invalid_png":
+        blocks[2]["image"] = "data:image/png;base64,AA=="
+    elif change == "history":
+        blocks[0]["text"] += "\nPrevious cells and receipts: hidden"
+    elif change == "max_tokens":
+        body["max_tokens"] = 520
+    with pytest.raises(ValueError):
+        decide(case, body, lambda _: pytest.fail("invalid observation sent to model"))
+
+
+def test_stock_program_rejects_a_legacy_unstructured_brief():
+    from examples.hei_rebot.stock_program import StockProgram
+
+    body = stock_body(front())
+    body["messages"][1]["content"][0]["text"] = "stock=2"
+    with pytest.raises(ValueError, match="brief"):
+        StockProgram(body)
+
+
+def test_stock_camera_rejects_embedded_inventory_annotations():
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    from examples.hei_rebot.stock_program import validate_observation
+    from examples.hei_rebot.stock_teacher import scenario
+
+    body = stock_body(front())
+    buf = BytesIO()
+    exif = Image.Exif()
+    exif[270] = "hidden inventory"
+    Image.fromarray(front()).save(buf, format="PNG", exif=exif)
+    body["messages"][1]["content"][2]["image"] = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    with pytest.raises(ValueError, match="RGB"):
+        validate_observation(scenario(4)[0], body)
+
+
+def test_stock_program_only_uses_the_validated_copy_of_the_initial_request():
+    from examples.hei_rebot.stock_program import StockProgram, validate_observation
+    from examples.hei_rebot.stock_teacher import scenario
+
+    body = stock_body(front())
+    public, frames = validate_observation(scenario(4)[0], body)
+    assert public["sku"] == "spring"
+    np.testing.assert_array_equal(frames["front"], front())
+    program = StockProgram(body)
+    try:
+        body["messages"][0]["content"] += " hidden slots"
+        program.request()["messages"][0]["content"] += " hidden evaluator"
+        assert program.request() == stock_body(front())
+    finally:
+        program.close()
 
 
 def test_snapshot_tools_get_rgb_boxes_and_crop_without_hidden_geometry(tmp_path):
@@ -210,7 +319,7 @@ def test_mobile_pose_feedback_limits_and_ik_follow_base():
 
 def test_teacher_student_and_export_replay_same_public_history(tmp_path, monkeypatch):
     from examples.hei_rebot import stock_teacher as teacher
-    from examples.hei_rebot.stock_dataset import export
+    from examples.hei_rebot.stock_dataset import export, verified_program
     from examples.hei_rebot.student import evaluate
 
     root = tmp_path / "cases"
@@ -255,8 +364,15 @@ def test_teacher_student_and_export_replay_same_public_history(tmp_path, monkeyp
 
     teacher.collect(root, 4, segment=segment)
     out = tmp_path / "sft"
-    assert export(root, out)["accepted"] == 1
+    assert export(root, out, viewer=out)["accepted"] == 1
+    viewer = (out / "programs.html").read_text()
+    assert '"quota"' not in viewer and '"usage"' not in viewer
+    audit_row = json.loads((out / "report.json").read_text())["episodes"][0]
+    assert audit_row["quota"] == {"usedPercent": 31} and audit_row["usage"] == [{}, {}, {}]
     turns = [json.loads(line) for line in (out / "train.jsonl").read_text().splitlines()]
+    split, examples, audit = verified_program(root / "case-0004")
+    assert split == "train" and examples == turns
+    assert "case" in audit and all("case" not in turn for turn in turns)
     assert [t["code"] for t in turns] == code
     assert len(turns[2]["body"]["messages"][1]["content"]) == 9
     assert not any("warehouse" in t["body"]["messages"][1]["content"][0]["text"] for t in turns)
@@ -275,10 +391,23 @@ def test_teacher_student_and_export_replay_same_public_history(tmp_path, monkeyp
             return reply["code"]
 
     assert evaluate(root, tmp_path / "eval", Student(), segment=segment)["accepted"] == 1
+    code[-1] = code[-1].replace("visible_stock=3", "visible_stock=2")
+    failed = tmp_path / "failed"
+    teacher.collect(failed, 4, segment=segment)
+    split, examples, audit = verified_program(failed / "case-0004")
+    assert split == "train" and not examples and audit["reason"] == "wrong_stock_count"
+    assert export(failed, tmp_path / "failed_export")["samples"] == 0
     path = root / "case-0004" / "turns.jsonl"
     path.write_text(path.read_text().replace("initial images unchanged", "tampered"))
     with pytest.raises(ValueError, match="Replay mismatch"):
         export(root, tmp_path / "bad")
+
+    path = root / "case-0004" / "request.json"
+    invalid = json.loads(path.read_text())
+    invalid["messages"][0]["content"] += " target=3"
+    path.write_text(json.dumps(invalid))
+    with pytest.raises(ValueError):
+        evaluate(root, tmp_path / "bad_eval", Student(), segment=segment)
 
 
 def test_optional_vacuum_does_not_install_a_gripper_on_hei():

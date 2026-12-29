@@ -6,26 +6,23 @@ from rpent.tools.toolkit import Toolkit
 from .schemas import INVENTORY, SPATIAL, VISION
 
 
+def archived_feedback(cells, exception):
+    feedback = dict(exception=exception, call_results=cells.calls)
+    if cells.stdout:
+        feedback["stdout"] = cells.stdout
+    return feedback
+
+
 def execute_cell(cells, code, dispatch, *, stop_on_finish, archive_calls=False):
     """Motion ends immediately at finish. Offline plans must reject subsequent calls."""
-    calls = []
-
-    def call(name, args):
-        result = dispatch(name, args)
-        calls.append(dict(call=len(calls) + 1, tool=name, arguments=args, result=result))
-        return None if stop_on_finish and name == "finish" else result
-
-    raw = {"exception": None}
+    error = None
     try:
-        cells.execute(code, call)
+        cells.execute(code, dispatch, stop_on_finish=stop_on_finish)
     except ValueError as exc:
-        raw["exception"] = dict(type="ValueError", message=str(exc)[:512])
+        error = dict(type="ValueError", message=str(exc)[:512])
     if archive_calls:
-        # Restocking projects the previous turn for the prompt after archiving all receipts.
-        if cells.stdout:
-            raw["stdout"] = cells.stdout
-        return dict(raw, call_results=calls)
-    return project_cell_feedback(raw, calls=calls, mode="structured")
+        return archived_feedback(cells, error)
+    return project_cell_feedback(dict(exception=error), calls=cells.calls, mode="structured")
 
 
 def _invoke(owner, name, kwargs):
@@ -35,9 +32,9 @@ def _invoke(owner, name, kwargs):
 
 
 class CellToolkit(Toolkit):
-    def __init__(self, handler, schemas, *, memory=None, readonly=(), steps=None, views=None):
+    def __init__(self, handler, schemas, *, readonly=(), steps=None, views=None):
         self.steps = steps
-        super().__init__(dashboard_events=NullDashboardEventSink(), memory=memory, action_model_available=False)
+        super().__init__(dashboard_events=NullDashboardEventSink(), memory=None, action_model_available=False)
         for name, schema in schemas.items():
             owner = (
                 views if views is not None and name in (VISION | SPATIAL | INVENTORY) and name != "state" else handler

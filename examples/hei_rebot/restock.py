@@ -12,8 +12,9 @@ from .agent import Agent
 from .perception.client import ObjectClient
 from .restocking import RestockStation
 from .restocking.motion import STAGES
-from .restocking.online import advance_wait, interact, model_policy
+from .restocking.online import advance_wait, interact, model_policy, replay_sensors
 from .restocking.realism import FEATURES
+from .robot import driver
 from .robot.gripper import Drive
 from .stt import load_segments, save_segments
 
@@ -103,24 +104,41 @@ def run(
     *,
     cells=None,
     script=False,
-    teacher_data=False,
-    teacher_sft=False,
+    memory=None,
+    develop=False,
+    sensor_survey=None,
     replay_teacher=False,
     port=5599,
     segment_port=5598,
     thinking=False,
     inference_physics=False,
     capture=None,
+    navigation_config=None,
+    navigation_replay=None,
 ):
-    """Run local Qwen unless explicitly collecting teacher data or replaying cells."""
-    if sum((cells is not None, script, teacher_data, teacher_sft)) > 1:
-        raise ValueError("Select only one controller")
-    if thinking and (cells is not None or script or teacher_data or teacher_sft):
-        raise ValueError("Thinking mode requires online Qwen")
+    """Online Qwen requires a survey. Other controllers only execute offline recordings."""
     if replay_teacher and cells is None:
         raise ValueError("Teacher replay requires saved cells")
+    if not script and (memory is not None or develop):
+        raise ValueError("Numeric memory requires an explicit offline script")
+    online = cells is None and not script
+    if online and sensor_survey is None:
+        raise ValueError("Online restocking requires --sensor-survey and --navigation-config")
+    if sensor_survey is not None:
+        if navigation_config is None or script or replay_teacher:
+            raise ValueError("Sensor experiment requires a map and student controls")
+        if sim.trajectory_history is not None:
+            raise ValueError("Legacy history is offline only")
+    if cells is not None and script:
+        raise ValueError("Select only one controller")
+    if thinking and not online:
+        raise ValueError("Thinking mode requires online Qwen")
     if inference_physics and script:
         raise ValueError("Inference timing requires a model or recorded turns")
+    if navigation_replay is not None and (navigation_config is None or cells is None):
+        raise ValueError("Navigation replay requires a map configuration and saved cells")
+    if navigation_config is not None and (script or replay_teacher):
+        raise ValueError("Navigation requires student controls")
     if inference_physics and cells is not None:
         if (
             not isinstance(cells, list)
@@ -135,25 +153,40 @@ def run(
         ):
             raise ValueError("Expected recorded turns with code and wait_steps")
     out.mkdir(parents=True, exist_ok=False)
+    navigation = None
     try:
         _write(out / "episode.json", sim.episode)
-        online = cells is None and not script
-        if not script:
+        if script:
+            sim._start_script_memory(memory, develop)
+        else:
             sim.start_decisions()
-        privileged = teacher_data or script or replay_teacher
+        privileged = script or replay_teacher
         segment = None if privileged else ObjectClient(port=segment_port)
-        agent = Agent(sim, privileged=privileged, capture=capture, segment=segment)
+        if sensor_survey is not None:
+            from .navigation._mapped import sensor_navigation
+
+            navigation = sensor_navigation(
+                sim, navigation_config, sensor_survey, out, capture=capture, replay=navigation_replay
+            )
+        elif navigation_config is not None:
+            from .navigation.hei import StationNavigation
+
+            navigation = StationNavigation(sim, navigation_config, out, capture=capture, replay=navigation_replay)
+        agent = Agent(sim, privileged=privileged, capture=capture, segment=segment, navigation=navigation)
         error = reason = model = None
         if online:
-            controller = "astra_student_tools" if teacher_sft else "astra_teacher" if teacher_data else "qwen"
+            controller = "qwen"
             try:
-                policy = model_policy(out, teacher_data=teacher_data or teacher_sft, port=port, thinking=thinking)
-                model = policy.model if teacher_data or teacher_sft else policy.health
+                policy = model_policy(out, port=port, thinking=thinking)
+                model = policy.health
                 reason = interact(agent, policy, out, inference_physics=inference_physics)
             except (Exception, KeyboardInterrupt) as exc:
                 # Archive partial evidence and propagate the original failure. Never switch controllers.
                 error = exc
                 reason = f"{type(exc).__name__}: {exc}"
+        elif sensor_survey is not None:
+            controller = "saved_cells"
+            replay_sensors(agent, cells, out, inference_physics=inference_physics)
         else:
             controller = "example" if script else "saved_cells"
             # A visual replay must reproduce all frame IDs. Motion-only logs can stay headless.
@@ -168,8 +201,11 @@ def run(
                     break
                 if not script:
                     # Reproduce the same camera frame IDs and capture time as the live request.
-                    if visual_replay:
+                    if navigation or visual_replay:
                         agent.observe_cameras()
+                    if navigation:
+                        frame_id, front = agent.bridge.views.frames["front"]
+                        navigation.observe(front, agent.bridge.student.state(), frame_id=frame_id)
                     agent.bridge.views.attach([])
                 if inference_physics:
                     advance_wait(agent, code["wait_steps"])
@@ -201,7 +237,9 @@ def run(
             steps=sim.ticks,
             ledger_steps=ledger.env_steps(),
             inference_physics=inference_physics,
-            depth_sources=agent.bridge.views.depth_sources,
+            depth_sources=navigation.sensors.raw_sources
+            if sensor_survey is not None
+            else agent.bridge.views.depth_sources,
             wait_steps=sum(entry.env_steps for entry in ledger if entry.tool == "inference_wait"),
             elapsed_s=sim.data.time,
             cells=len(agent.history),
@@ -210,8 +248,18 @@ def run(
             timeline=sim.timeline,
             fixture_overlap_steps=sim.overlap_steps,
             fixture_contact_steps=sim.fixture_contact_steps,
-            driver_profile="hei-sdk-v1",
+            driver_profile=driver.profile(bus_enabled=sim.bus is not None),
         )
+        if navigation:
+            report["navigation"] = navigation.session.report()
+        if sensor_survey is not None:
+            report["sensor_experiment"] = dict(
+                operation_frame="map",
+                base_velocity="body_wheel_encoders",
+                initial="front_rgbd_survey",
+                front_pose="wheel_odometry_lift_urdf",
+                features=sorted(sim.features),
+            )
         _write(out / "report.json", report)
         if agent.bridge.student:
             _write(out / "order_window.json", agent.decisions.order_score.evidence())
@@ -229,6 +277,8 @@ def run(
             diagnostics["wheels"] = np.asarray(sim.wheel_trace)
         if sim.bus is not None:
             diagnostics["command_sent_s"] = np.asarray(sim.bus.history)
+            diagnostics["drive_trace"] = np.asarray(sim.drive_trace).reshape(-1, 4, 13)
+            diagnostics["lift_motor_rad_s"] = np.asarray(sim.lift_motor_rad_s)
         np.savez_compressed(
             out / "controls.npz",
             **diagnostics,
@@ -246,29 +296,25 @@ def run(
             save_segments(out / "segments.json", sim.recorded)
         if ledger.env_steps() != sim.ticks:
             raise RuntimeError("Ledger and physics steps differ")
-        _write(out / "memory.json", sim.memory.finish(agent.success, publish=error is None))
-        if teacher_sft:
-            from .restocking.samples import write_teacher_notes
-
-            write_teacher_notes(out, agent.history)
+        if script:
+            _write(out / "memory.json", sim.memory.finish(agent.success, publish=error is None))
         if error is not None:
             raise error
-        if teacher_sft and agent.success:
-            from .restocking.samples import export_verified
-
-            export_verified(out)
         return report
     finally:
-        sim.close()
+        try:
+            if navigation:
+                navigation.session.close()
+        finally:
+            sim.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--teacher-data", action="store_true", help="Collect teacher trajectories with GPT-6.3-Astra")
-    mode.add_argument(
-        "--teacher-sft", action="store_true", help="Collect Astra with only student observations and tools"
+    parser.add_argument(
+        "--sensor-survey", type=Path, help="Independent RGB-D reference NPZ for a sensor-only map experiment"
     )
     mode.add_argument("--script", action="store_true", help="Offline deterministic control")
     parser.add_argument(
@@ -298,15 +344,35 @@ def main():
     parser.add_argument("--registration-mm", type=float, default=0, help="Inject a shelf depth calibration bias")
     parser.add_argument("--demo", type=Path, help="Registered HEI trajectory JSON")
     parser.add_argument("--history", type=Path, help="Archived run for read-only measured trajectory queries")
+    parser.add_argument("--navigation-config", type=Path, help="Map JSON with initial=null for sensor experiments")
+    parser.add_argument(
+        "--navigation-replay", type=Path, help="Replay navigation.jsonl with --cells and --navigation-config"
+    )
     parser.add_argument("--memory", type=Path, help="Numeric corrections for the explicit script control")
     parser.add_argument("--develop", action="store_true", help="Allow independent retest and publication")
     args = parser.parse_args()
-    if args.thinking and (args.cells or args.script or args.teacher_data or args.teacher_sft):
+    if not (args.sensor_survey or args.cells or args.script):
+        parser.error("Online restocking requires --sensor-survey and --navigation-config")
+    if args.sensor_survey:
+        if not args.navigation_config or args.script or args.replay_teacher:
+            parser.error("--sensor-survey requires --navigation-config and student controls")
+        if args.history or args.demo or args.memory or args.develop:
+            parser.error("Legacy recordings and script memory are offline only")
+        args.simulate.extend(("wheels", "bus"))
+    if not args.script and (args.memory or args.develop):
+        parser.error("--memory and --develop require --script")
+    if args.thinking and (args.cells or args.script):
         parser.error("--thinking requires online Qwen")
     if args.replay_teacher and args.cells is None:
         parser.error("--replay-teacher requires --cells")
     if args.script and args.inference_physics:
         parser.error("--inference-physics requires a model or recorded turns")
+    if args.navigation_replay and not (args.navigation_config and args.cells):
+        parser.error("--navigation-replay requires --cells and --navigation-config")
+    if args.navigation_config and (args.script or args.replay_teacher):
+        parser.error("Navigation requires student controls")
+    if args.navigation_config and not args.sensor_survey and args.episode_seed is None:
+        parser.error("Offline controlled replay requires the original --episode-seed")
     cells = None
     if args.cells:
         cells = json.loads(args.cells.read_text())
@@ -331,8 +397,6 @@ def main():
         upper_z=args.upper_z,
         slot_y=args.slot_y_mm / 1000 if args.slot_y_mm is not None else None,
         registration=args.registration_mm / 1000,
-        memory=args.memory,
-        develop=args.develop,
         demos=refs,
         trajectory_history=history,
     )
@@ -341,13 +405,16 @@ def main():
         args.out,
         cells=cells,
         script=args.script,
-        teacher_data=args.teacher_data,
-        teacher_sft=args.teacher_sft,
+        memory=args.memory,
+        develop=args.develop,
+        sensor_survey=args.sensor_survey,
         replay_teacher=args.replay_teacher,
         port=args.port,
         segment_port=args.segment_port,
         thinking=args.thinking,
         inference_physics=args.inference_physics,
+        navigation_config=args.navigation_config,
+        navigation_replay=args.navigation_replay,
     )
     print(json.dumps(report, allow_nan=False))
     return 0 if report["success"] else 1

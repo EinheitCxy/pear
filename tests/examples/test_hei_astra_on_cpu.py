@@ -64,6 +64,33 @@ def test_robot_code_is_an_artifact_with_task_only_comments(tmp_path):
     assert request == body()
 
 
+@pytest.mark.parametrize("focused", [False, True])
+@pytest.mark.parametrize("num_notes", [2, 3, 4])
+def test_astra_preserves_all_sensor_notes_in_order(tmp_path, focused, num_notes):
+    request = body()
+    blocks = request["messages"][1]["content"]
+    if focused:
+        blocks.extend([dict(type="text", text="focus"), blocks[2].copy()])
+    notes = ["map", "motion", "grip", "odometry"][:num_notes]
+    blocks.extend(dict(type="text", text=text) for text in notes)
+    saved = json.dumps(request)
+    prompt, images = _inputs(request, tmp_path)
+    assert prompt.endswith("\n\n".join(notes))
+    assert images[::2] == ["--image"] * (3 + focused)
+    assert (tmp_path / "focus.png").exists() is focused
+    assert json.dumps(request) == saved
+
+
+@pytest.mark.parametrize(
+    "value", [dict(type="image", image="x"), dict(type="text", text=4), dict(type="text", text="focus")]
+)
+def test_astra_rejects_incomplete_focus_or_nontext_feedback(tmp_path, value):
+    request = body()
+    request["messages"][1]["content"].append(value)
+    with pytest.raises(ValueError):
+        _inputs(request, tmp_path)
+
+
 def test_completed_astra_turn_with_transport_warning(tmp_path):
     warning = dict(
         type="error",
@@ -153,3 +180,43 @@ def test_cli_error_and_prompt(tmp_path):
         assert "front, left_wrist, right_wrist" in prompt
     meta = json.loads((tmp_path / "astra/0001/metadata.json").read_text())
     assert meta["returncode"] == 2 and "error" in meta
+
+
+def test_terminal_timeout_waits_and_reuses_the_same_teacher_observation(tmp_path):
+    calls = []
+
+    def start(args, **kw):
+        if calls:
+            result = fake_cli('{"code":"robo.state()"}', effort="medium")(args, **kw)
+        else:
+            kw["stdout"].write(b'{"type":"turn.failed","error":{"message":"workspace routing discovery timed out"}}\n')
+            result = MagicMock(returncode=1)
+        calls.append(result)
+        return result
+
+    with patch("subprocess.Popen", side_effect=start), patch("time.sleep") as delay:
+        teacher = Astra(tmp_path, effort="medium")
+        assert teacher(body()) == "robo.state()"
+        assert teacher.index == 1
+        delay.assert_called_once()
+    assert len(calls) == 2 and calls[0].communicate.call_args == calls[1].communicate.call_args
+    attempt = tmp_path / "astra/0001"
+    assert "timed out" in (attempt / "timeout-0001/events.jsonl").read_text()
+    assert json.loads((attempt / "metadata.json").read_text())["timeouts"] == 1
+    assert not (attempt.parent / "0002").exists()
+
+
+@pytest.mark.parametrize("has_reply", [True, False])
+def test_never_resubmit_a_reply_or_a_non_timeout_failure(tmp_path, has_reply):
+    def start(args, **kw):
+        if has_reply:
+            kw["stdout"].write(b'{"type":"item.completed","item":{"type":"agent_message"}}\n')
+        reason = "request timed out" if has_reply else "quota exceeded"
+        kw["stdout"].write(json.dumps(dict(type="turn.failed", error=dict(message=reason))).encode())
+        return MagicMock(returncode=1)
+
+    with patch("subprocess.Popen", side_effect=start) as call, patch("time.sleep") as delay:
+        with pytest.raises(RuntimeError, match="exited with 1"):
+            Astra(tmp_path)(body())
+        call.assert_called_once()
+        delay.assert_not_called()

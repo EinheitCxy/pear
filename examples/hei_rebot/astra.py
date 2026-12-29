@@ -16,18 +16,33 @@ from .perception.camera import CAMERAS
 _MODEL = "gpt-6.3-astra"
 
 
-def _inputs(body, tmp):
+def sensor_layout(body):
+    """Validate the on-wire camera order for teacher inference and subsequent training."""
     system, user = body["messages"]
     blocks = user["content"]
-    note = None
-    if len(blocks) in (8, 10):
-        note = blocks[-1]
-        if note.get("type") != "text" or not isinstance(note.get("text"), str):
-            raise ValueError("Expected motion feedback after the images")
-        blocks = blocks[:-1]
-    if system["role"] != "system" or user["role"] != "user" or len(blocks) not in (7, 9) or blocks[0]["type"] != "text":
+    end = 1 + 2 * len(CAMERAS)
+    if system["role"] != "system" or user["role"] != "user" or len(blocks) < end or blocks[0]["type"] != "text":
         raise ValueError("Expected HEI prompt and three RGB views")
-    labels = CAMERAS + (("focus",) if len(blocks) == 9 else ())
+    labels = CAMERAS
+    if len(blocks) > end and blocks[end].get("text") == "focus":
+        labels += ("focus",)
+        end += 2
+        if len(blocks) < end:
+            raise ValueError("Expected focus image")
+    notes = blocks[end:]
+    if any(n.get("type") != "text" or not isinstance(n.get("text"), str) for n in notes):
+        raise ValueError("Expected text feedback after the images")
+    for index, camera in enumerate(labels):
+        label, image = blocks[1 + 2 * index : 3 + 2 * index]
+        if label != {"type": "text", "text": camera} or image.get("type") != "image":
+            raise ValueError(f"Expected {camera} image")
+    return labels, notes
+
+
+def _inputs(body, tmp):
+    labels, notes = sensor_layout(body)
+    system, user = body["messages"]
+    blocks = user["content"]
     prompt = "\n\n".join(
         [
             "Return one JSON object with a code string. Do not use tools, files, shell, or web.",
@@ -36,15 +51,12 @@ def _inputs(body, tmp):
             system["content"],
             blocks[0]["text"],
             "Attached images in order: " + ", ".join(labels),
+            *(n["text"] for n in notes),
         ]
     )
-    if note:
-        prompt += "\n\n" + note["text"]
     images = []
     for index, camera in enumerate(labels):
-        label, image = blocks[1 + 2 * index : 3 + 2 * index]
-        if label["type"] != "text" or label["text"] != camera or image["type"] != "image":
-            raise ValueError(f"Expected {camera} image")
+        image = blocks[2 + 2 * index]
         header, data = image["image"].split(",", 1)
         if header != "data:image/png;base64" or not data:
             raise ValueError("Expected a PNG data URI")
@@ -86,6 +98,41 @@ def _response(out, meta):
     raw = answers[0]
     (out / "response.txt").write_text(raw)
     return parse_code(raw)
+
+
+def _unanswered_timeout(out):
+    """Only retry an explicit transport timeout before the teacher produced an answer."""
+    events = [json.loads(line) for line in (out / "events.jsonl").read_text().splitlines()]
+    if not events or events[-1].get("type") != "turn.failed":
+        return False
+    reason = events[-1].get("error", {}).get("message", "")
+    if reason not in {"workspace routing discovery timed out", "request timed out"}:
+        return False
+    for event in events[:-1]:
+        if event.get("type") in {"thread.started", "turn.started", "error"}:
+            continue
+        item = event.get("item", {})
+        if event.get("type") == "item.completed" and item.get("type") == "error" and item.get("severity") == "warning":
+            continue
+        return False
+    return True
+
+
+def _request(args, cwd, prompt, out, meta):
+    with (out / "events.jsonl").open("xb") as stdout, (out / "stderr.log").open("xb") as stderr:
+        proc = subprocess.Popen(
+            args, cwd=cwd, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, start_new_session=True
+        )
+        try:
+            proc.communicate(input=prompt.encode())
+        except KeyboardInterrupt:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise
+        finally:
+            meta["returncode"] = proc.returncode
+    return proc.returncode
 
 
 class Astra:
@@ -138,22 +185,18 @@ class Astra:
                     *images,
                     "-",
                 ]
-                with (out / "events.jsonl").open("xb") as stdout, (out / "stderr.log").open("xb") as stderr:
-                    proc = subprocess.Popen(
-                        args, cwd=cwd, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr, start_new_session=True
-                    )
-                    try:
-                        # A slow reply still belongs to this exact observation.
-                        proc.communicate(input=prompt.encode())
-                    except KeyboardInterrupt:
-                        with suppress(ProcessLookupError):
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        proc.wait()
-                        raise
-                    finally:
-                        meta["returncode"] = proc.returncode
-                if proc.returncode:
-                    raise RuntimeError(f"Codex exited with {proc.returncode}, see {out / 'stderr.log'}")
+                delay = 15
+                while status := _request(args, cwd, prompt, out, meta):
+                    if status != 1 or not _unanswered_timeout(out):
+                        raise RuntimeError(f"Codex exited with {status}, see {out / 'stderr.log'}")
+                    # Reuse the exact observation. Never count a failed connection as a new turn.
+                    meta["timeouts"] = meta.get("timeouts", 0) + 1
+                    archived = out / f"timeout-{meta['timeouts']:04d}"
+                    archived.mkdir()
+                    for name in ("events.jsonl", "stderr.log"):
+                        (out / name).rename(archived / name)
+                    time.sleep(delay)
+                    delay = min(120, 2 * delay)
                 return _response(out, meta)
         except Exception as exc:
             meta["error"] = str(exc)

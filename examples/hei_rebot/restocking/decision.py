@@ -1,10 +1,12 @@
 """Online action advice, free controls and evidence visible to the code policy."""
 
+import json
+
 import numpy as np
 from rpent.code_policy.feedback import project_call_results
 
 from ..ari.prompts import OBSERVE_PROMPT
-from .context import VERTICAL_GRASP_SPAN_MM
+from ..robot.arm_fk import VERTICAL_GRASP_SPAN_MM
 
 GRASP_CHOICE_PROMPT = """Use CAD for a known upright product with an accurately located bottom centre.
 A box may also be available. In that case still pass sku and bottom_xyz.
@@ -37,8 +39,9 @@ as the move_pose target. Aim halfway up the straight sidewall of the cap or body
 bottle axis between the pads and touch both sides at the same height along that axis. Rims and sloping shoulders can
 produce torque or squeeze the bottle out. Friction still has to support its weight.
 recent keeps each candidate index, contact_xyz and width_mm (width_m times 1000). A single
-proposal also retains xyz, quaternion_xyzw and pre_xyz. proposal_before_close records the
-last single proposal before closing. It describes intended geometry, not measured contacts.
+proposal also retains xyz, quaternion_xyzw and pre_xyz. proposal_before_close identifies
+a uniquely commanded grasp by index, or records the sole proposal without an index.
+It describes intended geometry, not measured contacts.
 Verify the label, jaw alignment and gap with a small test lift. Compare gap_then with gap_now
 and the wrist view during transport. A shrinking gap or a shifting bottle can signal slip
 even while the fingers remain apart. A similar width alone can also be an obstruction."""
@@ -46,7 +49,8 @@ even while the fingers remain apart. A similar width alone can also be an obstru
 DEPTH_GRASP_PROMPT = """Choose one of the two calls below for the CURRENT target. Here h is a current front
 find_object result and obj is the match you selected, for example obj = h["objects"][0].
 Known upright item with a reliable bottom_xyz in world metres: use the CAD call.
-result = robo.propose_grasps(sku=obj["sku"], bottom_xyz=obj["bottom_xyz"], top_k=3)
+h's query is the requested SKU, not proof of a match. Check the item in RGB before using the SKU.
+result = robo.propose_grasps(sku=h["query"], bottom_xyz=obj["bottom_xyz"], top_k=3)
 Tilted, fallen, unknown, or no reliable upright fit: use the front RGB-D call.
 result = robo.propose_grasps(frame_id=h["frame_id"], box_xyxy=obj["box_xyxy"], top_k=3)
 Never pass None for bottom_xyz. The tight front box must enclose ONE bottle or can.
@@ -84,10 +88,10 @@ model_notes are your earlier beliefs only. exploration lists recent distinct bas
 observation counts and past search findings. Check frame and turn again before acting on old hints.
 Check any remembered claim against last_search at that heading. An elevated match or empty
 search gives no evidence that a floor carton was found there. A new hypothesis can be wrong.
-Each view uses relative XY, heading in degrees from start and measured lift. Repeatedly returning
+Each view uses {view_frame} and measured lift. Repeatedly returning
 to one view may miss objects below the frame. Consider changing height or translating sideways.
 unseen_bearings_deg samples headings outside recent front fields of view at this position and lift.
-These are absolute bearings relative to your start. dyaw is an incremental rotation in radians.
+These are absolute bearings {bearing_frame}. dyaw is an incremental rotation in radians.
 Two half-turns return to the same heading. Coverage cannot rule out occlusion or a low blind spot.
 Recheck geometry after motion. Shelf products are not the source.
 New front and wrist RGB images arrive after each cell. Fulfil the order with any one matching
@@ -113,7 +117,7 @@ not a bottle bottom. "elevated" describes visible pixels. "unknown" means insuff
 robo.pixel_to_world(camera="front",pixel_xy=[u,v]) measures the visible surface on the full image,
 origin top left. world_xyz is in metres or None. A surface point does not certify an empty space.
 recent keeps past pixel measurements as surface_m with their capture ticks. Recheck after motion.
-Check depth_sources for each view. By default front has simulated RGB-D, left_wrist and right_wrist
+Check depth_sources for each view. The front camera has RGB-D, left_wrist and right_wrist
 are RGB only. A source of "none" still supports 2D boxes. Use wrist RGB to inspect grip and alignment.
 Compare left_wrist and right_wrist separately. A hand can occupy the bottom centre of its own wrist view.
 Look for a cardboard rim around bottles below the shelves, even at the edges of a view.
@@ -122,7 +126,7 @@ For no_depth, select the item or pixel again in a depth view. Never reuse pixels
 Similar labels can occur on different sizes. Compare an upright bottle's cap height above its
 support with task.package_height_m from the catalog. A label pixel is on the near wall, not the
 cap or bottle axis. Even a good geometry fit on the shelf can be the wrong source.
-Both use the last exposure of that camera. Read depth_source and capture_tick. Motion expires frames.
+Both use the latest exposure of that camera. Read depth_source and capture_tick. New cells and motion refresh frames.
 robo.image takes a new frame. Optional frame_id binds either query or show to that exact capture.
 Depth spread and fit residual measure consistency only. A missing uncertainty is not zero.
 State includes measured and target motor values in names order.
@@ -175,55 +179,127 @@ Inspect the current views after motion. Use robo.finish(status="success",summary
 item is visibly released, upright and stable at the destination. Use status="stuck" if unable to continue."""
 
 
-def student_prompt(*, grasps):
-    parts = [STUDENT_PROMPT, OBSERVE_PROMPT, HISTORY_PROMPT]
+NAVIGATION_PROMPT = """Read sensors.navigation directly in this turn's input JSON for the map, localization and surroundings.
+sensors and prior are available to you while reading the prompt. In Python use their observed values as literals.
+robo.state() returns only ticks, names, measured and target. Assign a tool result to a local before indexing it.
+The controlled pose is [map x,y,yaw]. static_samples is an 11x11 sample grid centred on you,
+map +X right, +Y up, spacing step_m. # occupied, ? unknown, . sampled free. It omits live
+obstacles and may miss narrow objects. It does not certify a route or arm clearance.
+area_rows, when present, also checks whole tiles around the samples for thin obstacles. # means occupied somewhere in that tile, ? includes unsurveyed space.
+shelf_map rectangles use local [x0,y0,x1,y1] metres from the front left corner origin.
+right_xy and inward_xy are the local X and Y unit vectors in map axes. Shelf yaw points along the width.
+front_midpoint_xy is the centre of the whole front edge. d is the perpendicular aisle standoff.
+Use signed numbers. Put the full arithmetic directly in the call, including factors 0, 1 and -1.
+For the whole front midpoint:
+robo.navigate(x=mx - d*(nx), y=my - d*(ny), yaw=a)
+Choose the front edge point (mx,my) for the intended part of the shelf:
+front_left_half_midpoint_xy for the left half, front_right_half_midpoint_xy for the right half,
+front_midpoint_xy for the entire edge. These are shelf points. Keep the standoff in the call.
+Use one line with literal numbers only, no assignments, names or imports:
+robo.navigate(x=mx - d*(nx), y=my - d*(ny), yaw=a)
+Replace mx,my with the chosen point, nx,ny with inward_xy and a with inward_yaw.
+To face into the shelf, copy the numeric inward_yaw directly. Do not import math or compute angles.
+If assigning, assign one variable per line. No tuple unpacking or sensors variable. Products are SAM hints.
+robo.navigate(x=...,y=...,yaw=...) requests one absolute chassis centre pose on that map in metres and radians.
+Choose a stance using current evidence. Never use a product location as the chassis goal.
+static_standoff_m gives conservative [min,max] intervals for the robot envelope along each front normal.
+Read left, right or whole for the relevant part. Empty means no confirmed interval.
+Use move_base for relative deltas and navigate for absolute map poses.
+Read status (reached, failed, canceled or unavailable), reason, receipt_id, frame and stopped.
+target, measured and error use [x,y,yaw]. Error is target minus measured with the shortest yaw difference.
+Null means unknown. Recheck fresh images, localization and clearance after travel.
+Historical hints cannot prove a vacancy. Reaching a stance cannot verify the order."""
+
+
+SENSOR_MAP_PROMPT = """World in these tools means the measured map. Use map axes for all XYZ and XY deltas,
+arm quaternions and rotation_vector_world. Map yaw increases counterclockwise from +X.
+The navigation pose starts from a front RGB-D survey match. Wheel odometry can drift.
+After move_base, tracking.wheel and tracking.visual are independent estimates in map axes.
+tracking.measured uses the bidirectional front RGB-D match when verified. An endpoint
+angle alone cannot count revolutions. yaw_cycles_from_wheels, when present, gives the signed
+whole turns assumed from wheel odometry in addition to tracking.visual yaw. If only wheel odometry
+is available, visual_reason says why. Wheels can spin while the chassis barely moves. If the map
+is unavailable, do not treat wheel travel as a position. Read sensors.last_fine_motion for the source.
+close_sample records encoder gap_mm and pad_xyz at closure even before another motion in the same cell.
+Robot x.vel, y.vel, theta.vel are wheel-derived body m/s, m/s, rad/s. base_from_start_m_rad
+is the change in map x,y,yaw. Exploration views use map positions and headings.
+Reobserve before using an old estimate. No trajectory library is attached to this experiment."""
+
+
+CAD_IK_PROMPT = """For CAD grasps nominal_ik_arms lists the arms with a pre_xyz to xyz joint solution at the
+current base and lift. An empty list means no solution was found from this posture. Recheck after moving.
+IK cannot check obstacles or prove contact. closing_axis is the line joining the opposing finger pads.
+For a known upright bottle, approach="side" may also return tilted options about that axis at the same
+middle contact. tilt_rad is the downward tilt from horizontal. tcp_offset_m is the distance from xyz
+to contact_xyz along the approach axis. Allow room for the whole arm, fingers and bottle.
+When changing hands, check alignment, support and both wrist views before deciding whether to release."""
+
+
+NEIGHBOR_PROMPT = """Protect neighboring products. Reobserve if unsure. If one fell or shifted, confirm its identity
+and original shelf spot. Use front RGB-D robo.propose_grasps to regrasp it, then return it upright there
+in small, checked moves. Verify the restored display and the order before finish."""
+
+
+def student_prompt(*, grasps, navigation=False, sensor_map=False):
+    instructions = STUDENT_PROMPT.format(
+        view_frame="map XY, yaw in degrees from map +X" if sensor_map else "relative XY, heading in degrees from start",
+        bearing_frame="from map +X" if sensor_map else "relative to your start",
+    )
+    parts = [instructions, OBSERVE_PROMPT, SENSOR_MAP_PROMPT if sensor_map else HISTORY_PROMPT]
+    if navigation:
+        parts.append(NAVIGATION_PROMPT)
     if grasps:
         parts.extend([GRASP_CHOICE_PROMPT, GRASP_PROMPT, DEPTH_GRASP_PROMPT])
+        if sensor_map:
+            parts.extend([CAD_IK_PROMPT, NEIGHBOR_PROMPT])
     return "\n".join(parts)
 
 
-PROMPT = """Control HEI ReBot Lift in MuJoCo. Inspect the three RGB views and privileged measurements each turn.
-Return JSON with one code string. Write a short Python cell starting with a # comment about visible evidence.
-You may combine motions. New images arrive after your cell returns. Only named robo calls, assignments, indexing, if.
-Segment names are STRING ARGUMENTS to robo.tune_segment. No segment is a callable function.
-Specify your own segment reference, speed_scale and offset_xyz in metres.
-Registered demo and offsets only for clear_carton/align/insert (XY) and lower (Z). Limits ±0.030 m, speed 0.5-1.2.
-World x forward, y left, z up. Measurements in mm. Inspect completed motions, last attempt and contacts.
-completed describes past outcomes, not the current pose. Repeat any segment to realign from new observations.
-Raw controls are independent of segment history. Either arm="left" or arm="right".
-robo.move_base(dx=0,dy=0,dyaw=0) uses world metres and radians. robo.set_lift(height_mm=-100) in [-700,0].
-robo.move_delta(arm="left",dxyz=[0,0,0]) translates by metres. robo.move_pose(arm="left",xyz=[x,y,z]) uses world metres.
-robo.home(arm="left") returns the arm to its initial joints. Arm motion holds the current grip by default.
-robo.set_gripper(arm="left",gripper=-1) opens, +1 closes, 0 holds. Releasing does not require shelf support.
-Suggested sequence for named segments:
-settle → base_x → base_y → ready → approach → descend → close → test_lift → clear → clear_carton → align → insert → lower → release.
-Before descending compare left_tcp_mm XY to object_mm XY. Descend moves the lift only and cannot correct XY.
-If the gripper is off-centre, approach above the neck first.
-settle initializes contacts. base_x and base_y align the chassis in either order after settling.
-ready sets lift, approach moves the left arm over the neck, descend moves the lift to -650 mm.
-close grips at the current pose. For empty grip in carton, robo.set_gripper(arm="left",gripper=-1) reopens.
-test_lift raises the lift. Compare object motion and finger contacts.
-"clear" raises the tested grasp above the carton.
-"clear_carton" is lateral travel to slot Y at clearance height.
-"align" advances to shelf entrance X=300 mm when lateral travel is complete.
-"insert" moves from shelf entrance to slot XY. Inspect XY after moving, even when the grip is secure.
-"lower" sets down at the shelf after insertion. Aim for XY distance <=14 mm.
-"release" opens and withdraws and measures the outcome.
-If misaligned, choose a revised TOTAL offset or a raw action. robo.state() observes only.
-Use robo.finish(status="success",summary="brief evidence") or status="stuck" to end the task.
-Success needs continuous support without pad contact, upright cosine >0.98, XY distance <35 mm and peak
-speeds <10 mm/s and <0.10 rad/s throughout the final 0.5 s. Use stuck any time you cannot proceed.
+def _printed(history, rows):
+    """Keep whole computed lines and any printed measurements missing from the projected receipts."""
+    feedback = history[-1]["feedback"]
+    text = feedback.get("stdout")
+    if not text:
+        return ""
+    # Printed candidates can come from a saved local, even after their original receipt was dropped.
+    for past in reversed(history):
+        if "'sku':" not in text:
+            break
+        for call in past["feedback"].get("call_results", []):
+            if call["tool"] == "find_object" and call["result"].get("hint_only"):
+                for obj in call["result"]["objects"]:
+                    text = text.replace(str(obj), str({k: v for k, v in obj.items() if k != "sku"}))
 
-For named segments use this Python pattern in the code string. Change the value of name to your
-chosen segment. Select the parameters based on current evidence.
-# brief assessment of current evidence
-name = "settle"
-p = robo.tune_segment(segment=name, reference="script", speed_scale=1.0, offset_xyz=[0,0,0])
-if p["status"] == "ready":
-    r = robo.execute_segment(plan_id=p["plan_id"])
-Use tune_segment and execute_segment for named motions. Calls like robo.settle() or robo.insert() do not exist.
-Compare the most recent measurements with the task goal before claiming success.
-After withdrawal, inspect last_500ms and decide whether to finish or continue. A receipt alone does not prove placement."""
+    # State is always supplied afresh. Deduplicate other results only when they remain visible.
+    echoes = {str(c["result"]) for c in feedback.get("call_results", []) if c["tool"] == "state"}
+    for row in rows:
+        if "result" not in row:
+            continue
+        result = row["result"]
+        echoes.add(str(result))
+        if row["tool"] == "find_object" and result.get("hint_only") and isinstance(result["objects"], list):
+            echoes.add(str(result["objects"]))
+            echoes.update(map(str, result["objects"]))
+    text = "".join(line for line in text.splitlines(keepends=True) if line.removesuffix("\n") not in echoes)
+    if text:
+        for echo in sorted(echoes, key=len, reverse=True):
+            if echo.startswith(("{", "[{")):
+                text = text.replace(echo, "[tool result]")
+    # A saved grasp can exceed the display budget by its formatting alone.
+    # Only compact exact recorded values. Never parse a cell's stdout as code.
+    for past in reversed(history):
+        if len(text) <= 512 or "'contact_xyz':" not in text:
+            break
+        for call in past["feedback"].get("call_results", []):
+            if call["tool"] == "propose_grasps":
+                for grasp in call["result"].get("candidates", []):
+                    if str(grasp) in text:
+                        text = text.replace(str(grasp), json.dumps(grasp, allow_nan=False, separators=(",", ":")))
+    if len(text) > 512:
+        marker = "[output truncated]\n"
+        end = text.rfind("\n", 0, 512 - len(marker)) + 1
+        return text[:end] + marker
+    return text
 
 
 class Decisions:
@@ -323,8 +399,9 @@ class Decisions:
         rows, omitted = project_call_results(calls)
         if omitted:
             rows.insert(0, dict(omitted_call_results=omitted))
-        if feedback.get("stdout") and not feedback.get("call_results"):
-            rows.append(dict(printed=feedback["stdout"][:512]))
+        if text := _printed(history, rows):
+            # Leave the latest structured receipt last for motion feedback.
+            rows.insert(0, dict(printed=text))
         if feedback.get("exception"):
             rows.append(dict(code=turn["code"][:300], exception=str(feedback["exception"])[:180]))
         return rows

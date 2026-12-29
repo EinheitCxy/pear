@@ -6,6 +6,11 @@ from ..perception.client import product_hint
 from ..perception.spatial import Frame, support_hint
 from ..tasks.services import RetailServices
 
+EXPIRED_IMAGE = (
+    "Unknown or expired image. Use a frame_id from the same camera in the same cell. "
+    "A new observation, motion or recapture expires it."
+)
+
 
 class Views:
     """Use only camera observations, calibration and public retail records."""
@@ -23,10 +28,14 @@ class Views:
         restock_plan=None,
         capture=None,
         motor_state=None,
+        current_tick=None,
+        front_candidates=None,
     ):
         self.rgb = rgb
         self.capture = capture
         self.motor_state = motor_state
+        self.current_tick = current_tick
+        self.front_candidates = front_candidates
         self.depth_sources = {}
         self.carton = carton
         self.live = live
@@ -38,10 +47,27 @@ class Views:
         self.calibrated = calibrated
         self.focus = None
         self.frames = {}
+        self.front_measured = None
         self.frame_id = 0
 
-    def snapshot(self, camera, pixel_xy=None):
-        frame = self.capture(camera) if self.capture else Frame(self.rgb(camera), 0)
+    def invalidate(self):
+        self.clear_frames()
+        self.focus = None
+
+    def clear_frames(self):
+        self.frames.clear()
+        self.front_measured = None
+
+    def snapshot(self, camera, pixel_xy=None, *, robot=None):
+        # Bind the camera transform, the grasp query and the displayed robot to one encoder sample.
+        reading = None
+        if camera == "front" and self.motor_state is not None:
+            reading = self.motor_state() if robot is None else robot
+            frame = self.capture(camera, robot=reading)
+            if reading["ticks"] != frame.tick:
+                raise ValueError("Encoders and front image must share a tick")
+        else:
+            frame = self.capture(camera) if self.capture else Frame(self.rgb(camera), 0)
         if pixel_xy is not None:
             x, y = pixel_xy
             h, w = frame.rgb.shape[:2]
@@ -49,10 +75,7 @@ class Views:
                 raise ValueError("Pixel outside RGB frame")
         if frame.source != self.depth_sources.setdefault(camera, frame.source):
             raise ValueError("Camera depth source changed during episode")
-        if camera == "front" and self.motor_state is not None:
-            reading = self.motor_state()
-            if reading["ticks"] != frame.tick:
-                raise ValueError("Encoders and front image must share a tick")
+        if reading is not None:
             self.front_measured = reading["measured"].copy()
         self.frame_id += 1
         self.frames[camera] = self.frame_id, frame
@@ -63,7 +86,7 @@ class Views:
         if frame_id is None and self.frame_id == 0:
             self.snapshot(camera)
         if camera not in self.frames or (frame_id is not None and self.frames[camera][0] != frame_id):
-            raise ValueError("Unknown or expired image")
+            raise ValueError(EXPIRED_IMAGE)
         return self.frames[camera]
 
     def _frame(self, camera, frame_id):
@@ -88,13 +111,19 @@ class Views:
         x, y, r, b = box_xyxy or [0, 0, w, h]
         if not (0 <= x < r <= w and 0 <= y < b <= h):
             raise ValueError(f"Box outside RGB frame {w}x{h}: require 0 <= x0 < x1 <= {w}, 0 <= y0 < y1 <= {h}")
+        result = dict(camera=camera, box_xyxy=[x, y, r, b])
+        if self.capture is not None and self.current_tick is not None:
+            number, exposure = self.frames[camera]
+            if exposure.tick != self.current_tick():
+                result.update(frame_id=number, capture_tick=exposure.tick)
         self.focus = png(frame[y:b, x:r])
-        return dict(camera=camera, box_xyxy=[x, y, r, b])
+        return result
 
-    def attach(self, blocks):
+    def attach(self, blocks, *, consume=True):
         if self.focus is not None:
             blocks.extend([dict(type="text", text="focus"), dict(type="image", image=self.focus)])
-            self.focus = None
+            if consume:
+                self.focus = None
 
     def segment(self, query, camera="front", frame_id=None):
         frame = self._frame(camera, frame_id)
@@ -118,12 +147,14 @@ class Views:
 
         names = product_names()
         if query not in names:
-            raise ValueError("Expected a known RetailMJCF SKU")
+            raise ValueError("Expected a known catalog SKU")
         frame, meta = self._measurement(camera, frame_id)
         prompt = "Coca-Cola 375ml bottle" if query == "Coke375" else names[query]
         regions = product_hint(
             self.segment_client, frame.rgb, prompt, depth_ranking=frame.world_from_camera is not None
         )
+        if self.front_candidates is not None and camera == "front":
+            self.front_candidates(meta["frame_id"], query, regions)
         objects = []
         low = None
         for region in regions:

@@ -4,10 +4,12 @@ import hashlib
 import json
 import random
 import secrets
+from copy import copy
 from functools import partial
 
 import numpy as np
 
+from ..evaluation.contacts import PadGaps
 from ..perception.spatial import capture_sim_rgbd
 from ..restock_memory import RestockMemory
 from ..robot import driver
@@ -38,16 +40,8 @@ from .realism import FEATURES, MotorBus, vary_scene
 
 class RestockStation(CartonPhysics):
     restock = True
-    policy_prompt = """Single PET bottle transfer in MuJoCo. The host uses privileged anchors and contact feedback.
-Read robo.state()["restock"] and the last receipt. Use one current segment at a time.
-robo.recall(segment=...) optionally reads a past measured trajectory or returns None. It never moves the robot.
-p=robo.tune_segment(segment=...,reference="script",speed_scale=1.0,offset_xyz=[0,0,0])
-if p["status"] == "ready": r=robo.execute_segment(plan_id=p["plan_id"])
-A plan expires on the next plan or motion. Only clear_carton, align, insert and lower take offsets or a
-registered demo. Horizontal changes for carriage, vertical for lower. Max 30 mm each and speed 0.5 to 1.2.
-For needs_recovery use fresh evidence to retry the same segment with corrected TOTAL offsets, or use a
-raw primitive. Release opens and withdraws. Check the measurements and choose whether to continue.
-Stages: """ + ", ".join(STAGES)
+    # Fixed horizontal base-to-TCP offset used only by the offline reference.
+    script_reach_xy = (0.59, 0.23)
 
     def __init__(
         self,
@@ -60,8 +54,6 @@ Stages: """ + ", ".join(STAGES)
         scene_seed=0,
         upper_z=0.92,
         registration=0.0,
-        memory=None,
-        develop=False,
         demos=None,
         trajectory_history=None,
         features=(),
@@ -100,7 +92,7 @@ Stages: """ + ", ".join(STAGES)
         self.realism_seed = seed % 2**64
         if model is not None and "bottles" in self.features:
             raise ValueError("Bottle dynamics require a fresh scene build")
-        supplied_model = model
+        use_broadphase = model is None or self.features & {"randomize", "wheels"}
         if model is None:
             model = build(
                 "supermarket",
@@ -110,14 +102,11 @@ Stages: """ + ", ".join(STAGES)
                 upper_z=upper_z,
                 bottle_seed=seed if "bottles" in self.features else None,
             )
-        elif self.features & {"randomize", "wheels"}:
-            from copy import copy
-
+        else:
             model = copy(model)
         self.light_gain = vary_scene(model, self.realism_seed) if "randomize" in self.features else 1.0
         super().__init__(model, drive, [NOMINAL_SLOT[0], slot_y])
-        # Body masks must never change on an externally shared model.
-        if model is not supplied_model:
+        if use_broadphase:
             # Skip clearing the debug overlay for every mesh BVH node each tick.
             # This flag does not disable collision traversal or camera rendering.
             model.vis.global_.bvactive = 0
@@ -128,7 +117,8 @@ Stages: """ + ", ".join(STAGES)
         self.base_goal[:2] = rng.randint(-300, -50) / 1000, rng.randint(-75, 275) / 1000
         self.initialize_base()
         if "bus" in self.features:
-            self.bus = MotorBus(self._packet(), self.realism_seed)
+            self.joint_drive.configure_lift(model)
+            self.bus = MotorBus(self._packet(), self.realism_seed, hz=driver.max_loop_freq_hz)
         # Choose an existing bottle before any contact samples, motion plans or memory lookups.
         stock = sorted(
             (i for i, name in self.objects.items() if name.startswith("hei_object_stock_")),
@@ -136,7 +126,10 @@ Stages: """ + ", ".join(STAGES)
         )
         if sku == "random":
             sku = random.Random(f"sku:{seed}").choice(sorted(catalog))
+        from .order import planogram
+
         self.sku = sku
+        self.restock_plan = planogram(sku, seed)
         self.obj = rng.choice([i for i in stock if self.objects[i].startswith(f"hei_object_stock_{sku}_")])
         self.source_index = stock.index(self.obj)
         self.slot_z = self.shelf_top + catalog[sku] / 2
@@ -182,8 +175,19 @@ Stages: """ + ", ".join(STAGES)
         self.events_log = []
         self.failure = None
         self.timeline = []
+        self.memory = None
+        if self.features:
+            settings = dict(features=sorted(self.features), seed=self.realism_seed)
+            if "mitsuba" in self.features:
+                settings.update(spp=optical_spp, backend=optical_backend)
+            self.episode["simulation"] = settings
+
+    def _start_script_memory(self, path, develop):
+        """Only the offline script uses designated-object corrections."""
+        if self.decisions is not None or self.memory is not None:
+            raise ValueError("Script memory requires an unused offline station")
         # Replacing a file at the same path must invalidate the associated motor corrections.
-        versions = {"script": "cad-top-dynamic-v3"}
+        versions = {"script": "cad-top-dynamic-v4"}
         for name, demo in self.demos.items():
             digest = hashlib.sha256()
             for data in (demo.anchor, demo.times, demo.poses, demo.gripper):
@@ -191,30 +195,26 @@ Stages: """ + ", ".join(STAGES)
             versions[name] = digest.hexdigest()
         context = dict(
             task="single-PET-v3",
-            source=self.objects[self.obj],
-            fixture=f"supermarket-retail-pet-seed-{scene_seed}",
+            source=self.episode["object"],
+            fixture=f"supermarket-retail-pet-seed-{self.scene_seed}",
             shelf="middle",
-            upper_z=upper_z,
+            upper_z=self.episode["upper_z"],
             robot="hei-rebot-lift",
             impratio=self.model.opt.impratio,
-            product=sku,
+            product=self.sku,
             reference=versions,
-            gripper_drive=drive.describe(),
+            gripper_drive=self.drive.describe(),
             sensing="privileged",
-            registration=registration,
-            driver_profile="hei-sdk-v1",
+            registration=self.registration,
+            driver_profile=driver.profile(bus_enabled=self.bus is not None),
             dt=self.dt,
             solver=int(self.model.opt.solver),
             noslip=self.model.opt.noslip_iterations,
         )
         if self.features:
-            settings = dict(features=sorted(self.features), seed=self.realism_seed)
-            if "mitsuba" in self.features:
-                settings["spp"] = optical_spp
-                settings["backend"] = optical_backend
-            self.episode["simulation"] = context["simulation"] = settings
+            context["simulation"] = self.episode["simulation"]
         initial = json.dumps([self.episode[k] for k in ("base_xyyaw", "object_xyz_m", "slot_xyz_m")])
-        self.memory = RestockMemory(memory, context=context, initial=initial, develop=develop)
+        self.memory = RestockMemory(path, context=context, initial=initial, develop=develop)
 
     def close(self):
         self._optical_scene = None
@@ -333,12 +333,14 @@ Stages: """ + ", ".join(STAGES)
         if hasattr(self, "tail_peak"):
             del self.tail_peak
         before_overlap, before_other = self.overlap_steps, self.other_pad_steps
-        self.lost_steps = self.longest_contact_gap = 0
+        self.pad_gaps = PadGaps()
+        if self.bus is not None:
+            first_packet, start_time = self.bus.seq, self.data.time
         try:
             for motion in motions:
                 self.timeline.append(dict(start=self.ticks, phase=motion.phase))
                 run_motion(self, motion)
-            reason = self._verify(name)
+            reason = self._verify(name) if name in STAGES else None
             if name in self.retries and self.ticks > begin:
                 self.corrections[name] += 1
             if reason:
@@ -359,19 +361,22 @@ Stages: """ + ", ".join(STAGES)
             status = "execution_failed"
         finally:
             self.base_velocity[:] = 0
-            # A blocked base can finish short. The next delta starts at the measured pose.
-            self.base_goal[:] = self.measured_base
+            if not self.chassis.body_commands:
+                # Only the offline position servo tracks a world reference.
+                self.base_goal[:] = self.measured_base
             self.lift_velocity = 0.0
             for velocity in self.arm_velocity.values():
                 velocity[:] = 0
             self._apply_pose()
+        arm = motions[0].arm if motions[0].channel in ("arm", "hold") else None
+        measurements = self._measurements(arm or "left")
         result = dict(
             receipt_id=len(self.events_log) + 1,
-            arm=motions[0].arm if motions[0].channel in ("arm", "hold") else None,
+            arm=arm,
             right_pads=self.right_pad_count,
             overlap_steps=self.overlap_steps - before_overlap,
             other_pad_steps=self.other_pad_steps - before_other,
-            max_zero_pad_steps=self.longest_contact_gap,
+            max_zero_pad_steps=self.pad_gaps.longest[arm or "left"],
             stage=name,
             status=status,
             reason=reason,
@@ -379,7 +384,7 @@ Stages: """ + ", ".join(STAGES)
             executed_steps=self.ticks - begin,
             pads=self.pad_count,
             supported=self.supported,
-            opening_m=self._measured_opening("left"),
+            opening_m=measurements["opening_m"],
         )
         if not self.decisions:
             result["allowed_next"] = "stuck" if self.failure else self.stage
@@ -388,7 +393,7 @@ Stages: """ + ", ".join(STAGES)
         if name == "release":
             result["checks"] = self.checks
         registered = "demo" if name in self.demos else "script"
-        if not self.decisions and params is not None and reference == registered:
+        if self.memory is not None and not self.decisions and params is not None and reference == registered:
             self.memory.record(name, **params, receipt=result)
         self.events_log.append(
             dict(
@@ -396,10 +401,15 @@ Stages: """ + ", ".join(STAGES)
                 start=begin,
                 end=self.ticks,
                 reference=reference,
-                measurements=self._measurements(),
+                measurements=measurements,
                 params=params,
             )
         )
+        if self.bus is not None:
+            # Host-only timing. Sampling a command and applying it to the driver are separate events.
+            self.events_log[-1]["command_bus"] = dict(
+                sampled=self.bus.seq - first_packet, applied_by_end=self.bus.sent_at >= start_time
+            )
         if self.decisions:
             # Keep full scoring evidence in the host log, even on a failed release.
             if status == "execution_failed":
@@ -407,13 +417,21 @@ Stages: """ + ", ".join(STAGES)
             return dict(status="moved", stage=name, receipt_id=result["receipt_id"], executed_steps=self.ticks - begin)
         return result
 
-    def _measurements(self):
+    def _measurements(self, arm="left"):
+        """Host diagnostics for the designated object, independent of which item completes the order."""
         p = self.data.xpos[self.obj]
+        hands = {
+            side: dict(gap_m=2 * self._measured_opening(side), max_zero_pad_steps=self.pad_gaps.longest[side])
+            for side in ("left", "right")
+        }
         return dict(
+            object=self.objects[self.obj],
             object_xyz=p.tolist(),
             slot_error_m=float(np.linalg.norm(self.slot - p[:2])),
             lift_m=float(p[2] - self.initial[2]),
-            opening_m=self._measured_opening("left"),
+            opening_arm=arm,
+            opening_m=hands[arm]["gap_m"] / 2,
+            hands=hands,
             upright=float(self.data.xmat[self.obj, 8]),
         )
 
@@ -421,7 +439,7 @@ Stages: """ + ", ".join(STAGES)
         p = self.data.xpos[self.obj]
         if name in CARRIAGE[:2]:
             axis = int(name == "base_y")
-            if abs(self.measured_base[axis] - self.initial[axis] + [0.5, 0.23][axis]) > 0.001:
+            if abs(self.measured_base[axis] - self.initial[axis] + self.script_reach_xy[axis]) > 0.001:
                 return "base_alignment"
         if name == "approach":
             xyz, rot = self.pose("left")

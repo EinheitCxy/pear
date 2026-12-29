@@ -94,9 +94,41 @@ def test_unmeasured_latest_arm_is_not_silently_replaced(tmp_path):
     assert history.recall("Coke375", "move_arm", "left")["receipt_id"] == 1
 
 
+@pytest.mark.parametrize(
+    "stage,arm,other",
+    [("set_gripper", "left", 1), ("move_arm", "left", 1), ("set_lift", None, 1), ("move_base", None, 5)],
+)
+def test_unrelated_channel_drift_does_not_prove_requested_motion(tmp_path, stage, arm, other):
+    _archive(tmp_path, [_event(1, 0, 50, stage, arm)], stationary=True)
+    _change_trace(tmp_path, other, np.arange(5) * 0.00001)
+    assert TrajectoryHistory(tmp_path).recall("Coke375", stage) is None
+
+
+def _change_trace(path, channel, delta):
+    file = path / "trace.csv"
+    header = file.read_text().splitlines()[0].removeprefix("# ")
+    trace = np.loadtxt(file, delimiter=",")
+    trace[:, channel] += delta
+    np.savetxt(file, trace, delimiter=",", header=header)
+
+
+def test_keyframes_include_measured_excursion_between_uniform_samples(tmp_path):
+    _archive(tmp_path, [_event(1, 0, 100, "set_gripper", "left")])
+    pulse = np.zeros(10)
+    pulse[3] = 0.012
+    _change_trace(tmp_path, 11, pulse)
+    frames = TrajectoryHistory(tmp_path).recall("Coke375", "set_gripper")["keyframes"]
+    rows = [frame["row"] for frame in frames]
+    assert rows == sorted(set(rows)) and len(rows) == 5
+    assert rows[0] == 0 and rows[-1] == 9 and 3 in rows
+    assert max(frame["opening_m"] for frame in frames) == pytest.approx(0.052)
+
+
 @pytest.mark.parametrize("stage", ["move_base", "set_lift"])
 def test_motion_without_arm_between_sample_boundaries(tmp_path, stage):
     _archive(tmp_path, [_event(1, 0, 17), _event(2, 17, 41, stage, None)])
+    if stage == "set_lift":
+        _change_trace(tmp_path, 4, np.arange(4) * 0.001)
     result = TrajectoryHistory(tmp_path).recall("Coke375", stage)
     assert result["sample_rows"] == [1, 3]
     assert result["keyframes"][-1]["base_delta_m_rad"] == [2, -2, 0]

@@ -1,4 +1,4 @@
-"""Exercise the online Agent, cells, receipts and ledger without creating a simulator."""
+"""Exercise offline restocking cells, receipts and ledger on CPU."""
 
 import json
 from collections import deque
@@ -14,7 +14,6 @@ pytest.importorskip("hei_robot_mujoco_physics_scene")
 from examples.hei_rebot.agent import Agent
 from examples.hei_rebot.restock_memory import RestockMemory
 from examples.hei_rebot.restocking import RestockStation, station
-from examples.hei_rebot.restocking.online import interact
 from examples.hei_rebot.sim import STATE_NAMES
 
 
@@ -44,6 +43,7 @@ class RecordedInputs(RestockStation):
             xmat=np.eye(3).reshape(1, 9),
             joint=lambda _: SimpleNamespace(qvel=np.zeros(6)),
         )
+        self.chassis = SimpleNamespace(body_commands=False)
         self.base_goal, self.base_velocity = np.zeros(3), np.zeros(3)
         self.base_controls, self.base_forces = [], []
         self.wheel_trace, self.bus = [], None
@@ -175,10 +175,12 @@ def test_recall_miss_is_data_and_only_explicit_calls_move(new_station, teacher):
     assert agent.cells._locals["h"] is None
     assert feedback["call_results"][0]["result"] is None
     assert len(sim.events_log) == 1
-    obs = json.loads(agent.request()["messages"][1]["content"][0]["text"])
-    assert [c["tool"] for c in obs["prior"]] == ["recall", "set_gripper"]
-    assert obs["prior"][0]["result"] is None
-    assert obs["prior"][1]["result"]["receipt_id"] == 1
+    prior = agent.decisions.prior(agent.history)
+    assert [c["tool"] for c in prior] == ["recall", "set_gripper"]
+    assert prior[0]["result"] is None
+    assert prior[1]["result"]["receipt_id"] == 1
+    with pytest.raises(ValueError, match="offline"):
+        agent.request()
     assert sim.ticks == agent.bridge.ledger.env_steps() == 550
 
 
@@ -195,17 +197,31 @@ def test_recall_hit_does_not_apply_history_or_change_plan(new_station, teacher):
 
     sim.trajectory_history = SimpleNamespace(recall=query)
     agent = Agent(sim, privileged=teacher)
-    assert "keyframes" not in str(agent.request()["messages"][1])
+    assert agent.decisions.prior(agent.history) == []
     assert not lookups
     feedback = agent.execute('h=robo.recall(segment="move_arm",arm="left")')
     assert not feedback["exception"]
     assert lookups == [("Coke375", "move_arm", "left")]
-    obs = json.loads(agent.request()["messages"][1]["content"][0]["text"])
-    assert obs["prior"][0]["result"] == agent.cells._locals["h"] == hit
+    prior = agent.decisions.prior(agent.history)
+    assert prior[0]["result"] == agent.cells._locals["h"] == hit
+    with pytest.raises(ValueError, match="offline"):
+        agent.request()
     assert sim.ticks == agent.bridge.ledger.env_steps() == 0 and not sim.events_log and sim.pending is None
     assert not agent.execute("if h is not None:\n    robo.move_base(dx=0.02)")["exception"]
     np.testing.assert_allclose(sim.base_goal, [0.02, 0, 0])
     assert len(sim.events_log) == 1
+
+
+def test_legacy_history_cannot_be_used_with_sensor_survey(new_station, tmp_path):
+    from examples.hei_rebot.restock import run
+
+    sim = new_station()
+    sim.trajectory_history = SimpleNamespace(recall=lambda *args: pytest.fail("Unexpected online recall"))
+    with pytest.raises(ValueError, match="offline"):
+        run(sim, tmp_path / "invalid", sensor_survey=tmp_path / "survey.npz", navigation_config=tmp_path / "map.json")
+    sim.start_decisions()
+    with pytest.raises(ValueError, match="offline"):
+        Agent(sim, navigation=SimpleNamespace(sensors=object()))
 
 
 def test_script_keeps_detailed_host_receipts(new_station):
@@ -231,7 +247,7 @@ def test_query_receipts_survive_large_cells_without_repeating_frames(new_station
     feedback = agent.execute(code)
     assert not feedback["exception"]
     assert len(agent.history[-1]["feedback"]["call_results"]) == 31
-    prior = json.loads(agent.request()["messages"][1]["content"][0]["text"])["prior"]
+    prior = agent.decisions.prior(agent.history)
     assert [entry["result"]["segment"] for entry in prior] == ["insert", "move_arm"]
     assert all(entry["result"]["keyframes"] == frames for entry in prior)
     assert sim.ticks == 0
@@ -261,9 +277,9 @@ def test_teacher_replay_requires_cells(new_station, tmp_path):
 def test_saved_cells_reproduce_policy_branch_and_focus(new_station, tmp_path, teacher):
     from examples.hei_rebot.restock import run
 
-    live = new_station()
-    live.start_decisions()
-    agent = Agent(live, privileged=teacher)
+    reference = new_station()
+    reference.start_decisions()
+    agent = Agent(reference, privileged=teacher)
     action = (
         'p=robo.tune_segment(segment="settle")\nr=robo.execute_segment(plan_id=p["plan_id"])'
         if teacher
@@ -274,8 +290,10 @@ def test_saved_cells_reproduce_policy_branch_and_focus(new_station, tmp_path, te
         'robo.show(camera="front")\n' + action,
         'if r["status"]=="moved":\n    robo.finish(status="stuck",summary="same receipt")',
     ]
-    replies = iter(cells)
-    interact(agent, lambda _: next(replies), tmp_path)
+    for code in cells:
+        assert len(agent.observe_cameras()) == 3
+        agent.bridge.views.attach([])  # Consume the preceding show without creating a model request.
+        assert not agent.execute(code)["exception"]
     assert agent.sim.claim == "stuck"
     sim = new_station()
     sim.neighbors, sim.origins = [0], sim.data.xpos.copy()
@@ -289,6 +307,7 @@ def test_saved_cells_reproduce_policy_branch_and_focus(new_station, tmp_path, te
     out = tmp_path / "replay"
     report = run(sim, out, cells=cells, replay_teacher=teacher)
     assert report["privileged"] == teacher
+    assert not (out / "memory.json").exists()
     if not teacher:
         assert report["depth_sources"]["front"] == "none"
     assert report["scoring"] == ("designated" if teacher else "order")
@@ -377,17 +396,15 @@ def test_student_runner_scores_the_other_matching_bottle_across_cells(tmp_path, 
     assert "hei_object" not in json.dumps(hit)
 
 
-def test_realign_after_a_completed_segment_and_record_early_claim(agent, tmp_path):
+def test_realign_after_a_completed_segment_and_record_early_claim(agent):
     align = 'p=robo.tune_segment(segment="base_x")\nr=robo.execute_segment(plan_id=p["plan_id"])'
-    cells = iter([align, "robo.move_base(dx=0.012)", align, 'robo.finish(status="success",summary="claim")'])
-
-    def policy(body):
-        return next(cells)
-
-    interact(agent, policy, tmp_path)
-    requests = [json.loads(line) for line in (tmp_path / "requests.jsonl").read_text().splitlines()]
-    states = [json.loads(body["messages"][1]["content"][0]["text"])["robot"] for body in requests]
-    assert [r["base_xyyaw"][0] for r in states] == pytest.approx([0, -0.478, -0.466, -0.478])
+    cells = [align, "robo.move_base(dx=0.012)", align, 'robo.finish(status="success",summary="claim")']
+    states = []
+    for code in cells:
+        states.append(agent.sim.state())
+        assert not agent.execute(code)["exception"]
+    x = agent.sim.initial[0] - agent.sim.script_reach_xy[0]
+    assert [r["base_xyyaw"][0] for r in states] == pytest.approx([0, x, x + 0.012, x])
     assert states[-1]["restock"]["completed"] == ["base_x"]
     assert agent.sim.claim == "success" and not agent.success
     assert agent.bridge.ledger.env_steps() == agent.sim.ticks
@@ -404,20 +421,15 @@ def test_a_new_miss_supersedes_prior_success_without_locking_the_segment(agent):
     assert [event["pads"] for event in agent.sim.events_log] == [2, 0, 2]
 
 
-def test_repeated_empty_close_and_release_leave_policy_in_control(agent, tmp_path):
+def test_repeated_empty_close_and_release_leave_policy_in_control(agent):
     agent.sim.height_mm = -90
-    cells = iter(["close"] * 4 + ["release", "settle", "finish"])
-
-    def policy(body):
-        name = next(cells)
-        if name == "finish":
-            return 'robo.finish(status="stuck",summary="still in carton")'
-        return f'p=robo.tune_segment(segment="{name}")\nr=robo.execute_segment(plan_id=p["plan_id"])'
-
     # Model a full failed measurement window for the independent scorer.
     agent.sim.samples.extend([(False, True, True, False, 0, 0)] * 250)
     agent.sim.window_measurements = [(1, 0.8)] * 250
-    interact(agent, policy, tmp_path)
+    for name in ["close"] * 4 + ["release", "settle"]:
+        code = f'p=robo.tune_segment(segment="{name}")\nr=robo.execute_segment(plan_id=p["plan_id"])'
+        assert not agent.execute(code)["exception"]
+    assert not agent.execute('robo.finish(status="stuck",summary="still in carton")')["exception"]
     assert agent.sim.corrections["close"] == 3
     assert [event["stage"] for event in agent.sim.events_log] == ["close"] * 4 + ["release", "settle"]
     assert agent.sim.events_log[-2]["checks"]["supported"] is False
@@ -519,3 +531,40 @@ def test_replay_uses_the_saved_draw_and_slot_override_does_not_change_pick(monke
     np.testing.assert_array_equal(fixed.base_goal, first.base_goal)
     first.base_goal[0] += 0.1
     assert first.episode["base_xyyaw"] == fixed.base_goal.tolist()
+
+
+def test_script_memory_is_only_built_by_explicit_script(make_episode):
+    sim = make_episode(episode_seed=0)
+    assert sim.memory is None
+    sim.drive = SimpleNamespace(describe=dict)
+    sim._start_script_memory(None, False)
+    assert isinstance(sim.memory, RestockMemory)
+    assert json.loads(sim.memory.initial)[0] == sim.episode["base_xyyaw"]
+
+
+@pytest.mark.parametrize("arm,limit", [("right", 1.5), ("left", 0.3)])
+def test_joint_preflight_needs_driver_limits_only(arm, limit):
+    from examples.hei_rebot.restocking.motion import Motion, preflight
+
+    q = np.array([limit, -1.0, -1.0, 0.0, 0.0, 0.0])
+    unit = SimpleNamespace(goals={arm: q}, dt=0.002)
+    motion = Motion("arm", q[None, :].copy(), 0.0, "move_pose", arm)
+    preflight(unit, [motion])
+    motion.points[0, 0] += 0.001
+    with pytest.raises(ValueError, match="joint_limit"):
+        preflight(unit, [motion])
+
+
+@pytest.mark.parametrize("method", ["begin", "observe"])
+def test_scorer_failure_stays_out_of_policy_receipts(method):
+    from examples.hei_rebot.restocking.motion import observed_step
+
+    def fail():
+        raise ValueError("hidden body")
+
+    score = SimpleNamespace(begin=lambda: None, observe=lambda: None)
+    setattr(score, method, fail)
+    sim = SimpleNamespace(decisions=SimpleNamespace(order_score=score), _step=lambda: None)
+    with pytest.raises(RuntimeError, match="Order evidence") as err:
+        observed_step(sim)
+    assert str(err.value.__cause__) == "hidden body" and "hidden body" not in str(err.value)

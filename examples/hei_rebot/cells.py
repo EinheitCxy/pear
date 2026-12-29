@@ -17,11 +17,14 @@ _COMPARE = {
     ast.GtE: operator.ge,
 }
 _RESERVED = {"robo", "range", "print"}
+_VALUE_UNITS = 4096
+# Keep enough persistent storage for one full 32-call cell of bounded returns.
+_EPISODE_UNITS = 32 * _VALUE_UNITS
 
 
 def _check_data(value):
     """Bound traversal even when repeated references form a large nested value."""
-    remaining = 4096
+    remaining = _VALUE_UNITS
 
     def visit(item, depth):
         nonlocal remaining
@@ -52,6 +55,7 @@ def _check_data(value):
             raise ValueError("Expected bounded finite JSON data")
 
     visit(value, 0)
+    return _VALUE_UNITS - remaining
 
 
 def _target(node):
@@ -155,6 +159,11 @@ def _validate(tree, tools):
                 keys.add(key.value)
                 child(key)
                 child(value)
+        elif isinstance(node, ast.Attribute):
+            raise ValueError(
+                f"Line {node.lineno}: input JSON fields are not Python variables. "
+                'Use literal values from the observation or result["key"] on a saved tool result.'
+            )
         elif isinstance(node, ast.Subscript):
             child(node.value)
             child(node.slice)
@@ -188,10 +197,15 @@ class Cells:
     def __init__(self, tools: tuple[str, ...]):
         self.tools = tools
         self._locals = {}
+        self._sizes = {}
+        self._stored_units = 0
         self.stdout = ""
 
-    def execute(self, source, dispatch):
+    def execute(self, source, dispatch, *, stop_on_finish=False):
         self.stdout = ""
+        self.calls = []
+        self._stop_on_finish = stop_on_finish
+        self._printed_chars = 0
         if not isinstance(source, str) or len(source.encode()) > 4096:
             raise ValueError("Expected up to 4096 bytes of code")
         try:
@@ -204,9 +218,14 @@ class Cells:
             raise ValueError(f"Invalid cell: {exc}") from exc
 
     def _store(self, name, value):
-        updated = {**self._locals, name: value}
-        _check_data(updated)
-        self._locals = updated
+        # Values are copied on assignment. No statement can mutate a saved value in place.
+        size = _check_data({name: value})
+        total = self._stored_units - self._sizes.get(name, 0) + size
+        if total > _EPISODE_UNITS:
+            raise ValueError("Episode variable storage full. Reassign unused names before storing more data.")
+        self._locals[name] = value
+        self._sizes[name] = size
+        self._stored_units = total
 
     def _run(self, body, dispatch):
         for stmt in body:
@@ -226,29 +245,44 @@ class Cells:
                 expr, printing = _statement_call(stmt) if isinstance(stmt, ast.Expr) else (stmt.value, False)
                 if isinstance(expr, list):
                     line = " ".join(str(self._value(item)) for item in expr) + "\n"
-                    if len(self.stdout) + len(line) > 4096:
+                    # Direct ARI echoes are bounded by the call and return budgets, and deduplicated in prior.
+                    self._printed_chars += len(line)
+                    if self._printed_chars > 4096:
                         raise ValueError("Cell print output too large")
                     self.stdout += line
                     continue
                 if isinstance(expr, ast.Call):
                     kwargs = {kw.arg: self._value(kw.value) for kw in expr.keywords}
                     _check_data(kwargs)
-                    result = dispatch(expr.func.attr, copy.deepcopy(kwargs))
-                    if result is None:
-                        if expr.func.attr != "recall":
-                            return False
-                    elif type(result) is not dict:
+                    name = expr.func.attr
+                    result = dispatch(name, copy.deepcopy(kwargs))
+                    if result is not None and type(result) is not dict:
                         raise ValueError("Tool must return a dict or None")
                     _check_data(result)
+                    # Only archive validated returns. The prefix survives an exception in a later tool.
+                    self.calls.append(dict(call=len(self.calls) + 1, tool=name, arguments=kwargs, result=result))
+                    if (self._stop_on_finish and name == "finish") or (result is None and name != "recall"):
+                        return False
                     if printing:
                         self.stdout += f"{result}\n"
-                    if result is not None and result.get("status") == "execution_failed":
-                        return False
                 else:
                     result = self._value(expr)
                 if isinstance(stmt, ast.Assign):
                     self._store(stmt.targets[0].id, copy.deepcopy(result))
+                # A failed call still returned a receipt. Do not leave an older success bound to this name.
+                if isinstance(expr, ast.Call) and result is not None and result.get("status") == "execution_failed":
+                    return False
         return True
+
+    @classmethod
+    def constant_value(cls, node, bindings, unknown):
+        """Evaluate a validated Cell expression using only proven constants. Never dispatch tools."""
+        cell = cls(())
+        cell._locals = bindings
+        try:
+            return cell._value(node)
+        except (ValueError, TypeError, ArithmeticError, LookupError):
+            return unknown
 
     def _number(self, node):
         value = self._value(node)
@@ -260,6 +294,10 @@ class Cells:
         if isinstance(node, ast.Constant):
             return node.value
         if isinstance(node, ast.Name):
+            if node.id not in self._locals:
+                raise ValueError(
+                    f"Undefined name {node.id!r}. Only names you assigned exist. Read observation values directly from JSON."
+                )
             return self._locals[node.id]
         if isinstance(node, ast.Subscript):
             return self._value(node.value)[self._value(node.slice)]

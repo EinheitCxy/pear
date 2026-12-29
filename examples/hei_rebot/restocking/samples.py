@@ -1,4 +1,4 @@
-"""Export successful Astra restocking cells using the student request verbatim."""
+"""Validate HEI order evidence and public observations, and extract teacher notes."""
 
 import base64
 import json
@@ -11,11 +11,10 @@ from typing import Literal, get_args
 from hei_robot_mujoco_zmq_protocol import STATE_NAMES
 from PIL import Image
 from pydantic import Field
+from scipy.spatial.transform import Rotation
 
 from ..agents.protocol import parse_code
 from ..ari.schemas import (
-    GRASPS,
-    INVENTORY,
     MOBILE,
     MOTION,
     RESTOCK,
@@ -27,11 +26,12 @@ from ..ari.schemas import (
     ObservedGrasps,
     StudentGrasps,
 )
+from ..evaluation.neighbors import verified_neighbors
 from ..evaluation.order import CHECKS, window_steps
 from ..perception.camera import CAMERAS
 from ..perception.spatial import Source, support_hint
-from .context import EpisodeContext, measurement_note, split_cell_notes
-from .decision import Decisions, student_prompt
+from .context import measurement_note, split_cell_notes
+from .decision import student_prompt
 from .odometry import gripper_gap_mm
 from .order import planogram, product_names, work_order
 
@@ -58,16 +58,23 @@ def _verified_order(report):
         report["order"] != task
         or report["planogram"] != plan
         or report["steps"] < required
+        or type(score["samples"]) is not int
         or score["samples"] != required
         or score["success"] is not True
-        or score["checks"] != dict.fromkeys(CHECKS, True)
-        or report["checks"] != score["checks"]
+        or score.get("placement_success") is not True
+        or any(
+            not isinstance(checks, dict) or set(checks) != set(CHECKS) or not all(v is True for v in checks.values())
+            for checks in (score["checks"], report["checks"])
+        )
         or not isinstance(matched, str)
         or not re.fullmatch(r"hei_object_stock_" + re.escape(sku) + r"_\d+", matched)
         or score["supported_objects"] != [matched]
+        or type(score["max_quantity"]) is not int
         or score["max_quantity"] != 1
     ):
         raise ValueError("Invalid order placement evidence")
+    if not verified_neighbors(score.get("neighbors"), matched, report["steps"], required):
+        raise ValueError("Invalid order neighbor evidence")
     return task, plan
 
 
@@ -149,25 +156,85 @@ def _public_sensors(data, blocks, sources, robot):
 
 
 class _Tracking(Args):
-    source: Literal["velocity_integral", "lift_encoder_mm", "arm_encoder_rad", "gripper_encoder_rad"]
+    source: Literal["lift_encoder_mm", "arm_encoder_rad", "gripper_encoder_rad"]
     requested: list[float]
-    measured: list[float] | None
-    error: list[float] | None
+    measured: list[float]
+    error: list[float]
+
+
+class _MapTracking(Args):
+    source: Literal["front_rgbd_map", "wheel_odometry_map", "front_rgbd_relocalized", "unavailable"]
+    requested: XYZ
+    measured: XYZ | None
+    error: XYZ | None
+    wheel: XYZ | None
+    visual: XYZ | None
+    visual_reason: str | None
+    yaw_cycles_from_wheels: int = 0
+    wheel_start_frame: XYZ | None = None
+    visual_start_body: XYZ | None = None
+    local_reason: str | None = None
+    map_pose: XYZ | None = None
+
+    def check_source(self, cmd):
+        if self.requested != [cmd.dx, cmd.dy, cmd.dyaw]:
+            raise ValueError("Inconsistent base request")
+        if self.source != "front_rgbd_map" and self.yaw_cycles_from_wheels:
+            raise ValueError("Unexpected visual yaw cycles")
+        if self.wheel is None:
+            # A turn from an unknown origin may yield a new map pose, never a map delta.
+            if (
+                cmd.dx
+                or cmd.dy
+                or not cmd.dyaw
+                or self.measured is not None
+                or self.visual is not None
+                or self.wheel_start_frame is None
+            ):
+                raise ValueError("Invalid unlocalized movement")
+            fixed = self.map_pose is not None
+            if self.source != ("front_rgbd_relocalized" if fixed else "unavailable") or fixed != (
+                self.visual_reason is None
+            ):
+                raise ValueError("Inconsistent relocalization")
+            return
+        if any(
+            x is not None for x in (self.wheel_start_frame, self.visual_start_body, self.local_reason, self.map_pose)
+        ):
+            raise ValueError("Mixed motion frames")
+        if self.source == "front_rgbd_map":
+            if self.visual is None or self.visual_reason is not None or self.measured is None:
+                raise ValueError("Missing map motion")
+            cycles = round((self.wheel[2] - self.visual[2]) / math.tau)
+            # The mapped endpoint and the displacement are rounded independently.
+            expected = [*self.visual[:2], self.visual[2] + cycles * math.tau]
+            if cycles != self.yaw_cycles_from_wheels or any(
+                abs(x - y) > 1.001e-7 for x, y in zip(self.measured, expected, strict=True)
+            ):
+                raise ValueError("Inconsistent visual displacement")
+        elif self.source == "wheel_odometry_map":
+            if self.visual is not None or not self.visual_reason or self.measured != self.wheel:
+                raise ValueError("Inconsistent wheel displacement")
+        elif self.source != "unavailable" or not self.visual_reason or self.measured is not None:
+            raise ValueError("Unexpected map displacement")
 
 
 def _check_tracking(call):
-    base = call["tool"] == "move_base"
-    track = _Tracking.model_validate(call["result"]["tracking"])
-    if base:
-        cmd = RESTOCK["move_base"].model_validate(call["arguments"])
-        if track.source != "velocity_integral" or track.requested != [cmd.dx, cmd.dy, cmd.dyaw]:
-            raise ValueError("Inconsistent base request")
+    raw = call["result"].get("tracking")
+    if call["tool"] == "move_base":
+        track = _MapTracking.model_validate(raw)
+        track.check_source(RESTOCK["move_base"].model_validate(call.get("arguments")))
     else:
+        schema = (MOTION | MOBILE).get(call["tool"])
+        if schema is None or call["tool"] == "finish":
+            raise ValueError("Unexpected motor tracking")
+        schema.model_validate(call.get("arguments"))
+        track = _Tracking.model_validate(raw)
         source, width = {
             "set_lift": ("lift_encoder_mm", 1),
             "set_gripper": ("gripper_encoder_rad", 1),
         }.get(call["tool"], ("arm_encoder_rad", 7))
-        if track.source != source or len(track.requested) != width or track.measured is None:
+        if track.source != source or len(track.requested) != width:
             raise ValueError("Inconsistent encoder request")
     error = (
         None
@@ -238,6 +305,48 @@ class _CADGrasps(Args):
     candidates: list[_CADPose] = Field(max_length=3)
 
 
+class _SensorCADPose(_CADPose):
+    nominal_ik_arms: list[Arm] = Field(max_length=2)
+    closing_axis: XYZ
+    tilt_rad: float | None = None
+    tcp_offset_m: float | None = Field(default=None, gt=0)
+
+    def check_geometry(self, args):
+        if args.approach not in ("auto", self.approach):
+            raise ValueError("Mismatched CAD approach")
+        if len(self.nominal_ik_arms) != len(set(self.nominal_ik_arms)):
+            raise ValueError("Duplicate nominal IK arm")
+        top = self.approach == "top"
+        if top:
+            if self.model_fields_set & {"tilt_rad", "tcp_offset_m"}:
+                raise ValueError("Unexpected side-grasp annotations")
+            roll = math.pi
+        else:
+            if self.tilt_rad is None or self.tcp_offset_m is None or not 0 <= self.tilt_rad < math.pi / 2:
+                raise ValueError("Missing or invalid side-grasp geometry")
+            roll = math.pi / 2 + self.tilt_rad
+        # Roll changes the insertion direction while leaving the closing axis fixed.
+        expected = Rotation.from_euler("ZX", [args.yaw_rad, roll])
+        if (
+            not math.isclose(math.hypot(*self.quaternion_xyzw), 1, abs_tol=1e-5)
+            or not expected.approx_equal(Rotation.from_quat(self.quaternion_xyzw), atol=1e-6)
+            or math.dist(expected.apply([1, 0, 0]), self.closing_axis) > 1e-6
+        ):
+            raise ValueError("Inconsistent CAD orientation")
+        direction = expected.apply([0, 0, 1])
+        if (
+            math.dist(self.contact_xyz[:2], args.bottom_xyz[:2]) > 1e-8
+            or math.dist(self.pre_xyz, self.xyz - direction * (0.065 if top else 0.07)) > 1e-8
+            or (top and math.dist(self.xyz[:2], self.contact_xyz[:2]) > 1e-8)
+            or (not top and math.dist(self.xyz, self.contact_xyz - direction * self.tcp_offset_m) > 1e-8)
+        ):
+            raise ValueError("Inconsistent CAD contact or approach")
+
+
+class _SensorCADGrasps(_CADGrasps):
+    candidates: list[_SensorCADPose] = Field(max_length=3)
+
+
 class _ObservedPose(_GraspPose):
     arm: Arm
 
@@ -254,12 +363,15 @@ class _DepthGrasps(_Exposure):
     fit_residual_mm: float | None = Field(default=None, ge=0)
 
 
-def _check_measurement(call, report, frames):
+def _check_measurement(call, report, frames, *, sensor_map=False):
     point = call["tool"] == "pixel_to_world"
     if call["tool"] == "propose_grasps":
         args = StudentGrasps.model_validate(call["arguments"]).root
         if not isinstance(args, ObservedGrasps):
-            cad = _CADGrasps.model_validate(call["result"])
+            cad = (_SensorCADGrasps if sensor_map else _CADGrasps).model_validate(call["result"])
+            if sensor_map:
+                for candidate in cad.candidates:
+                    candidate.check_geometry(args)
             if (
                 cad.count != len(cad.candidates)
                 or cad.count > args.top_k
@@ -439,100 +551,3 @@ def write_teacher_notes(folder, turns):
                 )
                 output.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
         target.hardlink_to(output.name)
-
-
-def export_verified(folder):
-    report = json.loads((folder / "report.json").read_text())
-    if (
-        report["controller"] != "astra_student_tools"
-        or report["privileged"]
-        or report["grasp_assist"]
-        or not report["success"]
-        or not report["physical_success"]
-        or report["steps"] != report["ledger_steps"]
-        or not report["steps"]
-    ):
-        raise ValueError("Expected a physically verified student-interface Astra episode")
-    task, plan = _verified_order(report)
-    turns = json.loads((folder / "turns.json").read_text())
-    if not turns or len(turns) != report["cells"]:
-        raise ValueError("Incomplete episode")
-    last = turns[-1]["feedback"]
-    final = last["call_results"][-1] if last["call_results"] else {}
-    if (
-        last["exception"]
-        or final.get("tool") != "finish"
-        or final["arguments"].get("status") != "success"
-        or final["result"].get("status") != "finished"
-    ):
-        raise ValueError("Expected a successful final finish call")
-    tools = (
-        GRASPS | MOBILE | MOTION | SPATIAL | {"recall": RESTOCK["recall"], "get_planogram": INVENTORY["get_planogram"]}
-    )
-    frame_id = 0
-    context = EpisodeContext()
-    with TemporaryDirectory(dir=folder) as tmp, (folder / "requests.jsonl").open() as requests:
-        with open(f"{tmp}/sft.jsonl", "x") as output:
-            for index, (line, turn) in enumerate(zip(requests, turns, strict=True), 1):
-                body = json.loads(line)
-                payload = _student_payload(body, task, turns[max(0, index - 7) : index - 1])
-                if payload["depth_sources"] != report.get("depth_sources"):
-                    raise ValueError("Student depth sources differ from the episode report")
-                if payload["prior"] != Decisions.prior(turns[max(0, index - 2) : index - 1]):
-                    raise ValueError("Student prior differs from the previous cell receipts")
-                views = [b["image"] for b in body["messages"][1]["content"][2:7:2]]
-                if payload["episode_context"] != context.observe(views, payload["robot"], payload["sensors"]):
-                    raise ValueError("Student episode context differs from public observations and receipts")
-                source = folder / "astra" / f"{index:04d}"
-                meta = json.loads((source / "metadata.json").read_text())
-                if (
-                    meta["model"] != "gpt-6.3-astra"
-                    or meta["reasoning_effort"] != "medium"
-                    or meta["returncode"] != 0
-                    or "error" in meta
-                    or parse_code((source / "response.txt").read_text()) != turn["code"]
-                ):
-                    raise ValueError("Unverified teacher response")
-                feedback = turn["feedback"]
-                calls = feedback["call_results"]
-                if any(c["tool"] not in tools for c in calls):
-                    raise ValueError("Unexpected privileged tool")
-                # Mirror the order of request exposures, inference waits and explicit recaptures.
-                tick = payload["robot"]["ticks"]
-                frames = {cam: (frame_id + i, tick) for i, cam in enumerate(CAMERAS, 1)}
-                frame_id += len(CAMERAS)
-                tick += turn.get("wait_steps", 0)
-                for call in calls:
-                    if call["tool"] in MOBILE or (call["tool"] in MOTION and call["result"].get("status") == "moved"):
-                        _check_tracking(call)
-                    if call["tool"] == "image":
-                        camera = SPATIAL["image"].model_validate(call["arguments"]).camera
-                        frame_id += 1
-                        if call["result"]["frame_id"] != frame_id or call["result"]["camera"] != camera:
-                            raise ValueError("Unexpected image exposure")
-                        frames[camera] = (frame_id, tick)
-                    if call["tool"] in (MOTION | MOBILE) and (steps := call["result"].get("executed_steps")):
-                        tick += steps
-                        frames.clear()
-                    if call["tool"] == "recall":
-                        _check_trajectory(call["result"])
-                    if call["tool"] == "get_planogram" and (call["arguments"] or call["result"] != plan):
-                        raise ValueError("Expected the public planogram")
-                    if call["tool"] in ("find_object", "pixel_to_world", "propose_grasps"):
-                        _check_measurement(call, report, frames)
-                context.record(turn)
-                if (
-                    feedback["exception"]
-                    or not calls
-                    or any(
-                        c["result"].get("status") == "execution_failed"
-                        for c in calls
-                        if c["tool"] != "recall" or c["result"] is not None
-                    )
-                ):
-                    continue
-                row = dict(episode=folder.name, turn=index, teacher=meta["model"], body=body, code=turn["code"])
-                output.write(json.dumps(row, allow_nan=False) + "\n")
-            if not output.tell():
-                raise ValueError("No usable cells")
-        (folder / "sft.jsonl").hardlink_to(f"{tmp}/sft.jsonl")
