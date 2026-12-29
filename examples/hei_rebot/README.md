@@ -281,11 +281,13 @@ literal `<|` prefix in text, so a prior program or note cannot insert
 extra Qwen image placeholders or message boundaries. JSON readers recover
 the original text.
 Errors identify the order and turn. Training and AWQ serving share a default
-context of 12,288 tokens. An oversized prompt reports the missing token count.
+context of 24,576 tokens. The default 512-token reply leaves 24,064 tokens for
+the prompt including images. An oversized prompt reports the missing token count.
 The HEI service counts the complete rendered request, including expanded camera
 tokens and the requested reply budget, before generation. It rejects overflows
 without silently trimming the view or history. A health check also verifies
-the advertised context. A longer limit needs a separate GPU capacity test.
+at least 24,576 tokens of advertised capacity. Restart an older service before
+using the updated client. A longer limit needs a separate GPU capacity test.
 Use `--max-model-len` to match a deliberately configured serving context or
 for a separately identified offline experiment. For example, passing
 `--max-model-len 16384` to the training command does not change the running
@@ -1270,7 +1272,7 @@ visual change in `tracking.visual_start_body` may show slip, but cannot restore
 global position. Unavailable measurements stay null. See the [navigation
 contract](navigation/README.md#失去定位后如何恢复).
 
-For online reasoning, launch the MTP service with `--thinking` (the AWQ default context is 12,288)
+For online reasoning, launch the MTP service with `--thinking` (the AWQ default context is 24,576)
 and pass `--thinking` to `examples.hei_rebot.restock`. The service runs low-effort
 reasoning until the closing marker. A second decode on the same images and
 token prefix constrains the entire answer to the JSON schema. It reprocesses
@@ -1281,7 +1283,7 @@ reasoning tokens, the service supplies the delimiter and records
 `thinking_end="budget"`. A natural close records `thinking_end="model"` and
 leaves all unused tokens for code. The service counts only sampled tokens in
 `generated_tokens`. Restart the local MTP service after updating it. The remaining
-7,168 context tokens must fit the text and visual input. HTTP timeout is 600 seconds
+19,456 context tokens must fit the text and visual input. HTTP timeout is 600 seconds
 for reasoning requests and health probes because this server queues requests. The runner
 checks the service mode and records token counts and the complete final answer.
 Incomplete JSON, early interruption and malformed reasoning boundaries cannot enter

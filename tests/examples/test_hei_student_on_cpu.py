@@ -25,7 +25,7 @@ def model(tmp_path, *, bits=4, activation=None, dtype="bfloat16", method="compre
         thinking=False,
         adapter=None,
         kv_cache_memory_bytes=3221225472,
-        max_model_len=12288,
+        max_model_len=24576,
     )
 
 
@@ -63,7 +63,7 @@ def test_student_refuses_other_settings(tmp_path, config, change):
             QwenStudent()
 
 
-@pytest.mark.parametrize("size", ["missing", None, 12287, 12288.0, True, "14336"])
+@pytest.mark.parametrize("size", ["missing", None, 12288, 24575, 24576.0, True, "32768"])
 def test_student_requires_a_large_enough_integer_context(tmp_path, size):
     health = model(tmp_path)
     if size == "missing":
@@ -71,14 +71,14 @@ def test_student_requires_a_large_enough_integer_context(tmp_path, size):
     else:
         health["max_model_len"] = size
     with patch("examples.hei_rebot.student.urlopen", return_value=response(**health)):
-        with pytest.raises(ValueError, match="max_model_len.*12288"):
+        with pytest.raises(ValueError, match="max_model_len.*24576"):
             QwenStudent()
 
 
 def test_student_accepts_an_explicit_larger_context(tmp_path):
-    health = dict(model(tmp_path), max_model_len=14336)
+    health = dict(model(tmp_path), max_model_len=32768)
     with patch("examples.hei_rebot.student.urlopen", return_value=response(**health)):
-        assert QwenStudent().health["max_model_len"] == 14336
+        assert QwenStudent().health["max_model_len"] == 32768
 
 
 @pytest.mark.parametrize(

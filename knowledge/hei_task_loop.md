@@ -43,7 +43,7 @@
 
 ### 在线运行需要哪些测量
 
-先按 [HEI 环境](../examples/hei_rebot/README.md#reproduce)配置工作区，启动[本机推理服务](../examples/so_arm/QWEN_MTP.md)。运行器在 `127.0.0.1:5599` 检查模型名、W4A16 配置、3 GiB KV Cache、MTP-3 和 thinking 模式。健康检查和推理共用串行队列，客户端的单次请求超时均为 120 秒，开启 thinking 时均为 600 秒。默认关闭 thinking。开启时服务端增加 `--thinking --max-model-len 12288`，补货端同时加 `--thinking`。本地 Qwen 使用 low 档，推理与最终答案共用 5,120 个输出 token。其中为最终 JSON 至少保留 512 个 token。推理到达 4,607 个 token 时，服务补上结束分隔符并记 thinking_end=budget，模型自行结束时记 thinking_end=model。代码始终由模型生成，未完成的代码不执行。只执行完整 JSON 里的代码，日志记录推理 token 数和最终答复。可用 `--port` 指定本机其他端口。每次使用新的输出目录。
+先按 [HEI 环境](../examples/hei_rebot/README.md#reproduce)配置工作区，启动[本机推理服务](../examples/so_arm/QWEN_MTP.md)。运行器在 `127.0.0.1:5599` 检查模型名、W4A16 配置、3 GiB KV Cache、至少 24,576 token 的上下文、MTP-3 和 thinking 模式。健康检查和推理共用串行队列，客户端的单次请求超时均为 120 秒，开启 thinking 时均为 600 秒。默认关闭 thinking。开启时服务端增加 `--thinking --max-model-len 24576`，补货端同时加 `--thinking`。本地 Qwen 使用 low 档，推理与最终答案共用 5,120 个输出 token。其中为最终 JSON 至少保留 512 个 token。推理到达 4,607 个 token 时，服务补上结束分隔符并记 thinking_end=budget，模型自行结束时记 thinking_end=model。代码始终由模型生成，未完成的代码不执行。只执行完整 JSON 里的代码，日志记录推理 token 数和最终答复。可用 `--port` 指定本机其他端口。每次使用新的输出目录。
 
 先启动 [SAM 3.1 服务](../examples/hei_rebot/sam31_api.py)，并按[导航说明](../examples/hei_rebot/navigation/README.md)准备本机 Nav2、同一场地的测绘地图配置和独立采集的 RGB-D 参考库。以下示例中的 `SURVEY_NPZ` 与 `MAP_JSON` 分别指向参考库和配置，配置中的 `initial` 必须为 `null`。
 

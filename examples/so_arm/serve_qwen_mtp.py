@@ -14,7 +14,7 @@ from PIL import Image
 
 DEFAULT_MODEL = Path("/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4")
 DEFAULT_KV_CACHE_BYTES = 3 * 1024**3
-DEFAULT_HEI_CONTEXT = 12_288
+DEFAULT_HEI_CONTEXT = 24 * 1024
 
 
 def prepare_request(body):
@@ -198,7 +198,9 @@ def main():
     parser.add_argument("--port", type=int, default=5599)
     parser.add_argument("--draft", type=int, choices=(1, 3, 4), default=3)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.83)
-    parser.add_argument("--max-model-len", type=int, help="Context tokens (12288 for HEI AWQ, 4096 otherwise)")
+    parser.add_argument(
+        "--max-model-len", type=int, help=f"Context tokens ({DEFAULT_HEI_CONTEXT} for HEI AWQ, 4096 otherwise)"
+    )
     parser.add_argument(
         "--thinking", action="store_true", help="Qwen reasoning before the structured answer (low effort)"
     )

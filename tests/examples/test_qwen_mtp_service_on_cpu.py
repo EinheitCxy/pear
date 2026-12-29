@@ -45,7 +45,8 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(health["draft"], 3)
         self.assertEqual(health["kv_cache_memory_bytes"], engine["kv_cache_memory_bytes"])
         self.assertFalse(health["thinking"])
-        self.assertEqual(engine["max_model_len"], 12288)
+        self.assertEqual(engine["max_model_len"], 24576)
+        self.assertEqual(engine["max_num_batched_tokens"], 24576)
         self.assertEqual(health["max_model_len"], engine["max_model_len"])
         self.assertEqual(engine["cpu_offload_gb"], 0)
         self.assertIsNone(engine["kv_offloading_size"])
@@ -54,11 +55,11 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(health[name], engine[name])
 
     def test_explicit_awq_path_uses_the_same_cache_for_thinking(self):
-        server = self.launch("--model", "Qwen3.8-27B-AWQ-INT4", "--thinking", "--max-model-len", "14336")
+        server = self.launch("--model", "Qwen3.8-27B-AWQ-INT4", "--thinking", "--max-model-len", "32768")
         self.assertEqual(server.health["model"], str(Path("Qwen3.8-27B-AWQ-INT4").resolve()))
         self.assertEqual(server.engine["kv_cache_memory_bytes"], 3221225472)
-        self.assertEqual(server.engine["max_model_len"], 14336)
-        self.assertEqual(server.health["max_model_len"], 14336)
+        self.assertEqual(server.engine["max_model_len"], 32768)
+        self.assertEqual(server.health["max_model_len"], 32768)
         self.assertTrue(server.health["thinking"])
 
     def test_explicit_so101_checkpoint_keeps_its_existing_budget(self):
@@ -66,11 +67,12 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(server.engine["model"], str(Path("Qwen3.8-27B-FP8").resolve()))
         self.assertEqual(server.engine["gpu_memory_utilization"], 0.71)
         self.assertIsNone(server.engine.get("kv_cache_memory_bytes"))
+        self.assertEqual(server.engine["max_model_len"], 4096)
         self.assertEqual(server.health["draft"], 1)
 
 
 class CameraRequestTest(unittest.TestCase):
-    def post(self, *, text_tokens, context=12288, model=DEFAULT_MODEL, thinking=False, drift=0):
+    def post(self, *, text_tokens, context=24576, model=DEFAULT_MODEL, thinking=False, drift=0):
         # The renderer expands each image into 300 visual tokens. Text alone always fits.
         engine = Mock()
         engine.renderer.default_cmpl_tok_params = TokenizeParams(context)
@@ -116,13 +118,13 @@ class CameraRequestTest(unittest.TestCase):
     def test_hei_rejects_a_one_token_overrun_before_any_generation(self):
         for thinking in (True, False):
             with self.subTest(thinking=thinking):
-                engine, status, problem = self.post(text_tokens=10993, thinking=thinking)
+                engine, status, problem = self.post(text_tokens=23281, thinking=thinking)
                 self.assertEqual(status, 400)
-                self.assertRegex(problem["error"], r"12193 input.*96 reply.*12288.*short by 1 token")
+                self.assertRegex(problem["error"], r"24481 input.*96 reply.*24576.*short by 1 token")
                 engine.generate.assert_not_called()
 
     def test_hei_exact_fit_and_larger_context_keep_all_images_and_reply_tokens(self):
-        for text_tokens, context, thinking in ((10992, 12288, False), (10993, 14336, True)):
+        for text_tokens, context, thinking in ((23280, 24576, False), (23281, 32768, True)):
             engine, status, reply = self.post(text_tokens=text_tokens, context=context, thinking=thinking)
             self.assertEqual(status, 200)
             self.assertEqual(reply["prompt_tokens"], text_tokens + 1200)

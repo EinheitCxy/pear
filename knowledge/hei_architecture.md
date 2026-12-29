@@ -376,7 +376,7 @@
 
 ### 请求、输出与工具
 
-学生默认连接 [Qwen3.8-27B-AWQ-INT4](../examples/hei_rebot/student.py)，本机 HTTP 5599、W4A16、3 GiB KV Cache、MTP-3、thinking 关闭。`Agent.request` 默认设置 512 个输出 token。服务端与补货端同时加 `--thinking` 才启用 low 档。[本地服务](../examples/so_arm/serve_qwen_mtp.py)先生成思考前缀，再带同一批图做约束解码。总输出上限 5,120，思考最多 4,607，留一个结束符和至少 512 个最终答复 token。`thinking_end=budget` 表示由服务补分隔符，`model` 表示模型主动结束。只有完整停止的 JSON 能进入解释器。建议按[服务说明](../examples/so_arm/QWEN_MTP.md)给 low 档 12,288 上下文，完整预留输出后输入可占 7,168 tokens。
+学生默认连接 [Qwen3.8-27B-AWQ-INT4](../examples/hei_rebot/student.py)，本机 HTTP 5599、W4A16、3 GiB KV Cache、MTP-3、thinking 关闭。`Agent.request` 默认设置 512 个输出 token。服务端与补货端同时加 `--thinking` 才启用 low 档。[本地服务](../examples/so_arm/serve_qwen_mtp.py)先生成思考前缀，再带同一批图做约束解码。总输出上限 5,120，思考最多 4,607，留一个结束符和至少 512 个最终答复 token。`thinking_end=budget` 表示由服务补分隔符，`model` 表示模型主动结束。只有完整停止的 JSON 能进入解释器。按[服务说明](../examples/so_arm/QWEN_MTP.md)，服务与 SFT 预检共用 24,576 token 的窗口。默认给图片和文字留 24,064 个 token，开启 low 档后留 19,456 个。
 
 [请求构造](../examples/hei_rebot/agent.py)顺序是 system 工具说明 → user 公开 JSON → 带相机名的 front、left_wrist、right_wrist 三张 RGB → 可选的一张 `focus` → 可选的一段测量说明。前置深度用于按需查询，未作为第四张深度图送入 Qwen。下面只节选工单与最终输出。
 

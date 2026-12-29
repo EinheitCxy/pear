@@ -37,8 +37,11 @@ eager mode with a 4096-token context and a GPU memory budget of 83%.
 
 Start the service from the PEAR checkout in the vLLM environment. For HEI,
 the default checkpoint is `/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4`.
-The engine uses its own tokenizer and MTP head, three draft tokens, a 12,288-token
+The engine uses its own tokenizer and MTP head, three draft tokens, a 24,576-token
 context and a fixed 3 GiB KV cache. Thinking is off unless requested.
+The HEI runner requires this capacity or greater. The default 512-token reply
+leaves 24,064 tokens for all text and expanded images. See the
+[local capacity check](../../docs/superpowers/specs/2026-12-29-hei-context-budget.md).
 
 ```bash
 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 HF_HUB_OFFLINE=1 \
@@ -79,8 +82,9 @@ CUDA_VISIBLE_DEVICES=0 VLLM_WORKER_MULTIPROC_METHOD=spawn HF_HUB_OFFLINE=1 \
 
 For [HEI restocking](../hei_rebot/README.md), use the AWQ service above.
 Optional low-effort reasoning requires `--thinking` on both the service and
-the HEI runner. Keep the default `--max-model-len 12288` for this run. The 5,120-token output budget
-includes reasoning. HEI passes `answer_reserve=512`. For that request the first
+the HEI runner. With the default `--max-model-len 24576`, the 5,120-token output
+budget includes reasoning and leaves 19,456 input tokens. HEI passes
+`answer_reserve=512`. For that request the first
 decode ends on the model delimiter or at the 4,607-token limit. At the limit,
 the service appends the delimiter before JSON decoding and records
 `thinking_end="budget"`. A natural delimiter records `thinking_end="model"`.
