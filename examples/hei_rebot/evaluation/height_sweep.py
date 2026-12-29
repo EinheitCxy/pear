@@ -19,7 +19,7 @@ def run(name, out):
     m = build("sparse", bench=True)
     contact_settings(m, 0.002, 10, False)
     s = CartonProbe("left", model=m)
-    d = s.data
+    m, d = s.model, s.data
     (obj,) = [i for i, key in s.objects.items() if key.startswith("hei_object_stock_")]
     target = d.xpos[obj].copy()
     root = m.body("base_footprint")

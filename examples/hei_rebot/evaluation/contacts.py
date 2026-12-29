@@ -20,6 +20,19 @@ def point_velocity(m, d, body, point):
     return twist[3:] + np.cross(twist[:3], point - d.subtree_com[m.body_rootid[body]])
 
 
+class PadGaps:
+    """Longest continuous run without either pad touching the diagnostic object, per hand."""
+
+    def __init__(self):
+        self.current = dict(left=0, right=0)
+        self.longest = self.current.copy()
+
+    def observe(self, left, right):
+        for arm, count in (("left", left), ("right", right)):
+            self.current[arm] = 0 if count else self.current[arm] + 1
+            self.longest[arm] = max(self.longest[arm], self.current[arm])
+
+
 class ContactLog:
     def __init__(self, pads, obj):
         self.pads, self.obj = pads, obj

@@ -5,7 +5,10 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from ..navigation._encoders import WheelOdometry
 from ..robot import driver
+from ..robot.arm_fk import straight_path
+from ..robot.channels import motor_targets
 from ..robot.kinematics import solve_ik
 from ..stt import Segment
 
@@ -26,7 +29,9 @@ STAGES = (
     "release",
 )
 CARRIAGE = ("base_x", "base_y", "clear_carton", "align", "insert")
-LIFT = {"ready": -0.48, "descend": -0.650, "test_lift": -0.420, "clear": -0.125, "lower": -0.155}
+# High-bay reference only. Raise 270 mm on the column, then 255 mm by arm.
+LIFT = {"ready": -0.350, "descend": -0.520, "test_lift": -0.250, "lower": -0.280}
+CLEAR_RISE_M = 0.255
 TRANSFER = ("clear_carton", "align", "insert", "lower")
 DOWN = Rotation.from_euler("z", 90, degrees=True) * Rotation.from_matrix(np.diag([1, -1, -1]))
 NOMINAL_SLOT = np.array([0.535, 0.13])
@@ -39,6 +44,8 @@ class Motion:
     opening: float
     phase: str
     arm: str = "left"
+    lift_target_mm: float | None = None
+    lift_speed_scale: float = 1.0
 
     @property
     def steps(self):
@@ -72,7 +79,12 @@ def anchor(s, name):
 def reference(s, name, endpoint):
     start = pose(s)
     delta = np.asarray(endpoint) - start[:3]
-    seconds = 2.5 * np.linalg.norm(delta) / 0.30 if name in CARRIAGE else 1.5 * abs(delta[2]) / 0.18
+    if name in CARRIAGE:
+        # Limit the first loaded lateral acceleration as we leave the carton.
+        factor = 2.6 if name == "clear_carton" else 2.5
+        seconds = factor * np.linalg.norm(delta) / driver.chassis_max_linear_m_s
+    else:
+        seconds = 1.5 * abs(delta[2]) / 0.18
     steps = duration(seconds, s.dt)
     path = np.vstack([start[:3], ramp(start[:3], endpoint, steps)])
     return Segment(
@@ -91,11 +103,11 @@ def transfer(s, name, offset, speed, source):
     if source == "script":
         end = current[:3].copy()
         if name == "clear_carton":
-            end[1] += s.slot[1] - 0.23 - s.base_goal[1]
+            end[1] += s.slot[1] - s.script_reach_xy[1] - s.base_goal[1]
         elif name == "align":
-            end[0] += -0.20 - s.base_goal[0]
+            end[0] += 0.30 - s.script_reach_xy[0] - s.base_goal[0]
         elif name == "insert":
-            end[:2] += s.slot + [s.registration, 0] - [0.50, 0.23] - s.base_goal[:2]
+            end[:2] += s.slot + [s.registration, 0] - s.script_reach_xy - s.base_goal[:2]
         else:
             end[2] += s.lower_m - s.height_mm / 1000
         # A generated reference starts at the current pose. Correct its endpoint,
@@ -145,11 +157,19 @@ def plan(s, name, speed, offset, source):
     if name == "close":
         return [stationary(name, 0.95, 0)]
     if name == "release":
-        return [stationary(name, 0.45, 0.9), lift_motion(s, "retract", -90, 0.9), stationary("verify", 2.5, 0.9)]
+        return [stationary(name, 0.45, 0.9), lift_motion(s, "retract", -215, 0.9), stationary("verify", 2.5, 0.9)]
+    if name == "clear":
+        from ..navigation.hei import front_calibration
+
+        target = motor_targets(s)
+        camera, _ = front_calibration(target)
+        steps = duration(1.5 * CLEAR_RISE_M / 0.10 / speed, s.dt)
+        points = straight_path("left", target, camera, [0, 0, CLEAR_RISE_M], DOWN, ramp(0, 1, steps)[:, 0])
+        return [Motion("arm", points, grip, name)]
     if name in CARRIAGE:
         dest = s.base_goal.copy()
         axis = int(name == "base_y")
-        dest[axis] = s.initial[axis] - (0.23 if axis else 0.50)
+        dest[axis] = s.initial[axis] - s.script_reach_xy[axis]
         n = duration(1.5 * np.linalg.norm(dest - s.base_goal) / driver.chassis_max_linear_m_s / speed, s.dt)
         return [Motion("base", ramp(s.base_goal, dest, n), grip, name)]
     if name == "approach":
@@ -176,7 +196,7 @@ def plan(s, name, speed, offset, source):
 def lift_motion(s, name, target_mm, opening, speed=1.0):
     path = driver.lift_path(s.height_mm, target_mm, s.dt, speed_scale=speed)
     positions = np.fromiter((z / 1000 for z, _ in path), dtype=float)
-    return Motion("lift", positions[:, None], opening, name)
+    return Motion("lift", positions[:, None], opening, name, lift_target_mm=target_mm, lift_speed_scale=speed)
 
 
 def _smooth_path(start, points, width):
@@ -234,7 +254,7 @@ def preflight(s, motions):
         if motion.channel == "arm":
             start = s.goals[motion.arm]
             rates = np.asarray(driver.arm_velocity_limit_rad_s)
-            low, high = s.model.jnt_range[s.arms[motion.arm]].T
+            low, high = driver.arm_bounds(motion.arm)
         elif motion.channel == "base":
             start = s.base_goal
             points = motion.points = _limit_base(start, points, s.dt)
@@ -261,32 +281,49 @@ def preflight(s, motions):
             raise ValueError("base_speed")
 
 
+def _record_evidence(record):
+    # Cells translate bad program inputs to ValueError. Private scoring errors belong to the runner.
+    try:
+        record()
+    except (ValueError, LookupError, TypeError, ArithmeticError, RecursionError) as exc:
+        raise RuntimeError("Order evidence collection failed") from exc
+
+
 def observed_step(sim):
     """Share one measurement clock across motion and optional inference waits."""
     decisions = getattr(sim, "decisions", None)
     score = decisions.order_score if decisions else None
     if score is not None:
-        score.begin()
+        _record_evidence(score.begin)
     sim._step()
     if (odometry := getattr(decisions, "odometry", None)) is not None:
-        odometry.sample(sim.state(), getattr(sim, "dt", None))
+        reading = {"ticks": sim.ticks} if isinstance(odometry, WheelOdometry) else sim.state()
+        odometry.sample(reading, getattr(sim, "dt", None))
     if score is not None:
-        score.observe()
+        _record_evidence(score.observe)
 
 
 def run_motion(s, motion):
     s.phase = motion.phase
     s.opening[motion.arm] = motion.opening
-    start = pose(s)
-    base, height = s.base_goal.copy(), s.height_mm / 1000
+    if motion.phase in TRANSFER:
+        start = pose(s)
+        base, height = s.base_goal.copy(), s.height_mm / 1000
+    if motion.channel == "lift":
+        s.lift_speed_scale = motion.lift_speed_scale
     poses = []
     for point in motion.points:
         if motion.channel == "base":
             s.base_velocity[:] = (point - s.base_goal) / s.dt
             s.base_goal[:] = point
         elif motion.channel == "lift":
-            s.lift_velocity = (point[0] - s.height_mm / 1000) / s.dt
-            s.height_mm = point[0] * 1000
+            if s.bus is not None and motion.lift_target_mm is not None:
+                # The bus carries height.pos. The ideal path only sets the run
+                # duration here. The host closes the loop on measured height.
+                s.height_mm = motion.lift_target_mm
+            else:
+                s.lift_velocity = (point[0] - s.height_mm / 1000) / s.dt
+                s.height_mm = float(point[0] * 1000)
         elif motion.channel == "arm":
             s.goals[motion.arm] = point.copy()
         observed_step(s)
