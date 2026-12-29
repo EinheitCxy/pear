@@ -5,6 +5,7 @@ import base64
 import json
 import time
 import traceback
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -13,6 +14,7 @@ from PIL import Image
 
 DEFAULT_MODEL = Path("/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4")
 DEFAULT_KV_CACHE_BYTES = 3 * 1024**3
+DEFAULT_HEI_CONTEXT = 12_288
 
 
 def prepare_request(body):
@@ -56,7 +58,32 @@ def prepare_request(body):
     return chat, images, schema, limit
 
 
-def sample(engine, body, *, thinking=False):
+def _prompt_tokens(engine, prompt, images, limit, context):
+    """Count the full HEI request with the serving engine's own multimodal processor."""
+    renderer = engine.renderer
+    # The default text tokenizer can stop counting at context + 1, before expanding images.
+    params = replace(renderer.default_cmpl_tok_params, max_total_tokens=None, truncate_prompt_tokens=None)
+    (rendered,) = renderer.render_cmpl([dict(prompt=prompt, multi_modal_data={"image": images})], params)
+    count = len(rendered["prompt_token_ids"])
+    short = count + limit - context
+    if short > 0:
+        raise ValueError(
+            f"HEI request needs {count} input + {limit} reply tokens. "
+            f"The serving context of {context} is short by {short} token{'s' if short != 1 else ''}."
+        )
+    return count
+
+
+def _generate(engine, inputs, params, expected, prefix_length=0):
+    result = engine.generate(inputs, params, use_tqdm=False)[0]
+    if expected is not None:
+        actual = len(result.prompt_token_ids) - prefix_length
+        if actual != expected:
+            raise RuntimeError(f"HEI prompt token count mismatch: rendered {expected}, generated with {actual}")
+    return result
+
+
+def sample(engine, body, *, thinking=False, max_model_len=None):
     from vllm import SamplingParams
     from vllm.sampling_params import StructuredOutputsParams
 
@@ -71,6 +98,9 @@ def sample(engine, body, *, thinking=False):
     )
     if not prompt.rstrip().endswith("<think>" if thinking else "</think>"):
         raise RuntimeError("Chat template does not match the selected thinking mode")
+    expected = None
+    if max_model_len is not None:
+        expected = _prompt_tokens(engine, prompt, images, limit, max_model_len)
     data = {"image": images}
     inputs = {"prompt": prompt, "multi_modal_data": data}
     prefix = []
@@ -83,7 +113,7 @@ def sample(engine, body, *, thinking=False):
         # A bounded request leaves room for both the closing delimiter and JSON.
         budget = limit - reserve - 1 if reserve else limit
         think = SamplingParams(temperature=0, max_tokens=budget, stop_token_ids=[end])
-        reasoning = engine.generate(inputs, think, use_tqdm=False)[0]
+        reasoning = _generate(engine, inputs, think, expected)
         thought = reasoning.outputs[0]
         prefix = list(thought.token_ids)
         sampled_prefix = len(prefix)
@@ -105,7 +135,7 @@ def sample(engine, body, *, thinking=False):
     params = SamplingParams(
         temperature=0, max_tokens=limit - len(prefix), structured_outputs=StructuredOutputsParams(json=schema)
     )
-    result = engine.generate(inputs, params, use_tqdm=False)[0]
+    result = _generate(engine, inputs, params, expected, len(prefix))
     out = result.outputs[0]
     text = out.text
     report = dict(
@@ -145,8 +175,12 @@ class PlannerHandler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 32 * 1024**2:
                 raise ValueError("Invalid request length")
+            health = self.server.health
             response = sample(
-                self.server.engine, json.loads(self.rfile.read(size)), thinking=self.server.health["thinking"]
+                self.server.engine,
+                json.loads(self.rfile.read(size)),
+                thinking=health["thinking"],
+                max_model_len=health["max_model_len"] if Path(health["model"]).name == DEFAULT_MODEL.name else None,
             )
         except (KeyError, ValueError, TypeError, OSError) as error:
             self._json(400, {"error": str(error)})
@@ -175,7 +209,7 @@ def main():
     # Keep the shared SO-101 service's explicit checkpoints on their original automatic cache budget.
     awq = model.name == DEFAULT_MODEL.name
     kv_bytes = DEFAULT_KV_CACHE_BYTES if awq else None
-    context = args.max_model_len if args.max_model_len is not None else (12288 if awq else 4096)
+    context = args.max_model_len if args.max_model_len is not None else (DEFAULT_HEI_CONTEXT if awq else 4096)
     residency = dict(cpu_offload_gb=0, kv_offloading_size=None, enable_sleep_mode=False)
     with HTTPServer((args.host, args.port), PlannerHandler) as server:
         server.engine = LLM(

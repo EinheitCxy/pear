@@ -2,6 +2,7 @@ import base64
 import json
 import sys
 import unittest
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,13 +10,19 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from examples.so_arm.serve_qwen_mtp import prepare_request
+from examples.so_arm.serve_qwen_mtp import DEFAULT_MODEL, PlannerHandler, prepare_request
 
 
 def camera(value):
     buf = BytesIO()
     Image.new("RGB", (2, 2), (value, 0, 0)).save(buf, "PNG")
     return {"type": "image", "image": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
+
+
+@dataclass(frozen=True)
+class TokenizeParams:
+    max_total_tokens: int
+    truncate_prompt_tokens: int | None = None
 
 
 class DeploymentTest(unittest.TestCase):
@@ -30,7 +37,8 @@ class DeploymentTest(unittest.TestCase):
     def test_default_deployment_matches_the_advertised_student(self):
         server = self.launch()
         engine, health = server.engine, server.health
-        self.assertEqual(engine["model"], "/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4")
+        expected = Path("/fast_data2/data/xingyu-robotics-models/Qwen3.8-27B-AWQ-INT4")
+        self.assertEqual(Path(engine["model"]), expected.resolve())
         self.assertEqual(engine["kv_cache_memory_bytes"], 3221225472)
         self.assertEqual(engine["speculative_config"], {"method": "mtp", "num_speculative_tokens": 3})
         self.assertEqual(health["model"], engine["model"])
@@ -46,10 +54,11 @@ class DeploymentTest(unittest.TestCase):
             self.assertEqual(health[name], engine[name])
 
     def test_explicit_awq_path_uses_the_same_cache_for_thinking(self):
-        server = self.launch("--model", "Qwen3.8-27B-AWQ-INT4", "--thinking", "--max-model-len", "12288")
+        server = self.launch("--model", "Qwen3.8-27B-AWQ-INT4", "--thinking", "--max-model-len", "14336")
         self.assertEqual(server.health["model"], str(Path("Qwen3.8-27B-AWQ-INT4").resolve()))
         self.assertEqual(server.engine["kv_cache_memory_bytes"], 3221225472)
-        self.assertEqual(server.engine["max_model_len"], 12288)
+        self.assertEqual(server.engine["max_model_len"], 14336)
+        self.assertEqual(server.health["max_model_len"], 14336)
         self.assertTrue(server.health["thinking"])
 
     def test_explicit_so101_checkpoint_keeps_its_existing_budget(self):
@@ -61,6 +70,77 @@ class DeploymentTest(unittest.TestCase):
 
 
 class CameraRequestTest(unittest.TestCase):
+    def post(self, *, text_tokens, context=12288, model=DEFAULT_MODEL, thinking=False, drift=0):
+        # The renderer expands each image into 300 visual tokens. Text alone always fits.
+        engine = Mock()
+        engine.renderer.default_cmpl_tok_params = TokenizeParams(context)
+
+        def render(prompts, tok_params):
+            (prompt,) = prompts
+            images = prompt["multi_modal_data"]["image"]
+            return [dict(prompt_token_ids=[1] * (text_tokens + 300 * len(images)))]
+
+        engine.renderer.render_cmpl.side_effect = render
+        tokenizer = engine.get_tokenizer.return_value
+        tokenizer.apply_chat_template.return_value = "prompt<think>" if thinking else "prompt</think>"
+        tokenizer.encode.return_value = [7] * text_tokens
+        tokenizer.convert_tokens_to_ids.return_value = 99
+        engine.get_metrics.return_value = []
+        ids = [1] * (text_tokens + 1200 + drift)
+        answer = SimpleNamespace(token_ids=[5], finish_reason="stop", text='{"code":"print(1)"}')
+        outputs = []
+        if thinking:
+            reason = SimpleNamespace(token_ids=[5, 99], finish_reason="stop")
+            outputs.append([SimpleNamespace(prompt_token_ids=ids, outputs=[reason])])
+            ids = ids + reason.token_ids
+        outputs.append([SimpleNamespace(prompt_token_ids=ids, outputs=[answer])])
+        engine.generate.side_effect = outputs
+        health = dict(model=str(model), max_model_len=context, thinking=thinking)
+        body = dict(self.body, answer_reserve=90) if thinking else self.body
+        raw = json.dumps(body).encode()
+        request = SimpleNamespace(
+            path="/sample",
+            headers={"Content-Length": str(len(raw))},
+            server=SimpleNamespace(engine=engine, health=health),
+            rfile=BytesIO(raw),
+            _json=Mock(),
+        )
+        fake = {
+            "vllm": SimpleNamespace(SamplingParams=SimpleNamespace),
+            "vllm.sampling_params": SimpleNamespace(StructuredOutputsParams=SimpleNamespace),
+        }
+        with patch.dict(sys.modules, fake):
+            PlannerHandler.do_POST(request)
+        return engine, *request._json.call_args.args
+
+    def test_hei_rejects_a_one_token_overrun_before_any_generation(self):
+        for thinking in (True, False):
+            with self.subTest(thinking=thinking):
+                engine, status, problem = self.post(text_tokens=10993, thinking=thinking)
+                self.assertEqual(status, 400)
+                self.assertRegex(problem["error"], r"12193 input.*96 reply.*12288.*short by 1 token")
+                engine.generate.assert_not_called()
+
+    def test_hei_exact_fit_and_larger_context_keep_all_images_and_reply_tokens(self):
+        for text_tokens, context, thinking in ((10992, 12288, False), (10993, 14336, True)):
+            engine, status, reply = self.post(text_tokens=text_tokens, context=context, thinking=thinking)
+            self.assertEqual(status, 200)
+            self.assertEqual(reply["prompt_tokens"], text_tokens + 1200)
+            self.assertEqual(reply["images"], 4)
+            self.assertEqual(engine.generate.call_args.args[1].max_tokens, 94 if thinking else 96)
+            self.assertEqual(engine.renderer.render_cmpl.call_count, 1)
+
+    def test_hei_rejects_an_engine_count_inconsistent_with_its_renderer(self):
+        engine, status, problem = self.post(text_tokens=10992, thinking=True, drift=-1)
+        self.assertEqual(status, 500)
+        self.assertIn("prompt token count", problem["error"])
+        self.assertEqual(engine.generate.call_count, 1)
+
+    def test_so101_keeps_the_existing_generation_path(self):
+        engine, status, _ = self.post(text_tokens=50, context=4096, model="Qwen3.8-27B-FP8")
+        self.assertEqual(status, 200)
+        engine.renderer.render_cmpl.assert_not_called()
+
     def test_thinking_stops_before_constrained_answer_and_shares_budget(self):
         from examples.so_arm.serve_qwen_mtp import sample
 

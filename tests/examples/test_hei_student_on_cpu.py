@@ -5,7 +5,7 @@ from urllib.error import HTTPError
 
 import pytest
 
-from examples.hei_rebot.student import QwenStudent
+from examples.hei_rebot.student import InvalidModelReply, QwenStudent
 
 
 def response(**payload):
@@ -18,7 +18,15 @@ def model(tmp_path, *, bits=4, activation=None, dtype="bfloat16", method="compre
     group = dict(weights=dict(num_bits=bits, type="int"), input_activations=activation, output_activations=None)
     quant = dict(quant_method=method, config_groups=dict(group_0=group))
     (path / "config.json").write_text(json.dumps(dict(text_config=dict(dtype=dtype), quantization_config=quant)))
-    return dict(status="ok", model=str(path), draft=3, thinking=False, adapter=None, kv_cache_memory_bytes=3221225472)
+    return dict(
+        status="ok",
+        model=str(path),
+        draft=3,
+        thinking=False,
+        adapter=None,
+        kv_cache_memory_bytes=3221225472,
+        max_model_len=12288,
+    )
 
 
 def test_student_uses_only_policy_input(tmp_path):
@@ -53,6 +61,68 @@ def test_student_refuses_other_settings(tmp_path, config, change):
     with patch("examples.hei_rebot.student.urlopen", return_value=response(**(model(tmp_path, **config) | change))):
         with pytest.raises(ValueError):
             QwenStudent()
+
+
+@pytest.mark.parametrize("size", ["missing", None, 12287, 12288.0, True, "14336"])
+def test_student_requires_a_large_enough_integer_context(tmp_path, size):
+    health = model(tmp_path)
+    if size == "missing":
+        del health["max_model_len"]
+    else:
+        health["max_model_len"] = size
+    with patch("examples.hei_rebot.student.urlopen", return_value=response(**health)):
+        with pytest.raises(ValueError, match="max_model_len.*12288"):
+            QwenStudent()
+
+
+def test_student_accepts_an_explicit_larger_context(tmp_path):
+    health = dict(model(tmp_path), max_model_len=14336)
+    with patch("examples.hei_rebot.student.urlopen", return_value=response(**health)):
+        assert QwenStudent().health["max_model_len"] == 14336
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {},
+        {"text": '{"code":"robo.move_base(dx=0.1)"}'},
+        {"finish_reason": "stop"},
+        {"finish_reason": "stop", "text": None},
+        {"finish_reason": "stop", "text": "robo.move_base(dx=0.1)"},
+        {"finish_reason": "stop", "text": '{"code":'},
+        {"finish_reason": "stop", "text": '{"code":"   "}'},
+        {"finish_reason": "stop", "text": '{"code":["robo.move_base(dx=0.1)"]}'},
+        {"finish_reason": "stop", "text": '{"code":"a","code":"b"}'},
+        {"finish_reason": "stop", "text": '{"code":"a","note":1}'},
+        {"finish_reason": "length", "text": '{"code":"robo.move_base(dx=0.1)"}'},
+    ],
+)
+def test_malformed_model_output_is_archived_and_never_executed(tmp_path, output):
+    reply = dict(images=3, thinking=False, **output)
+    archived = []
+    with patch("examples.hei_rebot.student.urlopen", side_effect=[response(**model(tmp_path)), response(**reply)]):
+        with pytest.raises(InvalidModelReply):
+            QwenStudent(record=archived.append)(dict(messages=[], max_tokens=512))
+    assert archived == [reply]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"not-json",
+        b"null",
+        b"[]",
+        b"{}",
+        b'{"images":3}',
+        b'{"images":4,"thinking":false}',
+        b'{"images":3,"thinking":true}',
+    ],
+)
+def test_service_and_mode_failures_are_not_retryable_model_replies(tmp_path, data):
+    with patch("examples.hei_rebot.student.urlopen", side_effect=[response(**model(tmp_path)), BytesIO(data)]):
+        with pytest.raises(ValueError) as error:
+            QwenStudent()(dict(messages=[], max_tokens=512))
+    assert not isinstance(error.value, InvalidModelReply)
 
 
 def test_truncated_response_is_not_executed(tmp_path):

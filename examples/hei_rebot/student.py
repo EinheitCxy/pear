@@ -8,13 +8,17 @@ from statistics import mean, median
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from ..so_arm.serve_qwen_mtp import DEFAULT_KV_CACHE_BYTES, DEFAULT_MODEL
+from ..so_arm.serve_qwen_mtp import DEFAULT_HEI_CONTEXT, DEFAULT_KV_CACHE_BYTES, DEFAULT_MODEL
 from .agents.protocol import CODE_SCHEMA, parse_code
 from .carton import load_carton
 from .perception.client import SegmentClient
 
 REQUEST_TIMEOUT = 120
 THINKING_TIMEOUT = 600
+
+
+class InvalidModelReply(ValueError):
+    """The service responded in the expected mode but the model produced no complete code cell."""
 
 
 class QwenStudent:
@@ -28,13 +32,18 @@ class QwenStudent:
         self._timeout = THINKING_TIMEOUT if thinking else REQUEST_TIMEOUT
         with urlopen(self.url + "/health", timeout=self._timeout) as response:
             self.health = json.load(response)
+        if not isinstance(self.health, dict) or not isinstance(self.health.get("model"), str):
+            raise ValueError("Invalid Qwen service health response")
+        context = self.health.get("max_model_len")
+        if type(context) is not int or context < DEFAULT_HEI_CONTEXT:
+            raise ValueError(f"Expected max_model_len >= {DEFAULT_HEI_CONTEXT}, got {context!r}")
         model = Path(self.health["model"])
         if (
-            self.health["status"] != "ok"
+            self.health.get("status") != "ok"
             or model.name != DEFAULT_MODEL.name
             or self.health.get("kv_cache_memory_bytes") != DEFAULT_KV_CACHE_BYTES
-            or self.health["draft"] != 3
-            or self.health["thinking"] is not thinking
+            or self.health.get("draft") != 3
+            or self.health.get("thinking") is not thinking
         ):
             raise ValueError(
                 f"Expected {DEFAULT_MODEL.name}, 3 GiB KV, MTP-3 with thinking={thinking}, got {self.health}"
@@ -75,12 +84,18 @@ class QwenStudent:
             if isinstance(problem, dict) and isinstance(problem.get("error"), str):
                 raise RuntimeError(f"Qwen HTTP {exc.code} — {problem['error'][:512]}") from exc
             raise
+        if not isinstance(reply, dict):
+            raise ValueError("Expected a Qwen service response object")
         if self.record is not None:
             self.record(reply)
         focus = any(
             b.get("text") == "focus" for m in body["messages"] if isinstance(m["content"], list) for b in m["content"]
         )
-        if reply["images"] != 3 + focus or reply["thinking"] is not self.thinking:
+        if (
+            type(reply.get("images")) is not int
+            or reply["images"] != 3 + focus
+            or reply.get("thinking") is not self.thinking
+        ):
             raise ValueError("Unexpected HEI views or thinking mode")
         if self.thinking and not (type(reply.get("thinking_tokens")) is int and reply["thinking_tokens"] > 0):
             raise ValueError("Missing thinking token count")
@@ -90,9 +105,18 @@ class QwenStudent:
 
     @staticmethod
     def code(reply):
-        if reply["finish_reason"] != "stop":
-            raise ValueError(f"Incomplete response: {reply['finish_reason']}")
-        return parse_code(reply["text"])
+        if reply.get("finish_reason") != "stop":
+            raise InvalidModelReply(f"Incomplete response: {reply.get('finish_reason')}")
+        text = reply.get("text")
+        if not isinstance(text, str):
+            raise InvalidModelReply("Expected a JSON string containing one code cell")
+        try:
+            code = parse_code(text)
+        except (ValueError, RecursionError) as exc:
+            raise InvalidModelReply("Expected a JSON object containing exactly one code string") from exc
+        if not code.strip():
+            raise InvalidModelReply("Expected a nonempty code cell")
+        return code
 
     def __call__(self, body):
         return self.code(self.sample(body))
