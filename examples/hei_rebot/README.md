@@ -72,7 +72,7 @@ export PYTHONPATH="$PWD/pear:$PWD/RPent:$PWD/PyRUA-Lean/src:$HEI"
 export MUJOCO_GL=egl
 uv venv --python 3.11 .venv-hei
 source .venv-hei/bin/activate
-uv pip install mujoco==3.5.0 scipy numpy pillow opencv-python-headless pydantic PyYAML imageio packaging pytest torch transformers
+uv pip install mujoco==3.5.0 scipy numpy pillow opencv-python-headless pydantic PyYAML imageio packaging pytest torch transformers pymongo==4.20.3
 uv run --no-project python -m pytest -q pear/tests/examples/test_hei*py
 ```
 
@@ -1098,10 +1098,11 @@ image shows the full carton with the candidate outlined. In motion programs it s
 the live front view. `get_inventory()` requests an unmarked carton photo and reports
 unknown when there is no snapshot. Request only one focus image per turn.
 
-- [ ] **Deployment task for `get_inventory()`** Integrate the SKU classifier on
-  product regions from the real carton camera. Supply candidate SKUs and confidence
-  alongside the image so the policy can judge available stock. Keep uncertain
-  matches unknown and exclude simulator counts and lot IDs from policy inputs.
+With the [local SKU classifiers](#food-and-beverage-classification) enabled,
+`get_sku` adds a prediction for the outlined box. `get_inventory` supplies the
+unmarked image and up to 32 candidates with pixel boxes and classification hints.
+No stock count, lot, device state or simulator label goes to the classifier.
+The physical carton camera still needs field validation.
 
 The policy estimates the requested SKU count in `finish(visible_stock=..., finding=...)`.
 An unknown estimate cannot pass verification. The inventory evaluator separately reports
@@ -1128,6 +1129,63 @@ IoU ≥ 0.5 with one-to-one assignment. There were 2,124 candidate masks, includ
 background and bottle parts. Only the evaluator uses the simulator's object ID image.
 These numbers measure proposal coverage, counting and planning on a small fixture.
 This inventory pilot did not execute physical restocking.
+
+### Food and beverage classification
+
+[SAM 3.1](#visual-stock-and-sam-31) finds packaging on port 5598. The
+[SKU client](perception/sku.py) sends one RGB PNG and the boxes to the chosen
+local Harbor model using BSON `POST /api`. The service crops and preprocesses
+the image. The classifier sees neither the product query nor the expected label.
+Each domain has its own weights and taxonomy. Choose the domain before scanning.
+
+Use the authorized beverage image for project 1 on port 5597 and the snack
+image for project 213 on port 5596. Set `BEVERAGE_IMAGE` and `SNACK_IMAGE`
+to the respective registry references. Keep the weights paired with their
+original service. The images, weights and SKU master remain local.
+
+Before scanning beverages, generate `examples/hei_rebot/configs/sku_packages.csv`
+from an authorized master workbook and the RetailMJCF supplier catalog.
+Review the generated table locally before replacing an existing copy.
+
+```bash
+uv run --no-project --with openpyxl python -m examples.hei_rebot.build_sku_packages \
+  /path/to/sku-maindata.xlsx /tmp/sku_packages.csv
+```
+
+Run from the workspace root with the HEI environment active and SAM 3.1
+running. Use PyMongo's BSON codec. The standalone `bson` distribution
+has a different API.
+
+```bash
+uv pip install pymongo==4.20.3
+export PYTHONPATH="$PWD/pear${PYTHONPATH:+:$PYTHONPATH}"
+docker run -d --rm --name pear-hei-beverage --gpus device=2 --cap-drop ALL \
+  --security-opt=no-new-privileges -p 127.0.0.1:5597:80 "$BEVERAGE_IMAGE"
+docker run -d --rm --name pear-hei-snack --gpus device=2 --cap-drop ALL \
+  --security-opt=no-new-privileges -p 127.0.0.1:5596:80 "$SNACK_IMAGE"
+uv run --no-project python -m examples.hei_rebot.sku_scan _assets/IMG_0186.JPG --domain beverage --prompt bottle
+uv run --no-project python -m examples.hei_rebot.sku_scan "$FOOD_PHOTO" --domain snack --prompt "bag of chips"
+```
+
+[Photo scanning](sku_scan.py) fits the image into 640×480 for SAM, then classifies
+the corresponding original pixels. The boxes use the upright image after EXIF
+orientation, with exclusive right and bottom edges. A single prompt returns
+at most 32 regions. Use separate views for dense shelves. Beverage and snack
+scores have no common calibration.
+
+Online `restock` uses the mainland beverage classifier on port 5597 by default.
+Pass `--sku-port 5597` for a matching classified `--cells` replay. The separate
+`student` inventory pilot also accepts this flag. The photo scanner and inventory
+tools expose the original classification and its catalog binding for inspection.
+The online robot policy gets a single selected target or an empty result. A score
+below 0.8, a negative label or a multi-pack leaves single-item identity unknown.
+Service errors and malformed responses fail the call.
+
+The local package table matches the domestic SKU ID **and** full name.
+`spec_match` indicates the same variant and nominal volume. `variant_only`
+can distinguish Zero from regular cola without establishing the bottle size.
+[Local sightings](navigation/README.md#独立查询本单的货架记忆) retain other valid IDs.
+The robot policy does not receive the classifier table or company IDs.
 
 ### Stock decisions and physical probes
 

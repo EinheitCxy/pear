@@ -12,6 +12,7 @@ from ..so_arm.serve_qwen_mtp import DEFAULT_HEI_CONTEXT, DEFAULT_KV_CACHE_BYTES,
 from .agents.protocol import CODE_SCHEMA, parse_code
 from .carton import load_carton
 from .perception.client import SegmentClient
+from .perception.sku import SkuClassifier
 
 REQUEST_TIMEOUT = 120
 THINKING_TIMEOUT = 600
@@ -179,5 +180,8 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--port", type=int, default=5599)
     parser.add_argument("--segment-port", type=int, default=5598)
+    parser.add_argument("--sku-port", type=int, help="Classify beverage inventory on this local port")
     args = parser.parse_args()
-    print(evaluate(args.root, args.out, QwenStudent(args.port), segment=SegmentClient(args.segment_port)))
+    classifier = SkuClassifier("beverage", port=args.sku_port) if args.sku_port is not None else None
+    client = SegmentClient(args.segment_port, classifier=classifier)
+    print(evaluate(args.root, args.out, QwenStudent(args.port), segment=client))

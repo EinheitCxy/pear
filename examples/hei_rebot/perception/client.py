@@ -14,11 +14,17 @@ class SegmentClient:
     route = "segment"
     field = "outline"
 
-    def __init__(self, port=5598):
+    def __init__(self, port=5598, *, classifier=None):
+        self.port = port
+        self.classifier = classifier
         self.endpoint = f"http://127.0.0.1:{port}/v1/{self.route}"
 
     def __call__(self, frame, prompt):
-        return self._request(frame, prompt)
+        result = self._request(frame, prompt)
+        if self.classifier is not None and result["outline"]:
+            box = _region(result["outline"], *frame.shape[:2])["box_xyxy"]
+            (result["classification"],) = self.classifier(frame, [box])
+        return result
 
     def _request(self, frame, prompt, **options):
         payload = dict(model="SAM 3.1", image=png(frame, compress_level=1), prompt=prompt, **options)
@@ -45,15 +51,26 @@ class ObjectClient(SegmentClient):
     def __call__(self, frame, prompt, *, limit=3):
         return self._request(frame, prompt, limit=limit)
 
+    def regions(self, frame, prompt, *, limit=MAX_OBJECT_REGIONS):
+        """Attach optional SKU predictions to validated proposals from this exposure."""
+        response = self(frame, prompt, limit=limit)
+        regions = _regions(response, frame, prompt, limit)
+        if self.classifier is not None and regions:
+            predictions = self.classifier(frame, [r["box_xyxy"] for r in regions])
+            for region, prediction in zip(regions, predictions, strict=True):
+                region["classification"] = prediction
+        return regions
+
 
 def product_hint(client, frame, product, *, depth_ranking=False):
-    """Turn SAM outlines into pixel evidence without asserting identity."""
-    if depth_ranking and isinstance(client, ObjectClient):
-        limit = MAX_OBJECT_REGIONS
-        response = client(frame, product, limit=limit)
-    else:
-        limit = 3
-        response = client(frame, product)
+    """Return the proposals for local selection before presentation to the policy."""
+    if isinstance(client, ObjectClient):
+        rank = depth_ranking or client.classifier is not None
+        return client.regions(frame, product, limit=MAX_OBJECT_REGIONS if rank else 3)
+    return _regions(client(frame, product), frame, product, 3)
+
+
+def _regions(response, frame, product, limit):
     if not isinstance(response, dict) or set(response) != {"prompt", "outlines"} or response["prompt"] != product:
         raise ValueError("Mismatched vision product prompt")
     outlines = response["outlines"]

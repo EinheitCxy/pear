@@ -5,6 +5,8 @@ import json
 import cv2
 import numpy as np
 
+from ..perception.client import ObjectClient, SegmentClient
+from ..perception.sku import classified_box, package_binding
 from ..resources import CONFIGS
 
 
@@ -35,7 +37,25 @@ class RetailServices:
         if response["prompt"] != query:
             raise ValueError("Mismatched product prompt")
         photo = image.copy()
+        details = dict(prompt=query, hint=bool(response["outline"]))
         if response["outline"]:
             path = np.array(response["outline"], dtype=np.int32)
             cv2.drawContours(photo, [path], -1, (0, 245, 255), 2)
-        return photo, dict(prompt=query, hint=bool(response["outline"]))
+            if "classification" in response:
+                details["classification"] = response["classification"]
+                details["binding"] = package_binding(response["classification"])
+        return photo, details
+
+    def inventory_hints(self, image, sku):
+        if not isinstance(self.segment, SegmentClient) or self.segment.classifier is None:
+            return {}
+        classifier = self.segment.classifier
+        client = ObjectClient(self.segment.port, classifier=classifier)
+        prompt = "snack package" if classifier.domain == "snack" else "bottle or can"
+        if classifier.domain == "beverage" and sku is not None:
+            prompt = "can" if sku == "lager" else "bottle"
+        regions = client.regions(image, prompt)
+        return dict(
+            hint_only=True,
+            candidates=[classified_box(r["box_xyxy"], r["classification"]) for r in regions],
+        )

@@ -4,6 +4,8 @@ __pycache__/
 .DS_Store
 ._*
 /runs/
+# Generated from the local SKU master. Only the builder and synthetic fixtures are public.
+/examples/hei_rebot/configs/sku_packages.csv
 # the verl checkout the code runs with, and the scratch copies its scripts make next to it
 /3rdparty/verl/src*/
 # what npm installs for a build of the robot station's page

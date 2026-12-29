@@ -200,8 +200,9 @@ class Views:
             return dict(status="unknown", reason="no_carton_view")
         if self.focus is not None:
             raise ValueError("Only one focus image per turn")
+        hints = self.services.inventory_hints(self.carton, sku) if self.services is not None else {}
         self.focus = png(self.carton)
-        return dict(status="completed", sku=sku, view="carton", image="focus")
+        return dict(status="completed", sku=sku, view="carton", image="focus", **hints)
 
     def scan_sku(self, lane):
         frame = self.rgb("front") if self.calibrated() else None
