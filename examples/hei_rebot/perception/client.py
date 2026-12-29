@@ -62,6 +62,13 @@ def product_hint(client, frame, product, *, depth_ranking=False):
     return [_region(points, *frame.shape[:2]) for points in outlines]
 
 
+def interior_pixel(mask, x, y):
+    """Return a full-frame pixel far from the boundary of a nonempty local mask."""
+    distance = cv2.distanceTransform(np.pad(mask, 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    v, u = np.unravel_index(distance.argmax(), mask.shape)
+    return [x + int(u), y + int(v)]
+
+
 def _region(points, h, w):
     if (
         not isinstance(points, list)
@@ -80,4 +87,9 @@ def _region(points, h, w):
     if cv2.contourArea(contour) == 0:
         raise ValueError("Degenerate vision outline")
     x, y, width, height = cv2.boundingRect(contour)
-    return dict(box_xyxy=[x, y, x + width, y + height], pixel_xy=[x + width // 2, y + height // 2], polygon_xy=points)
+    pixel = [x + width // 2, y + height // 2]
+    if cv2.pointPolygonTest(contour, tuple(pixel), False) < 0:
+        mask = np.zeros((height, width), np.uint8)
+        cv2.fillPoly(mask, [contour], 1, offset=(-x, -y))
+        pixel = interior_pixel(mask, x, y)
+    return dict(box_xyxy=[x, y, x + width, y + height], pixel_xy=pixel, polygon_xy=points)

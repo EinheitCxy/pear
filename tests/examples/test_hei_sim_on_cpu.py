@@ -33,6 +33,27 @@ def test_supplied_model_at_rest():
     sim.close()
 
 
+def test_supplied_model_isolates_rack_force_and_inertia_between_stations():
+    from examples.hei_rebot.robot.gripper import RADIUS, Drive
+    from examples.hei_rebot.sim import tabletop_model
+
+    model = tabletop_model()
+    first = Station("left", model=model)
+    second = Station("left", model=model, drive=Drive(current_raw=50, output_inertia_kg_m2=0.0008))
+    for sim in (first, second):
+        sim.opening["left"] = 1.0
+        sim._step()
+        name = sim.fingers["left"][0]
+        joint = sim.model.joint(name)
+        actuator = sim.data.actuator("hei_physics_" + name)
+        assert actuator.force[0] == pytest.approx(sim.drive.pad_force(sim.drive.current_limit))
+        assert sim.model.dof_armature[joint.dofadr][0] == pytest.approx(
+            sim.drive.output_inertia_kg_m2 / (2 * RADIUS**2)
+        )
+        sim.close()
+    assert model.actuator("hei_physics_" + name).forcerange[1] == 18
+
+
 def test_rate_limited_fingers_and_kinematic_tracking():
     sim = Station("left")
     sim.set_gripper("left", 1, steps=1)

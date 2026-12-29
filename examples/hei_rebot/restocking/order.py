@@ -1,16 +1,14 @@
 """Public retail information. Catalog order, carton layout and world poses stay private."""
 
-import csv
 import random
 from functools import cache
 
-from ..scenes.retail_mjcf import ROOT, envelope
+from ..robot.retail_cad import catalog, envelope
 
 
 @cache
 def product_names():
-    with (ROOT / "catalog.csv").open(encoding="utf-8-sig", newline="") as stream:
-        return {row["SKU"]: row["name"] for row in csv.DictReader(stream)}
+    return {sku: record[0] for sku, record in catalog().items()}
 
 
 def work_order(sku):

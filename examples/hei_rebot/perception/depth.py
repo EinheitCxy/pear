@@ -20,14 +20,31 @@ def corrupt(depth, rgb, transparent, seed, tick):
     return np.round(z, 3)
 
 
-def sensor_depth(sim, rgb, depth):
-    renderer = sim.renderer
-    renderer.enable_segmentation_rendering()
+def _material_mask(renderer, model):
+    """Use a single coverage channel only for the synthetic depth dropout model."""
+    materials = {i for i in range(model.nmat) if model.material(i).name.endswith(("_drink", "_pet"))}
+    scene = renderer.scene
+    flags = scene.flags.copy()
+    visible = [(g, g.segid) for g in scene.geoms[: scene.ngeom] if g.segid >= 0]
     try:
-        ids, kinds = renderer.render().transpose(2, 0, 1)
+        # Multisampling mixes RGB codes at edges. A blended 24-bit ID may not
+        # exist. Draw red coverage directly (segid + 1) without an ID lookup.
+        scene.flags[mj.mjtRndFlag.mjRND_SEGMENT] = True
+        scene.flags[mj.mjtRndFlag.mjRND_IDCOLOR] = True
+        for g, _ in visible:
+            pet = (
+                g.objtype == mj.mjtObj.mjOBJ_GEOM
+                and 0 <= g.objid < model.ngeom
+                and model.geom_matid[g.objid] in materials
+            )
+            g.segid = 254 if pet else 0
+        return renderer.render()[:, :, 0] >= 128
     finally:
-        renderer.disable_segmentation_rendering()
-    m = sim.model
-    mats = [i for i in range(m.nmat) if m.material(i).name.endswith(("_drink", "_pet"))]
-    pet = (kinds == mj.mjtObj.mjOBJ_GEOM) & np.isin(m.geom_matid[ids.clip(min=0)], mats)
+        for g, previous in visible:
+            g.segid = previous
+        scene.flags[:] = flags
+
+
+def sensor_depth(sim, rgb, depth):
+    pet = _material_mask(sim.renderer, sim.model)
     return corrupt(depth, rgb, pet, sim.realism_seed, sim.ticks)

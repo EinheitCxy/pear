@@ -55,10 +55,11 @@ def test_seeded_domain_changes_preserve_robot():
     a, b = copy(m), copy(m)
     vary_scene(a, 13)
     vary_scene(b, 13)
-    for key in ("cam_pos", "cam_quat", "light_diffuse", "body_mass", "geom_friction", "tex_data"):
+    for key in ("cam_pos", "cam_quat", "light_diffuse", "body_mass", "tex_data"):
         np.testing.assert_equal(getattr(a, key), getattr(b, key))
         assert not np.array_equal(getattr(a, key), getattr(m, key))
     assert a.body_mass[2] == m.body_mass[2]
+    np.testing.assert_array_equal(a.geom_friction, m.geom_friction)
 
 
 def test_live_mitsuba_updates_on_physics_tick():
@@ -89,3 +90,44 @@ def test_live_mitsuba_updates_on_physics_tick():
     s.ticks += 1
     second = live_rgb(s, "front")
     assert second[:, 300:340].max() == 0 and second[:, 430:].max() > 0
+
+
+def test_depth_material_sample_ignores_object_ids_and_restores_scene_on_failure():
+    from types import SimpleNamespace
+
+    from examples.hei_rebot.perception.depth import _material_mask
+
+    model = mj.MjModel.from_xml_string("""
+    <mujoco><asset><material name="test_pet"/></asset>
+      <worldbody><geom size=".1"/><geom size=".1" material="test_pet"/></worldbody>
+    </mujoco>""")
+    scene = mj.MjvScene(model, maxgeom=5)
+    scene.ngeom = 4
+    geoms = scene.geoms[:4]
+    original = [3111, 2947, 255, -1]
+    for i, g in enumerate(geoms):
+        g.objtype = mj.mjtObj.mjOBJ_GEOM if i != 2 else mj.mjtObj.mjOBJ_SITE
+        g.objid = [0, 1, 3135, 1][i]
+        g.segid = original[i]
+    flags = scene.flags.copy()
+
+    def draw():
+        assert scene.flags[mj.mjtRndFlag.mjRND_SEGMENT] and scene.flags[mj.mjtRndFlag.mjRND_IDCOLOR]
+        assert [g.segid for g in geoms] == [0, 254, 0, -1]
+        # Coverage of PET on four samples, including a tie with another surface.
+        return np.array([[[1, 0, 0], [65, 0, 0], [128, 0, 0], [192, 0, 0], [255, 0, 0]]], np.uint8)
+
+    renderer = SimpleNamespace(scene=scene, render=draw)
+    np.testing.assert_array_equal(_material_mask(renderer, model), [[False, False, True, True, True]])
+    np.testing.assert_array_equal(scene.flags, flags)
+    assert [g.segid for g in geoms] == original
+
+    def fail():
+        draw()
+        raise RuntimeError("sensor failure")
+
+    renderer.render = fail
+    with pytest.raises(RuntimeError, match="sensor failure"):
+        _material_mask(renderer, model)
+    assert [g.segid for g in geoms] == original
+    np.testing.assert_array_equal(scene.flags, flags)

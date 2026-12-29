@@ -8,6 +8,10 @@ RADIUS = 0.031
 MASS = 0.52
 SIDES = 32
 SKUS = ("cola", "zero")
+# Olukayode et al., doi:10.5937/fme2601174o, Table 1. Dry static proxies
+# for RetailMJCF, pending a pull test with the actual HEI pads and labels.
+PET_PET_MU = 0.30
+PAD_PET_MU = 0.49
 # Normalized (height, radius) samples. Replace with measurements before hardware use.
 PROFILE = (
     (0, 0.80),

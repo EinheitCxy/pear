@@ -11,8 +11,9 @@ from PIL import Image, ImageOps
 
 from ..resources import ASSETS as WORKSPACE_ASSETS
 from ..resources import FIXTURES
-from ..robot.gripper import cad_fingers, couple
-from ..sim import PREFIX, URDF
+from ..robot.collision import enable_robot_contacts
+from ..robot.gripper import couple
+from ..sim import PREFIX, URDF, configure_solver, robot_spec
 from ..supermarket import DRINKS, add_package_mesh, add_supermarket
 from . import cola, retail_mjcf
 from .geometry import WHITE, box
@@ -95,6 +96,40 @@ def label_mesh(spec, key, r, h):
     )
 
 
+def _cylinders(body, key, r, h, mass):
+    """Nominal sparse probe only. CAD packages supply their own collision meshes."""
+
+    def cyl(radius, length, center, color, weight=0):
+        g = body.add_geom(
+            type=mj.mjtGeom.mjGEOM_CYLINDER,
+            size=[radius, length / 2, 0],
+            pos=[0, 0, center],
+            rgba=[*color, 1],
+            mass=weight,
+            contype=0,
+            conaffinity=0,
+        )
+        if weight:
+            physics._enable_contact(g, friction=(1.0, 0.02, 0.002), condim=6)
+
+    if key in cola.CANS:
+        cyl(r, h, 0, (0.67, 0.69, 0.7), mass)
+        cyl(r * 0.94, 0.003, h * 0.5, (0.45, 0.47, 0.5))
+    else:
+        color = COLORS.get(key, (0.86, 0.54, 0.18))
+        cyl(r, 0.76 * h, -0.12 * h, color, 0.89 * mass)
+        cyl(r * 0.79, 0.09 * h, 0.305 * h, color, 0.07 * mass)
+        cyl(0.014, 0.15 * h, 0.425 * h, color, 0.04 * mass)
+        cap = {
+            "spring": (0.24, 0.1, 0.57),
+            "cola": (0.85, 0.02, 0.02),
+            "jug": (0.85, 0.02, 0.02),
+            "tea": (0.09, 0.12, 0.16),
+            "dark": (0.09, 0.12, 0.16),
+        }.get(key, (0.95, 0.74, 0.05))
+        cyl(0.016, 0.017, 0.5 * h - 0.0075, cap)
+
+
 def _measured_pair(spec, geom, other, mu):
     # A pair overrides MuJoCo's max friction rule for this material pair only.
     # Preserve the original HEI solver parameters, summed margins and rolling friction.
@@ -146,18 +181,7 @@ def build(
         cfg["trays"] = [(y, z + delta) for y, z in cfg["trays"]]
         cfg["height"] += delta
     supply = settings["supply"]
-    spec = mj.MjSpec.from_file(str(URDF))
-    for setup in [
-        scene._add_robot_cameras,
-        scene._add_floor_and_sky,
-        scene._add_lights,
-        scene._add_table,
-        scene._add_graspable_objects,
-    ]:
-        setup(spec)
-    physics._configure_environment_contacts(spec, 1.0)
-    cad_fingers(spec, URDF.parents[1] / "meshes", PREFIX.values())
-    physics._add_robot_position_actuators(spec, 18.0)
+    spec = robot_spec(URDF, layout)
     # Replace the debug props.
     for name in ["hei_table", *(o.body_name for o in scene.GRASPABLE_OBJECTS)]:
         spec.delete(spec.body(name))
@@ -211,14 +235,17 @@ def build(
         with Image.open(assets / (source + ".jpg")) as photo:
             photos[source] = ImageOps.exif_transpose(photo).convert("RGB")
     created = set()
+    sections = {}
+    imported = []
+    displays = []
     count = 0
 
-    sections = {}
-
-    def prepare(key, package):
+    def prepare(key):
+        if key in created:
+            return
         if key != "fanta":
             label_texture(spec, key, photos)
-        add_package_mesh(spec, key, package)
+        add_package_mesh(spec, key, catalog[key])
         created.add(key)
 
     def contacts(key, package):
@@ -230,45 +257,38 @@ def build(
                 sections[key].append((mesh, package.volume(section) / package.volume()))
         return sections[key]
 
-    imported = []
-    displays = []
-
     def item(key, px, py, z, fallen=False, stock=False, *, display="", yaw=0):
         nonlocal count
+        count += 1
+        prefix = "hei_object_stock_" if stock else "hei_object_"
+        name = "hei_object_" + display if display else f"{prefix}{key}_{count}"
         if key not in catalog:
             if not cad or fallen:
                 raise ValueError("Imported bottles require upright CAD placement")
-            count += 1
-            prefix = "hei_object_stock_" if stock else "hei_object_"
             if display:
                 displays.append((key, display, px, py, z, yaw))
             else:
-                imported.append((key, f"{prefix}{key}_{count}", px, py, z))
+                imported.append((key, name, px, py, z))
             return
-        can = key in cola.CANS
-        r, h, mass = {
-            "jug": (0.054, 0.322, 4.1),
-            "large": (0.043, 0.302, 1.55),
-            "qoo": (0.027, 0.105, 0.25),
-            "spring": (0.028, 0.175, 0.32),
-        }.get(key, (0.031, 0.144, 0.34) if can else (0.031, 0.224, 0.52))
-        package = catalog[key]
         if cad:
+            package = catalog[key]
             r, h, mass = package.radius, package.height, package.mass
-        label_h = h * (
-            0.86 if can else 0.69 if key in {"pink", "green", "yellow", "coffee", "water", "brown", "juice"} else 0.41
-        )
-        if key not in created:
-            if cad:
-                prepare(key, package)
-            else:
+            prepare(key)
+            visual, label_z = "store_" + key, -h / 2
+        else:
+            can = key in cola.CANS
+            r, h, mass = {
+                "jug": (0.054, 0.322, 4.1),
+                "large": (0.043, 0.302, 1.55),
+                "qoo": (0.027, 0.105, 0.25),
+                "spring": (0.028, 0.175, 0.32),
+            }.get(key, (0.031, 0.144, 0.34) if can else (0.031, 0.224, 0.52))
+            if key not in created:
+                tall = key in {"pink", "green", "yellow", "coffee", "water", "brown", "juice"}
                 label_texture(spec, key, photos)
-                label_mesh(spec, key, r, label_h)
+                label_mesh(spec, key, r, h * (0.86 if can else 0.69 if tall else 0.41))
                 created.add(key)
-        count += 1
-        name = ("hei_object_stock_" if stock else "hei_object_") + f"{key}_{count}"
-        if display:
-            name = "hei_object_" + display
+            visual, label_z = key, 0 if can else -0.01 * h
         body = spec.worldbody.add_body(
             name=name,
             pos=[px, py, z + (0.001 + r if fallen else 0.001 + h / 2)],
@@ -278,19 +298,6 @@ def build(
 
         if layout == "supermarket":
             body.sleep = mj.mjtSleepPolicy.mjSLEEP_INIT if display else mj.mjtSleepPolicy.mjSLEEP_NEVER
-
-        def cyl(radius, length, center, color, weight=0):
-            g = body.add_geom(
-                type=mj.mjtGeom.mjGEOM_CYLINDER,
-                size=[radius, length / 2, 0],
-                pos=[0, 0, center],
-                rgba=[*color, 1],
-                mass=weight,
-                contype=0,
-                conaffinity=0,
-            )
-            if weight:
-                physics._enable_contact(g, friction=(1.0, 0.02, 0.002), condim=6)
 
         if cad:
             for mesh, fraction in contacts(key, package):
@@ -311,33 +318,17 @@ def build(
                         for finger in "LR":
                             pad = spec.geom(f"{prefix}_end_link_{finger}_finger_contact_pad")
                             _measured_pair(spec, g, pad, package.pad_friction)
-        elif can:
-            cyl(r, h, 0, (0.67, 0.69, 0.7), mass)
-            cyl(r * 0.94, 0.003, h * 0.5, (0.45, 0.47, 0.5))
         else:
-            color = COLORS.get(key, (0.86, 0.54, 0.18))
-            cyl(r, 0.76 * h, -0.12 * h, color, 0.89 * mass)
-            cyl(r * 0.79, 0.09 * h, 0.305 * h, color, 0.07 * mass)
-            cyl(0.014, 0.15 * h, 0.425 * h, color, 0.04 * mass)
-            cap = (
-                (0.24, 0.1, 0.57)
-                if key == "spring"
-                else (0.85, 0.02, 0.02)
-                if key in ("cola", "jug")
-                else (0.09, 0.12, 0.16)
-                if key in ("tea", "dark")
-                else (0.95, 0.74, 0.05)
-            )
-            cyl(0.016, 0.017, 0.5 * h - 0.0075, cap)
+            _cylinders(body, key, r, h, mass)
         body.add_geom(
             type=mj.mjtGeom.mjGEOM_MESH,
             name=display,
-            meshname="store_" + key if cad else key,
-            material="store_" + key if cad else key,
+            meshname=visual,
+            material=visual,
             contype=0,
             conaffinity=0,
             mass=0,
-            pos=[0, 0, -h / 2 if cad else 0 if can else -0.01 * h],
+            pos=[0, 0, label_z],
         )
 
     if layout == "retail_mjcf":
@@ -372,20 +363,15 @@ def build(
         box(env, [back - 0.063, -0.245, 1.598], [0.108, 0.073, 0.006])
         item("spring", back - 0.065, -0.245, 1.601)
         for cy in [0.31, -0.325]:
-            env.add_geom(
-                type=mj.mjtGeom.mjGEOM_CYLINDER,
-                pos=[x + 0.13, cy, mid + 0.06],
-                size=[0.038, 0.06, 0],
-                rgba=[0.08, 0.16, 0.31, 1] if cy < 0 else [0.39, 0.68, 0.19, 1],
-                condim=4,
-            )
-            env.add_geom(
-                type=mj.mjtGeom.mjGEOM_CYLINDER,
-                pos=[x + 0.13, cy, mid + 0.122],
-                size=[0.042, 0.006, 0],
-                rgba=WHITE,
-                condim=4,
-            )
+            color = [0.08, 0.16, 0.31, 1] if cy < 0 else [0.39, 0.68, 0.19, 1]
+            for z, radius, half, rgba in ((0.06, 0.038, 0.06, color), (0.122, 0.042, 0.006, WHITE)):
+                env.add_geom(
+                    type=mj.mjtGeom.mjGEOM_CYLINDER,
+                    pos=[x + 0.13, cy, mid + z],
+                    size=[radius, half, 0],
+                    rgba=rgba,
+                    condim=4,
+                )
         for y in [-0.23, -0.15, -0.07, 0.01]:
             item("juice", x + 0.16, y, mid)
         for y in [0.25, 0.33]:
@@ -469,19 +455,14 @@ def build(
                 item(key, px, py, t, stock=True)
     if layout == "supermarket":
         for key in DRINKS:
-            if key not in created:
-                prepare(key, catalog[key])
+            prepare(key)
         spec.option.enableflags |= mj.mjtEnableBit.mjENBL_SLEEP
         if mobile:
             spec.body("base_footprint").sleep = mj.mjtSleepPolicy.mjSLEEP_NEVER
         add_supermarket(spec, env, item, seed=seed, retail_pet=retail_pet, upper_z=upper_z)
     if imported:
         retail_mjcf.attach(spec, imported, displays=displays, bottle_seed=bottle_seed)
-    spec.option.timestep = 0.002
-    spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
-    spec.option.cone = mj.mjtCone.mjCONE_ELLIPTIC
-    spec.option.iterations = 80
-    spec.option.ls_iterations = 20
+    configure_solver(spec)
     if mobile:
         # Prescribed chassis translation must carry velocity into contact dynamics.
         for axis, name in (([1, 0, 0], "base_x"), ([0, 1, 0], "base_y")):
@@ -505,21 +486,9 @@ def build(
             model.geom_contype[geoms] = 16
             model.geom_conaffinity[geoms] = 1 | 2 | 4 | 8 | 16
         if name == "retail_fixture":
-            for geom in np.flatnonzero(model.geom_bodyid == i):
-                if model.geom_condim[geom] == 4:
-                    model.geom_contype[geom] = 1
-                    model.geom_conaffinity[geom] = 6
+            solids = (model.geom_bodyid == i) & (model.geom_condim == 4)
+            model.geom_contype[solids] = 1
+            model.geom_conaffinity[solids] = 6
     if layout == "supermarket":
-        # Restore only URDF collision meshes. Keep the CAD fingers and avoid
-        # robot self-collision or double contacts with the duplicate visual meshes.
-        for i in np.flatnonzero(
-            original & (model.geom_bodyid > 0) & (model.geom_bodyid < model.body("retail_fixture").id)
-        ):
-            link = model.body(model.geom_bodyid[i]).name
-            if link not in physics.FINGER_BODIES:
-                model.geom_contype[i] = 8
-                model.geom_conaffinity[i] = 1 if link.endswith(("_link6", "_wrist_camera_link")) else 5
-        for body, geom in [(model.body_contype, model.geom_contype), (model.body_conaffinity, model.geom_conaffinity)]:
-            body[:] = 0
-            np.bitwise_or.at(body, model.geom_bodyid, geom)
+        enable_robot_contacts(model, original)
     return model

@@ -128,7 +128,7 @@ def _cylinder(points):
         delta = top - contact
         if np.linalg.norm(delta) > 0.04 and delta @ normal > 0.99 * np.linalg.norm(delta):
             axis = delta / np.linalg.norm(delta)
-    return contact, axis, float(r), float(1000 * residual)
+    return contact, axis, float(r), float(1000 * residual), disk is not None
 
 
 def _end_band(along, radii):
@@ -148,6 +148,66 @@ def _end_band(along, radii):
     return float(height - 0.012), float(hi)
 
 
+def _visible_rim(frame, points, axis):
+    """When the end face is unresolved, look just beyond the wall in the full depth image."""
+    along = points @ axis
+    rim = points[along >= np.quantile(along, 0.998) - 0.003]
+    # Extend the observed rim by 6 mm along the fitted axis, beyond the 3 mm lip band.
+    camera = frame.world_from_camera
+    projected = (rim + 0.006 * axis - camera[:3, 3]) @ camera[:3, :3] @ frame.K.T
+    if np.any(projected[:, 2] <= 0):
+        return False
+    u, v = np.floor(projected[:, :2] / projected[:, 2:]).astype(int).T
+    h, w = frame.depth_m.shape
+    if np.any((u < 0) | (u >= w) | (v < 0) | (v >= h)):
+        return False
+    depth = frame.depth_m[v, u]
+    # Same 12 mm continuity threshold as the depth component. Missing data is not a visible end.
+    beyond = np.isfinite(depth) & (depth > projected[:, 2] + 0.012)
+    return np.count_nonzero(beyond) >= 3 and beyond.mean() >= 0.8
+
+
+def _wall_border(depth, box, v, u, target, radial, radius):
+    """Recognize a one-pixel continuation of the fitted wall across a crop edge."""
+    x, y, right, bottom = box
+    outside = (u < x) | (u >= right) | (v < y) | (v >= bottom)
+    border = outside & (u >= x - 1) & (u <= right) & (v >= y - 1) & (v <= bottom)
+    candidates = np.flatnonzero(border & (abs(radial - radius) < 0.0035))
+    if not len(candidates):
+        return candidates
+    # Require a measured inlier immediately inside this box. Never chain through new points.
+    a, b = v[candidates], u[candidates]
+    i, j = np.clip(a, y, bottom - 1), np.clip(b, x, right - 1)
+    wall = np.zeros(depth.shape, bool)
+    wall[v, u] = target & (abs(radial - radius) < 0.0035)
+    return candidates[wall[i, j] & (abs(depth[a, b] - depth[i, j]) <= 0.012)]
+
+
+def _wall_inliers(shape, pixels, excess, residual):
+    """Classify the selected depth component in crop coordinates. All lengths are in metres."""
+    wall = excess <= 0.004
+    mask = np.zeros(shape, np.uint8)
+    mask[pixels] = wall
+    # With a noisier wall, use a wider neighbourhood to establish that a spike is isolated.
+    limit = max(0.007, 4 * residual)
+    width, required = (5, 21) if limit > 0.007 else (3, 7)
+    interior = cv2.boxFilter(mask, -1, (width, width), normalize=False, borderType=cv2.BORDER_CONSTANT)
+    wall |= (excess <= limit) & (interior[pixels] >= required)
+
+    # Depth connectivity can bridge a surface outside the 2 mm insertion margin.
+    # Preserve both narrow raw ridges and consistently raised but noisy patches.
+    delta = np.zeros(shape, np.float32)
+    delta[pixels] = np.clip(excess, -0.007, 0.007)
+    mean = cv2.GaussianBlur(delta, (3, 3), 0, borderType=cv2.BORDER_CONSTANT)
+    mask[pixels] = (excess > max(0.002, 2 * residual)) | (mean[pixels] > 0.002)
+    if mask.any():
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+        patch = stats[:, cv2.CC_STAT_AREA] >= 9
+        patch[0] = False
+        wall &= ~patch[labels[pixels]]
+    return wall
+
+
 def fit_band(frame, box_xyxy):
     x, y, right, bottom = box_xyxy
     h, w = frame.rgb.shape[:2]
@@ -160,7 +220,7 @@ def fit_band(frame, box_xyxy):
     fit = _cylinder(pts)
     if fit is None:
         return None
-    center, axis, radius, residual = fit
+    center, axis, radius, residual, resolved_disk = fit
     # Crop depth first, then obtain all visible points around the grasp,
     # including neighbours inside the caller's rectangle and the support.
     depth0 = (center - frame.world_from_camera[:3, 3]) @ frame.world_from_camera[:3, 2]
@@ -171,13 +231,11 @@ def fit_band(frame, box_xyxy):
     radial = np.linalg.norm(rel - axial[:, None] * axis, axis=1)
     component = np.zeros(depth.shape, bool)
     component[y:bottom, x:right] = part
-    target = component[v, u] & (radial <= radius + 0.004)
-    # A lone depth spike embedded in the selected wall is not a separate
-    # obstacle. Retain every point outside that component, including edges.
-    mask = np.zeros(depth.shape, np.uint8)
-    mask[v, u] = target
-    interior = cv2.boxFilter(mask, -1, (3, 3), normalize=False, borderType=cv2.BORDER_CONSTANT)
-    target |= component[v, u] & (radial <= radius + 0.007) & (interior[v, u] >= 7)
+    own = component[v, u]
+    pixels = v[own] - y, u[own] - x
+    target = np.zeros_like(own)
+    target[own] = _wall_inliers(part.shape, pixels, radial[own] - radius, residual / 1000)
+    target[_wall_border(depth, box_xyxy, v, u, target, radial, radius)] = True
     # An axial insertion is useful when a horizontal wrist cannot reach.
     # Require a resolved parallel wall through the last 24 mm of insertion.
     end = None
@@ -185,5 +243,12 @@ def fit_band(frame, box_xyxy):
         surface = pts - center
         along = surface @ axis
         end = _end_band(along, np.linalg.norm(surface - along[:, None] * axis, axis=1))
+        if end is not None and not resolved_disk and not _visible_rim(frame, pts, axis):
+            end = None
+    if end is not None:
+        # A resolved cap may overhang the body. Restrict its inliers to the selected
+        # component and the 24 mm insertion band plus the 2 mm swept-box margin.
+        height, cap_radius = end
+        target |= component[v, u] & (abs(axial - height) <= 0.014) & (radial <= cap_radius + 0.002)
     nearby = rel[(~target) & (radial < 0.19)]
     return Band(center, axis, radius, residual, nearby, end)

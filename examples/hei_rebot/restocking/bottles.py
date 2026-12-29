@@ -7,6 +7,7 @@ import random
 import mujoco as mj
 
 from ..scenes import retail_mjcf
+from ..scenes.cola import PET_PET_MU
 
 
 def configure_bottles(spec, placements, seed):
@@ -26,7 +27,6 @@ def configure_bottles(spec, placements, seed):
         rng = random.Random(f"pet:{seed}:{name}")
         fill = rng.uniform(0.45, 0.90)
         density = rng.uniform(0.99, 1.01)
-        friction = rng.uniform(0.45, 0.85)
         body = spec.body(name)
         product = products[sku]
         liters = float(product["nominal_L"])
@@ -52,7 +52,6 @@ def configure_bottles(spec, placements, seed):
                 # Soft normal compliance approximates local indentation, not permanent buckling.
                 geom.solref = [0.012, 1]
                 geom.solimp = [0.65, 0.95, 0.003, 0.5, 2]
-                geom.friction[0] = friction
 
         # First lateral gravity-wave mode in a cylindrical tank. Both slides
         # transmit forces through the body tree, including when freely falling.
@@ -80,7 +79,7 @@ def configure_bottles(spec, placements, seed):
             fill_fraction=fill,
             mass_kg=tare + liquid,
             slosh_mass_kg=moving,
-            friction=friction,
+            friction=PET_PET_MU,
             slosh_hz=omega / math.tau,
         )
     return samples

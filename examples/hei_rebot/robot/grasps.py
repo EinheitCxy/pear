@@ -1,23 +1,24 @@
 """Read-only grasp proposals from upright CAD or a selected RGB-D surface. SI units."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
-from math import pi
+from math import cos, pi, sin, sqrt
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..scenes import retail_mjcf
 from ..scenes.cola import PRODUCTS
+from . import retail_cad
 from .gripper import DEFAULT_DRIVE, OPEN_M
+from .stl import JAW_ZERO_OVERLAP_MM
 
 # Distal STL end and TCP relative to the finger joint. Reserve clearance
 # for the 0.055 mm closed overlap and symmetric centering error.
 TIP = 0.070909 - 0.012
-OPEN = 2 * OPEN_M - 0.000055
+OPEN = 2 * OPEN_M - JAW_ZERO_OVERLAP_MM / 1000
 NOMINAL_FORCE = DEFAULT_DRIVE.pad_force(DEFAULT_DRIVE.current_limit)
 ERRORS = (-0.002, 0.0, 0.002)
-FRICTION = (0.2, 0.4, 0.6)
+_SIDE_TILTS = (25 * pi / 180, 30 * pi / 180)
 
 
 @dataclass(frozen=True)
@@ -31,10 +32,32 @@ class Candidate:
     margin: float
 
 
+def _tilted_side(product, radius, angle):
+    """Axial bounds relative to the intended contact on an upright circular profile."""
+    s, c = sin(angle), cos(angle)
+    # Keep about 16 mm of tip past the axis. The 40 mm wide root starts
+    # 5.9 mm behind the TCP and must clear the package by at least 2 mm.
+    offset = max(0.043, (product.radius + 0.002 + 0.020 * s) / c - 0.0059)
+    # Both HEI jaw meshes fit |y| <= 19.7 mm - 0.315*z in TCP coordinates.
+    # A wider shoulder can touch the closing planes within this horizontal
+    # chord. Project its two extremes through the tilted trapezoid.
+    chord = sqrt(max(0.0, product.radius**2 - radius**2))
+    half = 0.0197 - 0.315 * offset
+    above = (half + chord * (s + 0.315 * c)) / (c - 0.315 * s)
+    below = (half + chord * abs(s - 0.315 * c)) / (c + 0.315 * s)
+    # Conservative open-jaw sweep from the raised pre-grasp to closure.
+    bottom = (TIP - offset) * s + 0.020 * c
+    top = (offset + 0.070 + 0.006) * s + 0.020 * c
+    return offset, below, above, bottom, top
+
+
 @lru_cache(maxsize=128)
-def candidates(product, approach, pad_limit_n=NOMINAL_FORCE):
+def candidates(product, approach, pad_limit_n=NOMINAL_FORCE, *, tilt_rad=0.0):
     """Test the outermost contacts across the pad, including edges of profile segments."""
     z, r = np.asarray(product.profile).T * np.array([[product.height], [product.radius]])
+    # Deterministic stress tests for ranking only. The contact solver uses a single value.
+    nominal_mu = product.pad_friction if product.pad_friction is not None else 0.4
+    friction = (0.2, nominal_mu, 0.6)
     options = []
     # Only parallel bands provide opposing horizontal normals across a finite patch.
     for a, b, ra, rb in zip(z[:-1], z[1:], r[:-1], r[1:], strict=True):
@@ -42,6 +65,15 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE):
             continue
         for mode in ("top", "side") if approach == "auto" else (approach,):
             if mode == "top":
+                # A cap and its narrow tamper ring can share a closing diameter. The
+                # lower accepted seat already clears the whole cap. Keep that reach
+                # and put the intended contacts on the broadest parallel band.
+                match = next((i for i, g in enumerate(options) if g.approach == "top" and g.width == 2 * ra), None)
+                if match is not None:
+                    g = options[match]
+                    if b - a > g.margin:
+                        options[match] = replace(g, height=float((a + b) / 2), margin=float(b - a))
+                    continue
                 # Seat the narrow end below the candidate. Check the entire
                 # insertion corridor up to the cap, including wider rings.
                 tip = max(a - 0.003, product.height + 0.004 - TIP)
@@ -52,11 +84,13 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE):
                 radius = rb
             else:
                 height = (a + b) / 2
-                # Keep the palm outside the package. At the axis the tapered
-                # face spans about +/-8 mm. Use the full base half-width
-                # for the approach opening and support-plane checks.
-                offset = product.radius + 0.003
-                if offset >= TIP - 0.002 or height < 0.022:
+                # The finger root is wider than the contact area. Check its
+                # entire sweep for opening and support-plane clearance.
+                if tilt_rad:
+                    offset, below, above, bottom, top = _tilted_side(product, ra, tilt_rad)
+                else:
+                    offset, below, above, bottom, top = product.radius + 0.003, 0.009, 0.009, 0.020, 0.020
+                if offset >= TIP - 0.002 or height < bottom + 0.002:
                     continue
                 radius = ra
             passed = 0
@@ -67,8 +101,8 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE):
                     if lo >= b or lo + TIP < product.height + 0.001:
                         continue
                 else:
-                    lo, hi = height + dz - 0.009, height + dz + 0.009
-                    if lo < a or hi > b:
+                    lo, hi = height + dz - below, height + dz + above
+                    if lo < a or hi > b or (tilt_rad and height + dz < bottom):
                         continue
                 knots = np.r_[lo, z[(z > lo) & (z < hi)], hi]
                 widest = float(np.interp(knots, z, r).max())
@@ -76,17 +110,17 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE):
                     continue
                 if mode == "side":
                     # A wider shoulder or flange can block the open fingers on entry.
-                    low, high = height + dz - 0.020, height + dz + 0.020
+                    low, high = height + dz - bottom, height + dz + top
                     sweep = np.r_[low, z[(z > low) & (z < high)], high]
                     widest = float(np.interp(sweep, z, r).max())
                 for dx in ERRORS:
                     if 2 * (widest + abs(dx)) >= OPEN:
                         continue
-                    for mu in FRICTION:
+                    for mu in friction:
                         # Quasi-static Coulomb bound for two symmetric horizontal contacts.
                         if product.mass * 9.81 <= 2 * pad_limit_n * mu:
                             passed += 1
-                            nominal |= dz == 0 and dx == 0 and mu == 0.4
+                            nominal |= dz == 0 and dx == 0 and mu == nominal_mu
             if nominal:
                 margin = (b - a) if mode == "top" else min(height - a, b - height)
                 options.append(
@@ -96,7 +130,7 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE):
                         float(2 * radius),
                         float(offset),
                         passed,
-                        len(ERRORS) ** 2 * len(FRICTION),
+                        len(ERRORS) ** 2 * len(friction),
                         float(margin),
                     )
                 )
@@ -124,18 +158,46 @@ def blocked(xyz, pre, rotation, boxes):
     return any(np.all(low <= box[3:]) and np.all(high >= box[:3]) for box in boxes)
 
 
-def propose_grasps(sku, bottom_xyz, approach="auto", yaw_rad=0.0, top_k=3, obstacles=(), *, pad_limit_n=NOMINAL_FORCE):
+def _product(sku):
+    if sku in PRODUCTS:
+        return PRODUCTS[sku]
+    return retail_cad.envelope(sku)
+
+
+def _cad_pose(g, base, yaw, boxes, tilt=0.0):
+    top = g.approach == "top"
+    rot = yaw * Rotation.from_euler("x", pi if top else pi / 2 + tilt)
+    contact = base + [0, 0, g.height]
+    if top:
+        xyz = base + [0, 0, g.tcp_offset]
+    elif tilt:
+        xyz = contact - rot.apply([0, 0, g.tcp_offset])
+    else:
+        xyz = contact + yaw.apply([0, g.tcp_offset, 0])
+    pre = xyz - rot.apply([0, 0, 0.065 if top else 0.07])
+    if blocked(xyz, pre, rot, boxes):
+        return None
+    return dict(
+        approach=g.approach,
+        contact_xyz=contact.tolist(),
+        width_m=g.width,
+        xyz=xyz.tolist(),
+        pre_xyz=pre.tolist(),
+        quaternion_xyzw=rot.as_quat().tolist(),
+        passed=g.passed,
+        total=g.total,
+    )
+
+
+def propose_grasps(
+    sku, bottom_xyz, approach="auto", yaw_rad=0.0, top_k=3, obstacles=(), *, pad_limit_n=NOMINAL_FORCE, catalog=_product
+):
     """Return TCP poses and intended contact centres for an upright package.
 
     contact_xyz lies on the bottle axis midway up the reachable parallel band.
     Aim the pads at opposite sides at this height. Only xyz is the closing TCP pose.
     """
-    if sku in PRODUCTS:
-        product = PRODUCTS[sku]
-    elif retail_mjcf.contains(sku):
-        product = retail_mjcf.envelope(sku)
-    else:
-        raise ValueError("Unknown package CAD")
+    product = catalog(sku)
     boxes = np.asarray(obstacles, dtype=float)
     if len(boxes) and np.any(boxes[:, :3] >= boxes[:, 3:]):
         raise ValueError("Obstacle minima must precede maxima")
@@ -143,28 +205,60 @@ def propose_grasps(sku, bottom_xyz, approach="auto", yaw_rad=0.0, top_k=3, obsta
     yaw = Rotation.from_rotvec([0.0, 0.0, yaw_rad])
     result = []
     for g in candidates(product, approach, pad_limit_n):
-        top = g.approach == "top"
-        rot = yaw * Rotation.from_euler("x", pi if top else pi / 2)
-        contact = base + [0, 0, g.height]
-        xyz = base + [0, 0, g.tcp_offset] if top else contact + yaw.apply([0, g.tcp_offset, 0])
-        pre = xyz - rot.apply([0, 0, 0.065 if top else 0.07])
-        if blocked(xyz, pre, rot, boxes):
+        pose = _cad_pose(g, base, yaw, boxes)
+        if pose is None:
             continue
-        result.append(
-            dict(
-                approach=g.approach,
-                contact_xyz=contact.tolist(),
-                width_m=g.width,
-                xyz=xyz.tolist(),
-                pre_xyz=pre.tolist(),
-                quaternion_xyzw=rot.as_quat().tolist(),
-                passed=g.passed,
-                total=g.total,
-            )
-        )
+        result.append(pose)
         if len(result) == top_k:
             break
     return dict(status="completed", count=len(result), candidates=result)
+
+
+def augment_cad_grasps(result, *, request, measured, world_from_camera, pad_limit_n=NOMINAL_FORCE):
+    """Annotate live CAD results with nominal two-stage IK. Never issue an action."""
+    from .arm_fk import reachable
+
+    def annotate(g, tilt=0.0):
+        rot = Rotation.from_quat(g["quaternion_xyzw"])
+        arms = [
+            side
+            for side in ("left", "right")
+            if reachable(side, measured, world_from_camera, g["pre_xyz"], g["xyz"], rot)
+        ]
+        item = dict(g, nominal_ik_arms=arms, closing_axis=rot.apply([1, 0, 0]).tolist())
+        if g["approach"] == "side":
+            offset = np.linalg.norm(np.subtract(g["contact_xyz"], g["xyz"]))
+            item.update(tilt_rad=tilt, tcp_offset_m=round(float(offset), 9))
+        return item
+
+    options = [annotate(g) for g in result["candidates"]]
+    limit = request.get("top_k", 3)
+    if request.get("approach") == "side" and len(options) < limit and (options or len(request.get("obstacles", ()))):
+        product = retail_cad.envelope(request["sku"])
+        base = np.asarray(request["bottom_xyz"], dtype=float)
+        yaw = Rotation.from_rotvec([0, 0, request.get("yaw_rad", 0.0)])
+        boxes = np.asarray(request.get("obstacles", ()), dtype=float)
+        # A low obstacle can block horizontal entry but leave the same band
+        # clear from above. Test the swept jaws separately for every tilt.
+        if options:
+            contact = options[0]["contact_xyz"]
+        else:
+            bands = candidates(product, "side", pad_limit_n)
+            if not bands:
+                return result
+            contact = (base + [0, 0, bands[0].height]).tolist()
+        for tilt in _SIDE_TILTS:
+            for g in candidates(product, "side", pad_limit_n, tilt_rad=tilt):
+                pose = _cad_pose(g, base, yaw, boxes, tilt)
+                if pose is None or pose["contact_xyz"] != contact:
+                    continue
+                item = annotate(pose, tilt)
+                if item["nominal_ik_arms"]:
+                    options.append(item)
+                    break
+            if len(options) == limit:
+                break
+    return dict(result, candidates=options, count=len(options))
 
 
 def _approaches(axis, camera_to_center):

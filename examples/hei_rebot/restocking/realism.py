@@ -55,7 +55,4 @@ def vary_scene(m, seed):
     scale = rng.uniform(0.95, 1.05, len(ids))
     m.body_mass[ids] *= scale
     m.body_inertia[ids] *= scale[:, None]
-    friction = np.ones(m.nbody)
-    friction[ids] = rng.uniform(0.8, 1.2, len(ids))
-    m.geom_friction[:, 0] *= friction[m.geom_bodyid]
     return light

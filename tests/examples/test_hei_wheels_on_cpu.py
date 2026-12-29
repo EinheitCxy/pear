@@ -36,6 +36,25 @@ def make_drive(wall=False):
     return drive, mj.MjData(model)
 
 
+def test_bus_limits_each_wheel_at_delivery_then_holds_the_targets():
+    from examples.hei_rebot.restocking.wheels import ROLLING
+
+    drive, data = make_drive()
+    drive.body_commands = True
+    body = np.array([0.20, 0.19, 0.01])
+    targets = np.zeros(4)
+    for elapsed, velocity in [(0.034, body), (0.028, body), (0.038, -body), (0.034, np.zeros(3))]:
+        limit = driver.chassis_max_wheel_accel_rad_s2 * elapsed
+        targets += np.clip(ROLLING @ velocity - targets, -limit, limit)
+        drive.deliver_wheels(data, data.qpos, velocity, elapsed)
+        for _ in range(12):
+            drive.command(data, data.qpos, velocity)
+            drive.apply_wheels(data)
+            np.testing.assert_allclose(drive.wheels.target, targets, atol=1e-12)
+            mj.mj_step(drive.model, data)
+    assert np.any(drive.wheels.speed != targets)
+
+
 @pytest.mark.parametrize("velocity", [[0.18, -0.06, 0.1], [0, 0.2, 0], [0, 0, -0.3]])
 def test_rotated_drive_uses_delayed_command(velocity):
     drive, data = make_drive()

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ..scenes.retail_mjcf import envelope
+from ..robot.retail_cad import envelope
 
 WALL_TOLERANCE_M = 0.005
 
@@ -16,9 +16,11 @@ def fit_upright(points, sku, *, include_patch=False):
     radii *= package.radius
     cap_radius = np.interp(0.97, levels, radii)
 
-    # Trim isolated high pixels and allow a thin band for the slightly domed cap.
+    # Trim the top 1% or at least one pixel. On a sparse mask the 99th
+    # percentile alone would still interpolate towards the lone highest point.
     z = points[:, 2]
-    cap = points[np.abs(z - np.quantile(z, 0.99)) <= 0.0015]
+    cap_level = np.quantile(z, min(0.99, 1 - 1 / (len(z) - 1)))
+    cap = points[np.abs(z - cap_level) <= 0.0015]
     if len(cap) < 12:
         return None
     # A filled disk has standard deviation radius / 2 along both principal axes.
@@ -44,8 +46,6 @@ def _fit_wall(points, xy, top, package, levels, radii):
         return None
     bottom = top - height
     relative = (wall[:, 2] - bottom) / height
-    if np.ptp(np.quantile(relative, [0.1, 0.9])) < 0.15:
-        return None
     offsets = wall[:, :2] - xy
     radial = np.linalg.norm(offsets, axis=1) - np.interp(relative, levels, radii)
     error = np.hypot(radial, np.minimum(relative, 0) * height)
@@ -53,9 +53,11 @@ def _fit_wall(points, xy, top, package, levels, radii):
     residual = np.quantile(error, 0.8)
     if residual > WALL_TOLERANCE_M:
         return None
-    # A narrow vertical strip can fit the radius without showing a curved wall.
-    inliers = offsets[error <= WALL_TOLERANCE_M]
-    if np.linalg.eigvalsh(np.cov(inliers, rowvar=False))[0] < (0.1 * package.radius) ** 2:
+    # Only the same on-profile points can establish both wall height and curvature.
+    inliers = error <= WALL_TOLERANCE_M
+    if np.ptp(np.quantile(relative[inliers], [0.1, 0.9])) < 0.15:
+        return None
+    if np.linalg.eigvalsh(np.cov(offsets[inliers], rowvar=False))[0] < (0.1 * package.radius) ** 2:
         return None
     return dict(
         bottom_xyz=[*xy.tolist(), float(bottom)],

@@ -7,6 +7,20 @@ from numbers import Real
 _ARM = ("joint_1", "joint_2", "joint_3", "joint_4", "joint_5", "joint_6", "gripper")
 VELOCITIES = ("x.vel", "y.vel", "theta.vel")
 CHANNELS = tuple(f"{side}_{joint}.pos" for side in ("right", "left") for joint in _ARM) + VELOCITIES + ("height.pos",)
+GRIPPER_INDEX = {arm: CHANNELS.index(f"{arm}_gripper.pos") for arm in ("right", "left")}
+
+
+def motor_targets(sim) -> list[float]:
+    """Commanded positions, body velocity and lift in the same order as CHANNELS."""
+    from .gripper import TRAVEL_RAD
+
+    target = []
+    for side in ("right", "left"):
+        target.extend(sim.goals[side].tolist())
+        target.append(-TRAVEL_RAD * sim.opening[side])
+    target.extend(sim.base_velocity.tolist())
+    target.append(float(sim.height_mm))
+    return target
 
 
 def complete_action(previous: Mapping[str, float], patch: Mapping[str, float]) -> dict[str, float]:

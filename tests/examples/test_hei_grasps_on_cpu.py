@@ -6,6 +6,17 @@ import pytest
 from examples.hei_rebot.scenes.cola import PRODUCTS, Package
 
 
+def test_grasp_nominal_bound_uses_the_supplied_pad_material():
+    from dataclasses import replace
+
+    from examples.hei_rebot.robot.grasps import candidates
+
+    # 4.41 N requires mu >= 0.441 at 5 N on each pad.
+    bottle = replace(PRODUCTS["cola"], mass=0.45, pad_friction=0.49)
+    assert candidates(bottle, "side", pad_limit_n=5)
+    assert not candidates(replace(bottle, pad_friction=0.4), "side", pad_limit_n=5)
+
+
 def test_geometry_uses_first_contact_and_opposing_surfaces():
     from examples.hei_rebot.robot.grasps import candidates
 

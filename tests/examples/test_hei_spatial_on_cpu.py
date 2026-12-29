@@ -135,6 +135,15 @@ def test_renderer_restores_rgb_and_does_not_read_scene_targets():
     assert frame.point([1, 1])["reason"] == "invalid_depth"
     assert not renderer.depth
 
+    # The controlled map fixture cannot consult simulator world transforms.
+    del sim.data
+    bare = spatial.capture_sim_rgbd(sim, "front", include_world_pose=False)
+    assert bare.world_from_camera is None
+    np.testing.assert_array_equal(bare.depth_m, frame.depth_m)
+    np.testing.assert_array_equal(bare.K, frame.K)
+    np.testing.assert_array_equal(bare.rgb, frame.rgb)
+    assert not renderer.depth
+
     def fail():
         raise RuntimeError("no depth")
 
@@ -156,6 +165,45 @@ def test_wrist_capture_never_reads_depth(camera):
     assert frame.locate_bottle({"pixel_xy": [3, 2], "box_xyxy": [0, 0, 6, 4]}, "Coke375")["reason"] == "no_depth"
 
 
+def test_sensor_exposure_is_independent_of_the_previous_view():
+    import mujoco as mj
+
+    # MuJoCo centres the rendered infinite plane on a camera-aligned grid.
+    model = mj.MjModel.from_xml_string("""<mujoco><worldbody>
+        <geom type="plane" size="0 0 0.05"/>
+        <camera name="front" pos="18 0 1"/>
+        <camera name="left_wrist" pos="-17 0 0.5"/>
+        </worldbody></mujoco>""")
+    d = mj.MjData(model)
+    mj.mj_forward(model, d)
+    scene = mj.MjvScene(model, maxgeom=8)
+    sim = SimpleNamespace(model=model, data=d, renderer=None, ticks=0, optical_backend="mujoco")
+
+    def prepare(camera):
+        sim.renderer = SimpleNamespace(scene=scene)
+        cam = mj.MjvCamera()
+        cam.type = mj.mjtCamera.mjCAMERA_FIXED
+        cam.fixedcamid = model.camera(camera).id
+        mj.mjv_updateScene(model, d, mj.MjvOption(), None, cam, mj.mjtCatBit.mjCAT_ALL, scene)
+
+    def rgb(camera):
+        prepare(camera)
+        return np.zeros((2, 3, 3), np.uint8)
+
+    sim.prepare_camera = prepare
+    sim.rgb = rgb
+    first = spatial.capture_station_sensor(sim, "left_wrist")
+    at_start = scene.geoms[0].pos.copy()
+    prepare("left_wrist")
+    reference = scene.geoms[0].pos.copy()
+    prepare("front")
+    switched = spatial.capture_station_sensor(sim, "left_wrist")
+    np.testing.assert_array_equal(scene.geoms[0].pos, reference)
+    np.testing.assert_array_equal(at_start, reference)
+    np.testing.assert_array_equal(d.geom_xpos[0], np.zeros(3))
+    assert first.tick == switched.tick == 0 and first.world_from_camera is switched.world_from_camera is None
+
+
 def test_depth_fit_uses_local_mask_and_full_frame_pixel_coordinates(monkeypatch):
     rgb = np.zeros((50, 73, 3), np.uint8)
     z = np.full(rgb.shape[:2], 5.0)
@@ -174,6 +222,25 @@ def test_depth_fit_uses_local_mask_and_full_frame_pixel_coordinates(monkeypatch)
     item = spatial.Frame(rgb, 7, z, K, np.eye(4), "rgbd").locate_bottle(box, "Coke375")
     assert item["cap_patch_xyz"] == pytest.approx([0.032, 0.010, 1.0])
     assert sizes == [(31, 31)]
+
+
+def test_concave_sam_region_uses_foreground_pixel_instead_of_background():
+    from examples.hei_rebot.perception.client import product_hint
+
+    outline = [[25, 30], [85, 30], [85, 45], [40, 45], [40, 100], [85, 100], [85, 115], [25, 115]]
+    rgb = np.zeros((120, 100, 3), np.uint8)
+    depth = np.full((120, 100), 2.0)
+    spatial.cv2.fillPoly(depth, [np.array(outline, np.int32)], 0.75)
+    (region,) = product_hint(lambda rgb, prompt: dict(prompt=prompt, outlines=[outline]), rgb, "bottle")
+    assert region["box_xyxy"] == [25, 30, 86, 116] and depth[73, 55] == 2.0
+    u, v = region["pixel_xy"]
+    assert depth[v, u] == 0.75
+    depth[v, u] = np.nan
+    frame = spatial.Frame(rgb, 7, depth, np.eye(3), np.eye(4), "rgbd")
+    item = frame.locate_bottle(region, "Coke375")
+    u, v = item["pixel_xy"]
+    assert depth[v, u] == 0.75
+    assert np.isnan(depth[region["pixel_xy"][1], region["pixel_xy"][0]])
 
 
 def test_partial_cap_requires_calibrated_metric_depth_and_keeps_missing_geometry():

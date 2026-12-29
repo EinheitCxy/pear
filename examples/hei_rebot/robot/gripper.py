@@ -10,6 +10,7 @@ import mujoco as mj
 import numpy as np
 
 from . import driver
+from .stl import JAW_START_M, TRIANGLE
 
 RADIUS = 0.001 * 16 / 2
 TRAVEL_RAD = -driver.left_arm_min_rad[-1]
@@ -158,15 +159,12 @@ def pad_normals(model, data, pads, obj):
 
 def cad_fingers(spec, directory, prefixes):
     """Use HEI binary STL, in metres. Keep the distal jaw, excluding the sliding carriage."""
-    triangle = np.dtype([("normal", "<f4", 3), ("points", "<f4", (3, 3)), ("attr", "<u2")])
     for prefix in prefixes:
         for hand in "LR":
             name = f"{prefix}_end_link_{hand}_finger"
             path = directory / (name + ".STL")
-            triangles = np.fromfile(path, dtype=triangle, offset=84)
-            vertices = triangles["points"].reshape(-1, 3)
-            # STEP jaw starts at the local z=6.1 mm plane. The working face is planar.
-            jaw = np.unique(vertices[vertices[:, 2] >= 0.006099], axis=0)
+            vertices = np.fromfile(path, dtype=TRIANGLE, offset=84)["points"].reshape(-1, 3)
+            jaw = np.unique(vertices[vertices[:, 2] >= JAW_START_M], axis=0)
             if not len(jaw) or not np.isclose(jaw[:, 2].max(), 0.070909, atol=1e-5):
                 raise ValueError(f"Unexpected HEI finger mesh: {path}")
             mesh = name + "_jaw"

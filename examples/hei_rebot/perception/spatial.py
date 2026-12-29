@@ -180,6 +180,7 @@ class Frame:
 
     def locate_bottle(self, region, sku):
         from .bottle import fit_upright
+        from .client import interior_pixel
 
         out = dict(
             sku=sku,
@@ -201,9 +202,13 @@ class Frame:
         depth = self.depth_m[y:bottom, x:right]
         mask = np.zeros(depth.shape, np.uint8)
         cv2.fillPoly(mask, [np.asarray(region["polygon_xy"], np.int32)], 1, offset=(-x, -y))
-        v, u = np.nonzero(mask & np.isfinite(depth) & (depth > 0))
+        valid = mask & np.isfinite(depth) & (depth > 0)
+        v, u = np.nonzero(valid)
         if not u.size:
             return dict(out, reason="invalid_depth")
+        px, py = region["pixel_xy"]
+        if not valid[py - y, px - x]:
+            out["pixel_xy"] = interior_pixel(valid, x, y)
         pts = self._world(self._camera(u + x, v + y, depth[v, u]))
         if len(pts) >= 32:
             out["visible_z_m"] = np.quantile(pts[:, 2], [0.1, 0.9]).round(4).tolist()
@@ -213,8 +218,25 @@ class Frame:
         return dict(out, status="estimated", **fit)
 
 
-def capture_sim_rgbd(sim, camera):
-    """Only the front camera has aligned simulated depth."""
+def capture_station_sensor(sim, camera):
+    """Acquire one exposure for the independent, sensor-only supermarket experiment."""
+    if sim.optical_backend == "mujoco":
+        # MuJoCo centres the infinite floor using the previous render camera.
+        # Select this camera first, without taking another image or advancing time.
+        if sim.renderer is None:
+            sim.prepare_camera(camera)
+        else:
+            import mujoco as mj
+
+            cam = mj.MjvCamera()
+            cam.type = mj.mjtCamera.mjCAMERA_FIXED
+            cam.fixedcamid = sim.model.camera(camera).id
+            mj.mjv_updateCamera(sim.model, sim.data, cam, sim.renderer.scene)
+    return capture_sim_rgbd(sim, camera, include_world_pose=False)
+
+
+def capture_sim_rgbd(sim, camera, *, include_world_pose=True):
+    """Only the front camera has depth. Omit the simulator pose for map measurements."""
     tick = sim.ticks
     features = getattr(sim, "features", ())
     if "mitsuba" in features:
@@ -246,9 +268,11 @@ def capture_sim_rgbd(sim, camera):
         from .depth import sensor_depth
 
         depth = sensor_depth(sim, rgb, depth)
-    pose = np.eye(4)
-    pose[:3, :3] = sim.data.cam_xmat[i].reshape(3, 3) @ np.diag([1, -1, -1])
-    pose[:3, 3] = sim.data.cam_xpos[i]
+    pose = None
+    if include_world_pose:
+        pose = np.eye(4)
+        pose[:3, :3] = sim.data.cam_xmat[i].reshape(3, 3) @ np.diag([1, -1, -1])
+        pose[:3, 3] = sim.data.cam_xpos[i]
     if sim.ticks != tick:
         raise ValueError("Camera moved during capture")
     return Frame(rgb, tick, depth, k, pose, "sim_rgbd")

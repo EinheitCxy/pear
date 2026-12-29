@@ -33,11 +33,12 @@ class WheelDrive:
         self.slip = np.zeros(4)
         self.traction = np.zeros(4)
 
-    def step(self, dt, yaw, command, measured):
+    def step(self, dt, yaw, command, measured, *, targets=None):
         """Return the world wrench for this tick and advance the four rotors."""
         c, s = np.cos(yaw), np.sin(yaw)
         rolling = ROLLING @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])
-        self.target = rolling @ command
+        # Independently slew-limited motor speeds need not form a rigid planar twist.
+        self.target = rolling @ command if targets is None else targets
         effort = self.gain * (self.target - self.speed)
         self.torque = np.clip(effort, -self.torque_limit, self.torque_limit)
         self.slip = self.speed - rolling @ measured

@@ -49,6 +49,28 @@ def test_reject_inconsistent_body_even_when_the_cap_is_visible():
     assert fit_upright(np.vstack((bottle, bottle + [0.08, 0, 0])), "Coke375") is None
 
 
+def test_off_profile_points_cannot_supply_the_missing_wall_height():
+    from examples.hei_rebot.perception.bottle import fit_upright
+
+    cap, side = _visible_bottle()
+    ring = side[:21]
+    noise = side[-4:] + [0.08, 0, 0]
+    for cloud in (np.vstack((cap, ring)), np.vstack((cap, ring, noise))):
+        patch = fit_upright(cloud, "Coke375", include_patch=True)
+        assert set(patch) == {"cap_patch_xyz"}
+
+
+def test_an_isolated_high_pixel_does_not_hide_a_sparse_cap():
+    from examples.hei_rebot.perception.bottle import fit_upright
+
+    cap, side = _visible_bottle()
+    sparse = np.vstack((cap[::4], side[::12]))
+    baseline = fit_upright(sparse, "Coke375")
+    assert baseline["bottom_xyz"] == pytest.approx([0, 0, 0], abs=0.001)
+    noisy = np.vstack((sparse, [0, 0, 0.2205]))
+    assert fit_upright(noisy, "Coke375") == baseline
+
+
 def test_cap_alone_gives_a_surface_without_an_axis_or_bottom():
     from examples.hei_rebot.perception.bottle import fit_upright
 

@@ -1,5 +1,6 @@
 """HEI MuJoCo physics. Robot skills never read the free-body poses."""
 
+from copy import copy
 from pathlib import Path
 
 import hei_robot_mujoco_physics_scene as physics
@@ -19,27 +20,40 @@ DEFAULT_ARM_Q = np.array([0, -0.6, -0.6, 0.6, 0, 0])
 BASE = ("base_x", "base_y", "base_yaw")
 
 
-def tabletop_model():
-    spec = mj.MjSpec.from_file(str(URDF))
-    for setup in (
-        physics._add_robot_cameras,
-        physics._add_floor_and_sky,
-        physics._add_lights,
-        physics._add_floor_markings,
-        physics._add_world_axes,
-        physics._add_table,
-        physics._add_graspable_objects,
-    ):
-        setup(spec)
+def robot_spec(urdf, layout):
+    """Build the HEI robot before adding retail fixtures or compiling the tabletop."""
+    spec = mj.MjSpec.from_file(str(urdf))
+    physics._add_robot_cameras(spec)
+    physics._add_floor_and_sky(spec)
+    physics._add_lights(spec)
+    if layout == "tabletop":
+        physics._add_floor_markings(spec)
+        physics._add_world_axes(spec)
+    physics._add_table(spec)
+    physics._add_graspable_objects(spec)
     physics._configure_environment_contacts(spec, 1.0)
-    cad_fingers(spec, URDF.parents[1] / "meshes", PREFIX.values())
+    meshes = urdf.parents[1] / "meshes"
+    cad_fingers(spec, meshes, PREFIX.values())
+    if layout == "supermarket":
+        from .robot.collision import split_assemblies
+
+        split_assemblies(spec, meshes, PREFIX.values())
     physics._add_robot_position_actuators(spec, 18.0)
-    couple(spec, PREFIX.values())
+    return spec
+
+
+def configure_solver(spec):
     spec.option.timestep = 0.002
     spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mj.mjtCone.mjCONE_ELLIPTIC
     spec.option.iterations = 80
     spec.option.ls_iterations = 20
+
+
+def tabletop_model():
+    spec = robot_spec(URDF, "tabletop")
+    couple(spec, PREFIX.values())
+    configure_solver(spec)
     model = spec.compile()
     physics._apply_physics_contact_masks(model)
     for i in range(1, model.nbody):
@@ -51,7 +65,9 @@ def tabletop_model():
 class Station:
     height_mm = -100
 
-    def __init__(self, side, variant=0, model=None, *, records=None, drive=DEFAULT_DRIVE, tracking_path=None):
+    def __init__(
+        self, side, variant=0, model=None, *, records=None, drive=DEFAULT_DRIVE, tracking_path=None, _owned_model=False
+    ):
         self.drive = drive
         self.current = {}
         self.sim = self
@@ -59,6 +75,9 @@ class Station:
         self.tabletop = model is None
         if not self.tabletop:
             self.height_mm = 0
+            # configure() and mj_setConst() mutate model-wide actuator and inertia arrays.
+            if not _owned_model:
+                model = copy(model)
         self.model = m = tabletop_model() if self.tabletop else model
         self.records = records
         self.mobile = mj.mj_name2id(m, mj.mjtObj.mjOBJ_JOINT, "base_yaw") >= 0
@@ -98,8 +117,14 @@ class Station:
                 self.goals[s] = np.array([0, -2.8, -2.4, 1.2, 0, 0])
                 self.goals[s] = self.ik(s, [0.585, 0.36 if s == "left" else -0.36, HIGH])
             self.opening[s] = float(self.tabletop)
+            initial_travel = OPEN_M * self.opening[s]
+            # At the URDF zero the two HEI jaw faces overlap by 55.064 µm.
+            # Start just clear when self-contact is enabled. Leave the motor target at zero.
+            left, right = self.pads[s]
+            if m.geom_contype[left] & m.geom_conaffinity[right]:
+                initial_travel = max(initial_travel, 28e-6)
             for finger, sign in zip(self.fingers[s], [1, -1], strict=True):
-                d.joint(finger).qpos[0] = sign * OPEN_M * self.opening[s]
+                d.joint(finger).qpos[0] = sign * initial_travel
         mj.mj_setConst(m, self.fk)
         self.home_q = {arm: q.copy() for arm, q in self.goals.items()}
         self.tracking = None
@@ -347,8 +372,7 @@ class Station:
     def _clear_path(self, ticks, joints, goal):
         """Check HEI meshes against the fixed rack and carton at control boundaries.
 
-        HEI suppresses coarse arm contacts in physics. Use the FK scratch data so
-        a blocked move never changes the actual episode or reads product poses.
+        Use the FK scratch data so a blocked move never changes the episode or reads product poses.
         """
         m, d = self.model, self.fk
         fixture = m.body("retail_fixture").id

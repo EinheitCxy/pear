@@ -74,7 +74,7 @@ def export(layout, assets, out, ref, *, compact=False):
     report = audit(m, ref)
     out.mkdir(exist_ok=True, parents=True)
     s = Station("left", model=m)
-    d = s.data
+    m, d = s.model, s.data
     ids = list(s.objects)
     start = d.xpos[ids].copy()
     for _ in range(500):
