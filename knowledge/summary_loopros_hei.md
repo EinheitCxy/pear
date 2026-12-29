@@ -14,7 +14,7 @@
 
 | 入口 | 策略能看到什么 | 一次动作实际改变什么 | 成功依据 |
 |---|---|---|---|
-| [Agent](../examples/hei_rebot/agent.py) 与 [Bridge](../examples/hei_rebot/backend.py) | 新的前视、双腕 RGB，关节实测与目标、历史程序、回执、审核笔记 | 通过运动原语推进同一仿真实例 | 策略提交声明，仿真独立判断。现有通用评分针对桌面方块 |
+| [Agent](../examples/hei_rebot/agent.py) 与 [Bridge](../examples/hei_rebot/backend.py) | 在线传感器实验的前置与双腕 RGB、地图定位、编码器反馈、目标和本单程序回执 | 通过运动原语推进同一仿真实例 | 策略提交声明，仿真独立核对商品、货位与末窗稳定性 |
 | [StockProgram](../examples/hei_rebot/stock_program.py) | 离线题目的初始图、公开库存信息和逻辑手状态 | 把来源、目的、工具加入转移清单 | [库存验证器](../examples/hei_rebot/inventory.py) 重放顺序、工具和库存关系 |
 | [reach.trial](../examples/hei_rebot/reach.py) | 脚本可读物体真值、接触与货架位置 | 驱动底盘、升降柱、机械臂和夹爪，商品受 MuJoCo 动力学影响 | 检查接触、抬起、释放窗口、支撑、直立、入位、稳定 |
 
@@ -22,18 +22,18 @@
 
 [运动注册表](../examples/hei_rebot/ari/schemas.py) 中，`MOTION` 包含 `move_pose`、`move_delta`、`set_gripper`、`home`、`finish`，`MOBILE` 增加 `move_base`、`set_lift`。视觉和库存查询按能力注册。**没有物理 pick/place 宏。** 用户控制的单位是一次位姿、相对运动、夹爪、底盘或升降命令。典型的决定是「是否在当前姿态闭爪、抬起多少、什么时候停下来看」。
 
-现有 [Agent.request](../examples/hei_rebot/agent.py#L61) 每轮重新读取三幅画面，能在动作后继续看。Cell 内 `image` 可获得帧标识和像素等小结果，`show` 把图送给下一次模型调用。Cell 里的普通 Python 条件判断不能直接理解一张图。引用旧 frame_id 得到的仍是旧快照。判断动作结果时必须关联动作之后采集的证据。
+[物理补货](../examples/hei_rebot/restock.py)在线运行需显式提供 `--sensor-survey` 和 `--navigation-config`。[Agent.request](../examples/hei_rebot/agent.py)只接受接入传感器的学生，每轮重新读取三幅画面。旧 Astra 补货记录、特权脚本和保存的程序只供离线复盘。Cell 内 `image` 可获得帧标识和像素等小结果，`show` 把图送给下一次模型调用。判断动作结果时必须关联动作之后采集的证据。
 
 ### 1.2 为什么库存题会结束
 
 看图题单独声明了同名空间下的逻辑 `pick`、`place`，只在该解释器实例有效。一次 Cell 可以登记多次转移，随后提交结果。只要已经登记转移或手中有物，外层 [decide](../examples/hei_rebot/stock_program.py#L132) 就结束征询下一段代码。初始照片没有发生变化，所以禁止拿它来判断刚登记的转移。这个边界仅约束离线题。
 
-本地 `_assets/runs/hei-stock-sft/report.json` 的 40 条接受样本、72 次逻辑转移可用于学习业务顺序。它们没有连续的机械臂或商品运动记录，不能直接切成 72 条成功抓取示范。
+本地 `_assets/runs/hei-stock-sft/report.json` 曾记录 40 条接受样本、72 次逻辑转移。它们没有连续的机械臂或商品运动记录，不能直接切成 72 条成功抓取示范。现行[库存训练](../examples/hei_rebot/learning.py)从 `--stock-root` 下的原始 `case-*` 目录读取数据，经 [verified_program](../examples/hei_rebot/stock_dataset.py)逐轮复验后只使用 `train` 中成功的程序。历史统计不能代替复验。
 
-### 1.3 真正阻止补货闭环的三个差异
+### 1.3 早期桌面实验和补货闭环的三个差异
 
 1. **计时单位不同。** [Station._drive 与 _carriage](../examples/hei_rebot/sim.py#L308) 每 10 个物理子步记 1 tick，桌面上限 500 ticks。[reach](../examples/hei_rebot/reach.py#L56) 每物理步计一次。2 ms 步长下前者约 10 秒，历史 straight6 约 30.122 秒。新适配器应以物理子步为准，显式区分控制周期。失败前已推进的最后一步也要算入。
-2. **成功定义不同。** [桌面循环](../examples/hei_rebot/agents/episode.py) 固定构造方块 Station 并取方块终态。零售模型没有这个目标，需按实际商品和实际货位独立评分。运动完成、策略声称成功、商品放稳是三条不同证据。
+2. **成功定义不同。** 已移除的桌面模型入口按方块终态评分。当前[补货运行器](../examples/hei_rebot/restock.py)按实际商品和实际货位独立评分。运动完成、策略声称成功、商品放稳是三条不同证据。
 3. **示范与执行分离。** [现有播放器](../examples/hei_rebot/stock_playback.py) 用全部 qpos 重建画面，其中含自由商品。用于训练或执行时只能提取机器人参考量，再让仿真计算商品状态。仅有采样帧还无法确定闭爪命令时刻、接触起点和控制器设置。
 
 <a id="compare"></a>
@@ -72,7 +72,7 @@ Meilin Suo、Jun Xie、Junliang Zhang、Huanxu Lin、Yangguang Sun、Zechen Bai�
 
 本地代码入口为 `RPent/rpent/tools/toolkit.py`、`rpent/code_policy/feedback.py`、`rpent/memory/manager.py` 和 `robots/robodojo/prompts/explore.py`。本地包声明 0.1.0，HEI README 推荐提交 2ffeb84，本副本没有独立提交可核验。[HEI 的 CellToolkit](../examples/hei_rebot/ari/dispatch.py) 复用调度和反馈投影，没有开启完整 CodeSession 或 RPent 原生机器人服务。
 
-**取舍**　运动和会消耗步数的补看均为写操作。结果投影可能截短早期记录，持久化需在投影前完成。保留 RPent 对人工审核笔记的权限约束，自动适配只允许使用有界数值参数。
+**取舍**　运动和会消耗步数的补看均为写操作。结果投影可能截短早期记录，持久化需在投影前完成。当前在线学生仅保留本单上下文，不加载人工审核笔记。
 
 ### 2.4 PyRUA-Lean · 让代码在现场推理
 
@@ -137,9 +137,9 @@ H_WE_new(s) = ΔT_k @ H_WE_demo(s)
 4. 确认目标关系。若仍在抓持，先检查商品相对夹爪是否滑动，再决定调整接触高度、重新对齐或停止。控制器返回成功无法推导出商品与货架之间的关系。
 5. 原有静态几何检查不能覆盖动态障碍、真实力矩或所有自碰撞。当前 [Station._apply_pose](../examples/hei_rebot/sim.py#L99) 对臂和底盘使用运动学跟踪，手指和自由商品才有相应接触动力学。报告中应明确这种模型范围。
 
-### 4.4 当前 Qwen 如何主动查询历史动作
+### 4.4 离线复盘怎样查询历史动作
 
-用 `--history RUN_DIR` 指定一个归档回合。Qwen 可按同一 SKU 和 `events.json` 中的 `stage` 查最近一次实际执行的动作。下面的 Cell 尝试查找 `insert`，然后读取当前机器人状态。
+离线重放保存的 Cell 时，可用 `--history RUN_DIR` 指定一个归档回合，按同一 SKU 和 `events.json` 中的 `stage` 查最近一次实际执行的动作。下面的 Cell 尝试查找 `insert`，然后读取当前机器人状态。
 
 ```python
 h = robo.recall(segment="insert")
@@ -148,7 +148,7 @@ if h is not None:
 current = robo.state()
 ```
 
-命中时返回实测关键帧和来源。未指定历史或没有可用记录时，`h` 为 `None`，回执记为 `null`，后续语句继续执行。查询不推进时间、不填入参数、不回放动作。模型结合当前图像与机器人反馈，自行决定下一步并写出运动命令。学生不能调用 `tune_segment` 或 `execute_segment`。
+命中时返回实测关键帧和来源。未指定历史或没有可用记录时，`h` 为 `None`，回执记为 `null`，后续语句继续执行。查询不推进时间、不填入参数、不回放动作。在线传感器实验不接受 `--history`，调用 `recall` 返回 `None`。学生不能调用 `tune_segment` 或 `execute_segment`。
 
 <a id="inner"></a>
 ## 5. In-Episode Recovery 与反馈
@@ -183,9 +183,9 @@ current = robo.state()
 <a id="outer"></a>
 ## 6. Across-Episode Memory 与自动改进
 
-**历史方案**　以下是当时提出的数值经验复验流程。当前仅独立 `--script` 对照在内部使用 `--memory` 数值修正，模型通过 `recall` 查询历史实测轨迹。
+**历史方案**　以下是当时提出的数值经验复验流程。当前仅独立 `--script` 对照在内部使用 `--memory` 数值修正。历史轨迹查询限离线复盘。
 
-[论文附录 A.5–A.6](https://zga-arxiv.unionpdf.com/pdf/2612.16642#page=12) 的核心是有条件地复用经过执行支持的修正。现有 [Experience](../examples/hei_rebot/memory.py) 使用 RPent 的 inbox 和审核归并校验。保留这条文本经验通道；新增的自动通道只处理有界参数。
+[论文附录 A.5–A.6](https://zga-arxiv.unionpdf.com/pdf/2612.16642#page=12) 的核心是有条件地复用经过执行支持的修正。早期方案讨论过 RPent 的文本审核通道，该通道已移除。下文的有界参数只用于[离线脚本对照](../examples/hei_rebot/restock_memory.py)，不会进入在线学生请求。
 
 | 记录 | 什么时间写 | 下一轮怎么用 |
 |---|---|---|
@@ -240,7 +240,7 @@ uv run --no-project python -m examples.hei_rebot.reach --straight --cylinders --
 | 用户目标 | 需要看到的证据 |
 |---|---|
 | 执行反馈 | 中途停止的实际步数、停止原因、剩余预算与底层日志一致 |
-| 经验存储 | 成功、失败、不确定、修正各有来源，审核笔记仍受保护 |
+| 经验存储 | 成功、失败、不确定、修正各有来源，离线脚本经验与在线学生隔离 |
 | 示范复用 | 导出再导入机器人控制段，移动锚点后重新执行，商品由动力学推进 |
 | 任务逻辑 | 错序、失持、缺支撑、过期计划、提前 finish 均被拒绝 |
 | 分段自适应 | 非零旋转和平移、起点连续、夹爪事件顺序和 IK 边界可验证 |
@@ -252,7 +252,7 @@ uv run --no-project python -m examples.hei_rebot.reach --straight --cylinders --
 
 ## 8. 代码核查记录
 
-- [运动调用测试](../tests/examples/test_hei_backend_on_cpu.py#L60) 明确拒绝 pick 和 place，另有一条用例检查执行失败时仍记录已走的 7 步。基线 backend、cells、memory 三组 CPU 测试共 72 项通过。
+- [运动调用测试](../tests/examples/test_hei_backend_on_cpu.py#L64) 明确拒绝 pick 和 place，另有[计步用例](../tests/examples/test_hei_backend_on_cpu.py#L21)检查执行失败时仍记录已走的 7 步。当时的基线 backend、cells、memory 三组 CPU 测试共 72 项通过。
 - [分段实现](../examples/hei_rebot/stt.py)保留原语控制，删去独立进度、验证和恢复调用。实际运行使用 [示例策略](../examples/hei_rebot/restock.py)。
 - 同一离线 StockProgram 实例实测可在单个 Cell 中登记两次转移。运动 Agent 和离线题共用解释器，却有不同工具集合与退出规则。
 

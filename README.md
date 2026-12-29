@@ -81,7 +81,7 @@ Then start a Ray cluster and launch your first run:
 
 ## RetailEye on HEI ReBot Lift
 
-[Architecture](knowledge/hei_architecture.md) · [Latest evaluation](knowledge/hei_restock_results.md) · [Grasp comparison](knowledge/hei_grasp_comparison.md) · [Physics profile](knowledge/hei_mujoco_contacts.md)
+[Work journal](journal.md) · [Architecture](knowledge/hei_architecture.md) · [Latest evaluation](knowledge/hei_restock_results.md) · [Grasp comparison](knowledge/hei_grasp_comparison.md) · [Physics profile](knowledge/hei_mujoco_contacts.md)
 
 The student chooses between upright catalog grasps and front RGB-D proposals
 for tilted or unknown bottles and cans. Both return candidates. Motion requires
@@ -165,10 +165,11 @@ targets separately using the same 18-channel order for each.
   Store the task, three RGB views, robot feedback and recent program history in `body`, with the teacher's
   next program in `code`. Admit demonstrations after successful replay and retain failures separately.
   [PEAR training](examples/hei_rebot/learning.py) supervises the generated response and end token.
-- **Restocking SFT** — [Export](examples/hei_rebot/restocking/samples.py) successful
-  `--teacher-sft` episodes only when the success claim and physical checks agree.
-  Each usable cell pairs the original student-visible request with Astra's code in
-  `sft.jsonl`. Privileged runs are excluded.
+- **Restocking SFT** — Build the [primary dataset](examples/hei_rebot/README.md#physical-order-sft)
+  from orders run by Astra 6.3 Medium starting with the first observation. Require
+  independent sensor replay and a stable physical finish. Hold out whole episodes.
+  Separate Qwen-to-Astra recoveries as auxiliary examples. The [demo](http://127.0.0.1:5191/hei-loaded/sft-demo.html)
+  illustrates the sensor input, the program to learn and the subsequent receipt.
 - **Motor trajectories** — Record synchronized images, measured states and commands in LeRobotDataset
   for low-level policy training and execution analysis. A single program can span many motor commands.
 

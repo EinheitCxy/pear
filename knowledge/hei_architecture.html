@@ -1,26 +1,9 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RetailEye · HEI 商超补货系统架构</title><style>:root{color-scheme:light;--ink:#172e34;--green:#006b60;--muted:#50676d;--line:#d8e4e4;--mono:ui-monospace,Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:#fff;color:var(--ink);font:16px/1.88 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
-#track{position:fixed;left:0;top:0;background:#ef9242;height:3px;z-index:2}
-aside{position:fixed;inset:0 auto 0 0;width:268px;overflow:auto;background:#f4f8f7;padding:38px 17px;border-right:1px solid var(--line)}
 a{color:var(--green);text-underline-offset:4px;text-decoration-thickness:1px}
 a:hover{color:#aa451a}
-.logo{font-size:23px;letter-spacing:-.6px;font-weight:750;padding:8px 14px;color:var(--ink);text-decoration:none}
-.logo span{font:600 15px var(--mono);background:var(--ink);color:#c4fadb;padding:9px 8px;border-radius:10px}
-aside p,.foot{color:var(--muted);font-size:12px;margin:20px 15px}
-nav a{display:flex;gap:10px;color:#385057;padding:8px 12px;border-radius:6px;font-size:13px;line-height:1.65;text-decoration:none}
-nav small{font:12px/1.8 var(--mono);color:#627c7b;min-width:24px}
-nav a.on,nav a:hover{background:#dcefe9;color:#005f51}
 button{font:inherit;border:0;cursor:pointer;color:inherit;padding:0;background:transparent}
-main{margin-left:268px;padding:44px clamp(32px,5vw,88px);max-width:1320px}
-header{padding:36px clamp(24px,4vw,62px);color:white;border-radius:16px;background:linear-gradient(122deg,#102834,#104d4d)}
-.eyebrow,.tag{font:12px/1.9 var(--mono);color:#a9e8d4}
-h1{font-size:clamp(30px,4vw,50px);margin:22px 0 4px;line-height:1.3;letter-spacing:.02em}
-header p{font-size:clamp(18px,2.1vw,25px);margin:0 0 20px;color:#d7eeed}
-.tabs{display:flex;gap:7px;flex-wrap:wrap;margin:22px 0 32px}
-.tabs a{font-size:13px;text-decoration:none;background:#eff6f4;border-radius:7px;padding:6px 12px}
-h2{font-size:clamp(23px,2.4vw,30px);margin:68px 0 20px;border-top:2px solid var(--ink);padding-top:19px;line-height:1.43;scroll-margin-top:20px}
-h2 small{display:block;font:650 16px var(--mono);color:var(--green);padding-bottom:9px}
 h3{font-size:20px;margin:34px 0 13px;line-height:1.5;color:#134d50}
 p{margin:14px 0}li{margin:11px 0}ul,ol{padding-left:1.5em}li::marker{color:var(--green);font-weight:bold}
 .table{width:100%;overflow:auto;border:1px solid var(--line);border-radius:10px;margin:20px 0 25px}
@@ -37,10 +20,6 @@ figcaption,.bound{font-size:13px;color:var(--muted);padding-top:10px}dialog{bord
 .flow span{display:block;font-size:12px;color:#cee6df;margin-top:6px}.return{border:1px solid #72b2a6;border-top:0;text-align:center;margin:0 9% 22px;font-size:13px;padding:8px;border-radius:0 0 12px 12px;color:#126454}
 .learn a{background:#fff;color:#693914;border:1px dashed #c58645}.learn span{color:#795936}.learn a:hover{background:#fff1dd}
 .calc{display:grid;grid-template-columns:1fr 40%;gap:20px;align-items:center}.calc p{font-size:14px;color:var(--muted);margin:8px 0}.numbers{text-align:center}output{font:700 22px var(--mono);color:#086960}input{display:block;margin:12px auto;width:90%;accent-color:var(--green)}
-footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var(--muted)}
-@media(max-width:1030px){aside{position:static;width:100%;padding:14px 20px}aside p,.foot{display:none}nav{display:flex;overflow:auto;white-space:nowrap}main{margin:0 auto;padding:24px 4vw}}
-@media(max-width:720px){.flow,.calc{display:flex;flex-direction:column;gap:5px}.flow i{transform:rotate(90deg);line-height:1}.flow a{padding:12px}.return{margin:0 5% 18px}.numbers{width:100%}.cameras>div{grid-template-columns:1fr}h2{margin-top:44px}header{padding:28px 18px}.diagram{padding:15px}}
-@media print{aside,#track,.tabs,footer,dialog{display:none}main{margin:0;max-width:none;padding:0}body{font-size:11pt}header,pre{background:white;color:black;border:1px solid #bbb}header p,.eyebrow,.tag{color:#13282b}pre{white-space:pre-wrap;overflow-wrap:anywhere}pre code{font-size:9pt}.table{overflow:visible}table{min-width:0;font-size:9pt}th,td{padding:6px}td:first-child{min-width:65px}tr,figure,.diagram,pre,.calc{break-inside:avoid}h2,h3{break-after:avoid}h2{margin-top:24px}a{text-decoration:none}*{print-color-adjust:exact}}
 .trace{background:#f5f9f8;border:1px solid #c2dbd4;border-radius:14px;padding:clamp(12px,2vw,24px);margin:22px 0 30px}
 .choice,.readings{display:flex;gap:10px}.choice button{font-size:14px;font-weight:650;border-radius:7px;padding:6px 17px;background:#e4edeb}
 .choice button[aria-pressed=true]{background:#09564d;color:white}.trace figure{margin:14px 0}
@@ -49,18 +28,421 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 .decision{font-weight:600;font-size:14px;margin-top:17px}.trace pre{margin:7px 0 0;padding:12px 15px;white-space:pre-wrap;overflow-wrap:anywhere}.trace pre code{white-space:inherit}
 @media(max-width:720px){.trace .cameras>div{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.trace .cameras b{font-size:11px}.readings{flex-direction:column;gap:6px}.readings>div{padding:7px 14px}.choice button{flex:1;padding:6px 3px}}
 @media print{.choice{display:none}.trace section[hidden]{display:block}.trace section{break-inside:avoid}}
-#results{margin:1em 0 1.4em;padding:1em 1.25em;border:1px solid #afd2c7;border-radius:10px}#results summary{font-weight:650;cursor:pointer;color:#115451}#results[open]{background:#f8fcfa}#results h4{margin-bottom:.5em}#results code{overflow-wrap:anywhere}</style></head><body>
-<div id="track"></div>
-<aside><a href="#start" class="logo"><span>RE</span> RetailEye</a>
-<p>HEI　/　系统架构</p><nav><a href="#sources"><small>01</small>四个项目各解决哪个问题</a><a href="#case"><small>02</small>从找不到箱子到搬运中掉瓶</a><a href="#system"><small>03</small>总体架构与数据流</a><a href="#policy"><small>04</small>Qwen 收到什么，写什么，如何知道是否做对</a><a href="#sim"><small>05</small>仿真环境怎样搭，哪些差异会影响学习</a><a href="#memory"><small>06</small>记忆怎样支持决策</a><a href="#explore"><small>07</small>模型如何探索、试错和恢复</a><a href="#data"><small>08</small>教师示范、失败和训练数据怎样组织</a><a href="#training"><small>09</small>模型具体怎么训练和部署</a><a href="#evaluation"><small>10</small>怎样证明模型真的变好</a><a href="#real"><small>11</small>从模拟货架走向真实门店</a><a href="#roadmap"><small>12</small>实施顺序与验收物</a><a href="#audit"><small>附录</small>复核入口</a></nav>
-<div class="foot"><a href="hei_architecture.md">Markdown 原文 ↗</a>　<button id="print" type="button">打印</button></div></aside>
+main{max-width:1080px;margin:auto;padding:0 clamp(20px,4vw,48px)}
+.mast,.identity,.tools,.index-label,footer{display:flex;align-items:center;justify-content:space-between;gap:18px}
+.mast{padding:18px 0;border-bottom:1px solid var(--line);line-height:1.5}
+.identity{color:var(--muted);font-size:15px;gap:15px}
+.identity b{color:var(--green);font-size:22px;letter-spacing:-.8px}
+.tools{font-size:14px}
+.tools a,.order a,footer a{text-decoration:none}
+.tools button{padding:6px 14px;border:1px solid #9ebeba;border-radius:6px;color:var(--green)}
+.tools button:hover{background:#eef6f4}
+.edition,.index-label{font-size:13px;color:var(--muted);letter-spacing:.04em}
+.edition{margin:32px 0 7px;color:var(--green);font-weight:600}
+h1 span{display:inline-block}
+h1{font-size:clamp(26px,3.6vw,39px);line-height:1.35;margin:0;text-wrap:balance}
+.lead,.proposal p{font-size:17px;line-height:1.75;color:#3e575c;margin:12px 0 0;text-wrap:pretty}
+.order{border-radius:12px;background:#f1f7f6;padding:21px 26px 14px;margin:24px 0}
+.nav-link{display:inline-block;font-weight:600;font-size:15px;margin-top:8px}
+.order h2{font-size:15px;line-height:1.5;color:#3e575c;margin:0 0 12px}
+#nav-results table{min-width:0;table-layout:fixed}
+#nav-results :is(th,td){min-width:0;padding:10px 15px}
+#nav-results th:first-child{width:22%}#nav-results th:last-child{width:24%}
+#nav-results tbody tr:nth-child(-n+2) td:last-child{color:var(--green);font-weight:600}
+#nav-results tbody tr:nth-child(n+3) td:last-child{color:#994511}
+.order ol{list-style:none;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0;margin:0}
+.order li{margin:0;position:relative;font-size:14px;color:#455f63;line-height:1.65;padding-right:10px}
+.order li::before{content:"";display:block;margin:3px 0 10px;width:10px;height:10px;background:var(--green);border-radius:50%}
+.order li::after{content:"";position:absolute;top:7px;left:16px;right:6px;border-top:2px solid #92bdb4}
+.order li a{display:block;width:fit-content;margin-top:5px;font-size:13px;font-weight:600}
+.order li a:hover{text-decoration:underline}
+.order li:last-child::after{display:none}
+.order strong{display:block;font-size:18px;color:var(--green)}
+.order p{border-top:1px solid #d1e0de;font-size:14px;line-height:1.7;padding-top:12px;margin:17px 0 0}
+.order p b{margin-right:8px}
+.order p a{white-space:nowrap}
+.proposal{border-left:3px solid var(--green);padding:0 0 0 19px;margin:28px 0 30px}
+.proposal h2{font-size:clamp(19px,2.2vw,23px);margin:0;line-height:1.45;text-wrap:balance}
+.proposal p{margin-top:5px;font-size:16px}
+.index-label{position:sticky;z-index:1;top:0;background:white;padding:7px 0}
+.index-label button{color:var(--green)}
+.index-label button:disabled{visibility:hidden}
+.fold{border-top:1px solid var(--line);scroll-margin-top:44px}
+.fold>summary{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 0;list-style:none;color:var(--ink)}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary::after{content:"+";font:400 22px/1 var(--mono);color:var(--green)}
+.fold[open]>summary::after{content:"−"}
+.fold[open]{padding-bottom:20px}
+.fold[open]>summary,.fold>summary:hover{color:var(--green)}
+.fold>summary :is(h2,h3){font-size:18px;line-height:1.6;font-weight:600;margin:0;color:inherit}
+.fold>summary small{font-size:14px;font-weight:400;color:var(--muted);margin-left:20px}
+.fold>summary+*{margin-top:0}
+.sub{margin-left:16px}
+.sub>summary{padding:11px 0}
+.sub>summary h3{font-size:16px}
+.sub>summary small{font-family:var(--mono);margin:0 12px 0 0;color:var(--green)}
+:focus-visible{outline:3px solid #df8235;outline-offset:2px}
+#choices h3{margin:0;font-size:16px;color:var(--ink)}
+#choices p{margin:4px 0 0;font-size:15px;line-height:1.75;color:#3e575c}
+#choices a{text-decoration-color:#9abeb9}
+.stages{padding:0;margin:0;list-style:none}
+.stages li{display:grid;grid-template-columns:9em 1fr;align-items:baseline;margin:0;padding:14px 0;border-top:1px solid var(--line)}
+.stages li>span{font-size:15px;font-weight:650;color:var(--green)}
+.division{display:grid;grid-template-columns:1fr 1fr;gap:24px;background:#f1f7f6;border-radius:10px;padding:17px 20px;margin-top:6px}
+.division>div+div{border-left:1px solid #c3d9d5;padding-left:24px}
+#choices .division h3{color:var(--green)}
+#results h4{margin-bottom:.5em}
+:is(#stack,#nav2-checks) table{min-width:0;table-layout:fixed;overflow-wrap:anywhere}
+:is(#stack,#nav2-checks) :is(td,th){min-width:0;padding:9px 12px}
+#stack th:first-child{width:16%}#stack th:nth-child(2){width:29%}
+#nav2-checks th:first-child{width:28%}#nav2-checks th:nth-child(2){width:31%}
+@media screen and (max-width:680px){
+ :is(#stack,#nav2-checks) thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ :is(#stack,#nav2-checks) :is(table,tbody){display:block}
+ :is(#stack,#nav2-checks) tr{display:grid;grid-template-columns:auto 1fr;gap:4px 9px;padding:12px 14px;border-bottom:1px solid var(--line)}
+ :is(#stack,#nav2-checks) td{padding:0;border:0;font-size:14px}
+ :is(#stack,#nav2-checks) td:first-child{color:var(--green)}
+ #stack td:last-child,#nav2-checks td{grid-column:1/-1}
+ #stack td:nth-child(2){font-weight:600}
+ #nav-results thead{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+ #nav-results :is(table,tbody){display:block}
+ #nav-results tr{display:grid;grid-template-columns:1fr auto;gap:5px 8px;padding:12px;border-bottom:1px solid var(--line)}
+ #nav-results td{padding:0;border:0;font-size:14px}
+ #nav-results td:first-child::before{content:"回合 "}
+ #nav-results td:nth-child(2){grid-area:2 / 1 / 3 / 3}
+ #nav-measures .table td{white-space:normal}
+}
+.proposal a{white-space:nowrap;text-decoration:none}
+#gap-study,#arm-clearance,#lift-records,#nav2-integration{scroll-margin-top:48px}
+.evidence .table{max-width:760px;margin:15px 0}
+.evidence table{min-width:0;font-variant-numeric:tabular-nums}
+.evidence :is(th,td){padding:9px 13px;min-width:0}
+.evidence td:not(:first-child){white-space:nowrap}
+.shelf-chart{max-width:760px;margin:18px 0;background:#f3f8f7;padding:14px 20px;border-radius:10px}
+.shelf-chart figcaption{padding:0;font-size:14px;font-weight:600;color:var(--ink)}
+.shelf-chart ul{list-style:none;margin:10px 0 0;padding:0}
+.shelf-chart li{display:grid;grid-template-columns:12em 1fr 4.6em;align-items:center;gap:12px;font-size:14px;margin:5px 0}
+.shelf-chart b{font-variant-numeric:tabular-nums;text-align:right}
+.shelf-chart .scale,.shelf-chart i{display:block;border-radius:4px;height:10px;background:#dae8e5}
+.shelf-chart i{background:#789a9a}
+.shelf-chart li:last-child i{background:var(--green)}
+.shelf-chart li:last-child{color:var(--green);font-weight:600}
+#cedar{scroll-margin-top:44px}
+main>#studio{display:none}
+#media #studio .lab-nav a{scroll-margin-top:96px}
+footer{border-top:1px solid var(--line);padding:20px 0 26px;font-size:13px}
+@media screen and (max-width:720px){
+ h1 span{display:block}
+ .flow,.calc{display:flex;flex-direction:column;gap:5px}.flow i{transform:rotate(90deg);line-height:1}.flow a{padding:12px}.return{margin:0 5% 18px}.numbers{width:100%}.cameras>div{grid-template-columns:1fr}.diagram{padding:15px}
+ .mast{padding:14px 0}.identity{display:block;font-size:12px}.identity b{display:block;font-size:19px}
+ .tools{font-size:12px;gap:10px}.tools button{padding:6px 8px}
+ .edition{margin-top:22px;font-size:12px}
+ .lead,.proposal p{font-size:15px}
+ .order{padding:16px;margin:18px 0}
+ .order ol{grid-template-columns:1fr;gap:12px}
+ .order li{padding:0 0 0 18px;line-height:1.6}
+ .order strong{display:inline-block;font-size:15px;margin-right:12px}
+ .order li::before{position:absolute;top:5px;left:0;width:8px;height:8px;margin:3px 0}
+ .order li::after{top:20px;bottom:-16px;left:3px;right:auto;border:0;border-left:2px solid #92bdb4}
+ .order p{font-size:13px;margin-top:14px}.proposal{padding-left:13px;margin:20px 0}
+ .fold>summary :is(h2,h3){font-size:16px}
+ article>.fold>summary small{display:none}.sub{margin-left:6px}
+ .stages li{display:block;padding:12px 0}.stages li>span{font-size:13px}
+ #choices h3{font-size:15px}
+ #choices p{font-size:14px}
+ .division{grid-template-columns:1fr;gap:13px;padding:14px}
+ .division>div+div{border-left:0;border-top:1px solid #c3d9d5;padding:12px 0 0}
+ .evidence :is(p,ol){font-size:15px}
+ .evidence :is(th,td){padding:8px 6px;font-size:13px}
+ .shelf-chart{padding:12px 14px}
+ .shelf-chart li{grid-template-columns:1fr auto;gap:4px 12px;margin-top:12px}
+ .shelf-chart .scale{grid-column:1/-1;grid-row:2}
+ #gap-study :is(th,td){padding:8px 4px}
+}
+@media screen and (max-width:370px){main{padding-inline:14px}.tools{flex-direction:column;gap:3px}.order li{font-size:13px}.order strong{font-size:14px;margin-right:8px}}
+@media print{
+ @page{size:A4;margin:12mm}
+ #choices summary small{display:none}
+ .lead,.proposal p,#choices h3{line-height:1.45}
+ .nav-link,.tools,.index-label,footer,dialog,.order a,.proposal a,article>.fold:not(#choices){display:none!important}
+ main{padding:0}body{font-size:11pt}*{print-color-adjust:exact}
+ a{color:inherit;text-decoration:none}
+ h1{font-size:22pt}.lead{font-size:12pt}
+ .mast{padding:0 0 11px}.edition{margin-top:17px}
+ .order{margin:13px 0;padding:12px 14px}.order li,.order p{font-size:10pt}
+ .proposal{margin:18px 0}.proposal h2{font-size:15pt}.proposal p{font-size:11pt}
+ .fold>summary{padding-bottom:8px}.fold>summary::after{display:none}
+ #choices{padding-bottom:0}#choices h3{font-size:11pt}#choices p{font-size:10.5pt;line-height:1.58;margin-top:3px}
+ .stages li{padding:8px 0;grid-template-columns:9em 1fr}.stages li>span{font-size:10.5pt}
+ .division{padding:14px 16px;gap:18px}.division>div+div{padding-left:18px}
+}
+
+</style></head><body>
 <main id="start">
-<header><div class="eyebrow">PEAR　/　HEI REBOT LIFT　　　 2026.12.24</div>
-<h1>商超补货系统架构</h1><p>从找到箱源到持瓶上架</p>
-<div class="tag">架构与实验复核　·　feat/hei-rebot　·　仿真 · 模型 · 物理验收</div></header>
-<div class="tabs"><a href="#results">看实验结果</a><a href="#case">看掉瓶前后</a><a href="#system">看架构图</a><a href="#explore">看探索策略</a><a href="#training">看训练方案</a><a href="#roadmap">看实施顺序</a></div>
-<article><details id="results"><summary>12 月 24 日 · 抓取对照、教师验收与显存实测</summary>
-<p><strong>倾倒瓶的抓取位置更准了，整单补货仍未通过验收。</strong> Qwen 在 18 个开发样例中都选对了查询方式，仍有 4 次没有候选。独立的 Astra 接管实验有 8 条路线，最终放稳 0 条，可导出监督样本 0 条。接管实验早于提示更新，不能用它评价新版的闭环收益。</p>
+<header>
+  <div class="mast">
+    <div class="identity"><b>RetailEye</b> HEI 商超补货系统架构</div>
+    <div class="tools"><a href="hei_map.html">架构图 ↗</a><button id="print" type="button">打印一页摘要</button></div>
+  </div>
+  <p class="edition">研发进展　/　仿真阶段　　2026.12.28</p>
+  <h1>从取瓶到放稳，<span>已有 6 单完整示范</span></h1>
+  <p class="lead">Astra 6.3 Medium 全程决策，推理时仿真暂停。货架左右区各 3 单通过独立复验。Qwen 尚未独立完成整单。</p>
+</header>
+<section class="order" id="order" aria-label="Astra 右区 E 单仿真回放">
+  <h2>整单回放 · 从地面补货箱到中央货架中层右前方</h2>
+  <ol>
+    <li><strong>找对商品</strong>选中 375 mL 零度可乐<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/report-site/hei-loaded/teaching/sft28-right-e/seed-1818086610/03-0.png" aria-label="查看第 3 轮 · 前置原图">第 3 轮 · 前置 ↗</a></li>
+    <li><strong>右手取瓶</strong>夹住瓶盖，提离纸箱<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/report-site/hei-loaded/teaching/sft28-right-e/seed-1818086610/10-0.png" aria-label="查看第 10 轮 · 前置原图">第 10 轮 · 前置 ↗</a></li>
+    <li><strong>双手交接</strong>左手接稳，右手松开<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/report-site/hei-loaded/teaching/sft28-right-e/seed-1818086610/20-2.png" aria-label="查看第 20 轮 · 右腕原图">第 20 轮 · 右腕 ↗</a></li>
+    <li><strong>放稳撤手</strong>撤手后瓶子保持直立<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/report-site/hei-loaded/teaching/sft28-right-e/seed-1818086610/29-0.png" aria-label="查看第 29 轮 · 前置原图">第 29 轮 · 前置 ↗</a></li>
+  </ol>
+  <p><b>右区 E 单</b>第 27 轮松爪，第 28 轮撤手，第 29 轮确认。最后 0.5 秒内，10 项验收全部通过。 <a href="http://127.0.0.1:5191/hei-loaded/sft-demo.html#east/20">逐轮回放 ↗</a></p>
+</section>
+<section class="proposal">
+  <h2>下一步，验证 Qwen 能否独立放稳</h2>
+  <p>一次测试中，瓶子已到位，微调后的 Qwen 却抬高了升降柱，左爪仍未松开。用新订单检查它能否及时松爪、撤手并确认瓶子站稳。 <a href="#order-review">查看实验细节 ↗</a></p>
+</section>
+<article>
+  <div class="index-label"><span>按需展开</span><button type="button" id="collapse" disabled>全部收起 ↑</button></div>
+  <details id="choices" class="fold">
+    <summary><h2>一瓶零度可乐，机器人怎么补？<small>理解任务 → 执行补货 → 验收与学习</small></h2></summary>
+    <ol class="stages">
+      <li><span>1　理解任务</span><div><h3>前排空了，真的需要补货吗？</h3><p>后排还有同款，就把它移到前面。确实缺货，再到补货箱里找零度可乐，核对标签和容量。当前仿真从指定订单开始，<a href="#real">门店自动派单</a>仍在规划中。</p></div></li>
+      <li><span>2　执行补货</span><div><h3>怎么把瓶子送上架？</h3><p>用<a href="#sim">前置深度相机</a>找抓点，再选一个手臂够得着货位的停车位置。我们还要验证，能否从腕部画面和<a href="#slip">夹爪开度</a>及时发现掉瓶，让机器人停下、找到瓶子再抓一次。</p></div></li>
+      <li><span>3　验收与学习</span><div><h3>怎样才算完成一单？</h3><p>拿对规格、放对位置、松手后仍站稳，才算<a href="#evaluation">通过验收</a>。保留有用的观察角度，掉瓶记录用来查原因。只有整单成功的示范才进入<a href="#data">训练筛选</a>。</p></div></li>
+    </ol>
+    <div class="division">
+      <div><h3>哪些能力可以复用？</h3><p>Qwen 看图选停车点，SAM 3.1 勾出商品轮廓。<a href="#nav2">Nav2</a> 已在空载和受控短程持瓶仿真中负责行驶。</p></div>
+      <div><h3>团队自己做什么？</h3><p>识别相似包装的不同规格，判断货架上哪里放得下，处理途中掉瓶，并积累每次补货的验收和纠错记录。</p></div>
+    </div>
+  </details>
+  <details id="strategy" class="fold">
+    <summary><h2>为什么从饮料做起，怎样借力大模型<small>12 项技术选型与进展</small></h2></summary>
+    <p><strong>饮料补货的结果容易核对。</strong> 看标签和容量能核对规格，对照货架前后两张照片能复查位置。先把一瓶饮料从取货到放稳的过程做可靠，再换包装和货架，逐项检查哪些能力可以复用。</p>
+<p><strong>小团队要积累什么。</strong> 建议先用货架前后照片验证补货结果，让店员处理异常。优先把反复出现、容易核验的单瓶订单交给机器人。商品规格、陈列要求、失败回放和验收记录都能留给下一代模型复用。</p>
+    <details id="stack" class="fold sub">
+      <summary><h3>12 项技术选型，哪些已能用，哪些还要验证？</h3></summary>
+<p><strong>建议让 Nav2 常驻车端。</strong> 以补一瓶可乐为例，Qwen 选定货架前的停车位置。途中有人推车经过，车端就地减速、等待或绕行。路一直不通，再请 Qwen 换站位。到了货架前，PEAR 重新观察瓶子和空位，才知道能否放下。</p>
+<p><strong>小团队最值得自己做的，是把货架上的空位变成机器人够得着的站位，并核实这一单是否放稳。</strong> 下面按当前 HEI 单瓶任务评估。已有能力均限于项目代码、仿真或离线实验。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>能力</th>
+<th>建议选型</th>
+<th>采用理由与当前边界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>任务决策</td>
+<td><a href="https://huggingface.co/cyankiwi/Qwen3.8-27B-AWQ-INT4">Qwen3.8-27B AWQ</a></td>
+<td>已能根据三路图和电机反馈写程序，整单仍待验证</td>
+</tr>
+<tr>
+<td>教师示范与接管</td>
+<td><a href="#data">GPT-6.3 Astra</a></td>
+<td>6 单从接单开始，另有 3 单中途接管，分开统计</td>
+</tr>
+<tr>
+<td>商品视觉</td>
+<td><a href="https://huggingface.co/facebook/sam3.1">SAM 3.1</a></td>
+<td>已分割候选。零度、原味和容量仍需核对标签</td>
+</tr>
+<tr>
+<td>在线测距</td>
+<td><a href="#depth-choice">前置 RGB-D＋双腕 RGB</a></td>
+<td>仿真可查询深度。实机需测透明瓶缺测和升降外参</td>
+</tr>
+<tr>
+<td>离线建图</td>
+<td><a href="#depth-choice">DA3</a></td>
+<td>用于多视角重建试验。需校准尺度并核对权重许可</td>
+</tr>
+<tr>
+<td>空间记忆</td>
+<td><a href="#memory">PEAR Spatial Memory</a></td>
+<td>三层地图分别记录固定环境、当前障碍和货架信息。空位需要复查</td>
+</tr>
+<tr>
+<td>自主导航</td>
+<td><a href="#nav-results">ROS 2 Navigation2</a></td>
+<td>在仿真回合内常驻。8 次空载选站任务通过 5 次</td>
+</tr>
+<tr>
+<td>局部运动</td>
+<td><a href="#nav2-checks">MPPI Omni</a></td>
+<td>2 次临近目标时控制失败，换站后到达。带瓶制动待测</td>
+</tr>
+<tr>
+<td>抓取规划</td>
+<td><a href="hei_grasp_comparison.md">CAD＋RGB-D</a></td>
+<td>已能提议抓点。已知直立瓶用尺寸，倒瓶看实际姿态</td>
+</tr>
+<tr>
+<td>机械臂执行</td>
+<td><a href="#nav2-integration">HEI 逆运动学与驱动</a></td>
+<td>仿真能解关节目标。真机持瓶、撤手和多通道联动待测</td>
+</tr>
+<tr>
+<td>任务编排</td>
+<td><a href="#policy">Code as Policy</a></td>
+<td>Qwen 写程序调用 <code>robo.navigate()</code>，收到失败回执后能重新选站</td>
+</tr>
+<tr>
+<td>训练</td>
+<td><a href="#training">库存与物理补货 SFT</a></td>
+<td>物理补货主集收录 6 单、198 条有效决策。接管样本单列</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>实机还要验证三件事。</strong> 换一家店能否找准位置，夹着瓶子能否看清行驶方向，底盘移动时双臂和夹爪能否稳住。<a href="hei_map.html#nav2">查看导航分工图</a> · <a href="#nav2-integration">查看接口和测试</a></p>
+<p><strong>商用前核对两件事。</strong> 本项目试过的 <a href="https://huggingface.co/depth-anything/DA3NESTED-GIANT-LARGE-1.1">DA3 Nested Giant-Large 1.1</a> 标为非商用。可另行获得授权，或先用标为 Apache 2.0 的 <a href="https://huggingface.co/depth-anything/DA3-BASE">DA3-Base</a> 加实测尺度做对照，重测货架尺寸误差。Astra 的评测记录与训练集分开保存，按实际账户的<a href="https://openai.com/policies/services-agreement/">服务协议</a>或<a href="https://openai.com/policies/terms-of-use/">使用条款</a>核对输出用于训练的范围。未确认授权的输出只留作评估，示范优先用自有遥操作或控制器实测轨迹。</p>
+    </details>
+    <details id="leverage" class="fold sub"><summary><h3>哪些工作交给本地模型，哪些交给强模型</h3></summary>
+      <p><strong>日常决策交给本地模型。</strong> Qwen 根据三路画面和电机反馈写短程序，调用分割、测深和运动工具。把模型判断、实际动作和物体结果分开记录，才能看出是认错了瓶、选错了抓点，还是搬运中失持。</p>
+<p><strong>先让强模型离线处理难题。</strong> 从同一个失败前的状态出发，让两个模型使用相同画面、工具和时间预算。若强模型能反复救回同类订单，再比较按需调用与<a href="#training">微调</a>。若两者都在相似位置掉瓶，先查指尖和工位。外部服务的数据使用和训练许可需单独核实。</p>
+<p><strong>换模型时看整单结果。</strong> 留出未参与调试的订单，比较整单通过率、错拿率、人工接管时间和每单用时。查询工具选对了，仍可能没有可用抓点。12 月的 <a href="#results">18 个离线样例</a>中，Qwen 选对了全部查询方式，工具返回候选的只有 14 个。</p>
+    </details>
+    <details id="context" class="fold sub"><summary><h3>具身模型的进展对我们有什么启发</h3></summary>
+      <p><a href="https://openai.com/index/voyager/#intelligence-in-the-physical-world">OpenAI Voyager</a> 公开了 GPT-Ada 操作机器人的实验，并邀请本体制造商和使用方合作，提及实时机器人 API。取花瓶时，模型主动借空闲手的腕部相机看侧面，再调整另一只手。这给了我们一个具体实验方向。瓶身被遮住时，让模型比较换腕视角和原位重看的效果，看哪种能减少带着空爪继续搬运。官方 58 秒视频压缩了四次会话约 73 分钟，含连接中断，不能据此估算门店节拍。</p>
+<p><a href="https://deploymentsafety.openai.com/gpt-ada">GPT-Ada 系统卡</a>列出文本、图像、音频输入和文本输出。上述资料未给出 HEI 的控制协议、确定的控制频率、延迟承诺或报价。<strong>当前项目没有接入 GPT-Ada。</strong> 若获得合作机会，优先提交一组可复现的遮挡、错规格和滑脱恢复难题，用相同观测和工具比较。产品交付计划不依赖获准接入。</p>
+<p>另两条路线也值得保留。<a href="https://deepmind.google/models/gemini-robotics/embodied-reasoning/">Gemini Robotics ER 2</a>把多步推理与底层 VLA 分开。<a href="https://www.pi.website/blog/pi05">π0.5</a>在同一模型里先预测高层子任务，再生成连续动作块。两者都提示我们分开评估“选对下一步”和“稳定执行”。PEAR 先用可回放的程序和本地控制器，能逐项查出错误来自看错瓶、选错姿态还是指尖滑脱。等稳定重复的动作积累了足够的同步示范，再单独比较学习型动作策略。</p>
+    </details>
+    <details id="priorities" class="fold sub"><summary><h3>下一笔投入先验证什么</h3></summary>
+      <ol>
+<li><strong>找出掉瓶发生在哪一步。</strong> 从同一个持瓶状态出发，对照抓点、箱沿净空和底盘加速过程，记录首次失持及到架情况。</li>
+<li><strong>检验能否真正放稳。</strong> 逐单核对规格、来源、目标货位和释放后的稳定性，检查邻近商品是否受损。配对重跑的整单结果决定是否扩大训练。</li>
+<li><strong>验证能否复用。</strong> 冻结流程，换包装或货架，记录多出的标定与人工纠正。具体工程安排见<a href="#roadmap">实施顺序</a>。</li>
+</ol>
+    </details>
+  </details>
+  <details id="decisions" class="fold">
+    <summary><h2>实验结果与下一步<small>整单示范、导航、掉瓶与货位</small></h2></summary>
+    <details id="order-review" class="fold sub">
+      <summary><h3><small>12 月 28 日</small>这 6 单验证了什么？</h3></summary>
+      <p><strong>右区 E 单。</strong> E 单共 41,330 个物理步，最后 250 步用于验收。第 19 轮左手合拢，第 20 轮右手松开。底盘分段短移，未调用 Nav2。模型思考时仿真暂停，抓取辅助关闭。执行中有过固定结构接触，放稳不代表全程无碰撞。</p>
+      <p><strong>一次补货花多久？</strong> E 单共 29 轮，决策与执行估计用时 16 分 18 秒。等待 Astra 682.7 秒（69.8%），工具执行 269.6 秒，其余约 25.3 秒。仿真内经过 82.66 秒。计时不含建场、首帧准备和末尾归档。</p>
+      <p>6 单 Astra 示范共 202 轮，模型调用中位 17.36 秒，P95 为 34.71 秒。另两条 Qwen 原始权重基线共 96 轮，中位 8.30 秒，P95 为 15.37 秒，均用尽 48 轮未完成。起点、输出和运行负载不同，不能据此推断换模型能节省多少时间。</p>
+      <p><strong>怎样读数字。</strong> 这 6 单是按起点去重后入选的成功示范，无法据此计算所有尝试的成功率。另有 3 单由 Astra 中途接管，单独记录。受控短程持瓶试验的 12/12 由 Qwen 选站、Nav2 行驶、脚本抓放，不能计作 Qwen 自主整单。</p>
+      <p><strong>Qwen 学到了什么。</strong> 12 月 28 日的 6 单全程示范共 202 轮，剔除 1 轮过期观测和 3 轮执行失败，保留 198 条监督样本。6 单均为右手取瓶、左手接瓶，尚未覆盖反向交接。上述单步测试取自另一条留出轨迹的第 71 轮，用的是只学过左区 98 条样本的版本。</p>
+      <p><a href="http://127.0.0.1:5191/hei-loaded/sft-demo.html#east/29">查看放稳与六单示范 ↗</a> · <a href="hei_restock_results.md#loaded-navigation">持瓶实验记录</a> · <a href="#cedar">早期 Cedar 掉瓶回放</a></p>
+    </details>
+    <details id="nav-results" class="fold sub">
+      <summary><h3><small>旧参考库复盘</small>为什么最终到站 8/8，任务只通过 5/8？</h3></summary>
+<p><strong>底盘能开到指定位置，还要看模型选的位置是否符合任务。</strong> 在同一条已测绘的模拟过道里，8 个随机起点都能靠首帧定位。Qwen 第一次算对停车点 7 次。4 次首次导航失败后，模型都根据回执改选了距货架 1.10 m 的位置，并成功到达。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>回合</th>
+<th>发生了什么</th>
+<th>严格验收</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>00、03、05</td>
+<td>首次选对，直接停稳</td>
+<td>通过 3 次</td>
+</tr>
+<tr>
+<td>01、07</td>
+<td>找不到路，按规则换站后到达</td>
+<td>通过 2 次</td>
+</tr>
+<tr>
+<td>02、06</td>
+<td>有路线，临近目标时控制失败。换站后到达</td>
+<td>2 次恢复单列</td>
+</tr>
+<tr>
+<td>04</td>
+<td>模型少向左算了 10 cm，底盘开到了错误位置</td>
+<td>1 次未通过</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>看 04 号就明白了。</strong> 货架宽 80 cm，左半区的中心在整架中心左侧 20 cm。Qwen 只往左算了 10 cm。停车后重新拍照，车距模型指定的位置只有 <strong>1.8 cm</strong>，距任务要求的位置却有 <strong>9.4 cm</strong>，超过 4 cm 容差。</p>
+<p><strong>为什么两次恢复单列？</strong> 试验开始前只规定了全局规划找不到路（208）时可以换站计分。02、06 号已经找到路，但局部控制器无法继续给出有效动作（106）。两次自主恢复都保留在回放里，严格通过数仍按 3＋2 计算。</p>
+<p><a href="../../_assets/runs/hei-nav2-20261226/report/index.html#auto">逐回合看代码、三视图和轨迹</a> · <a href="../../_assets/runs/hei-nav2-20261226/hei-nav2-report.zip">下载离线回放包，约 160 MB</a> · <a href="#nav-measures">定位、耗时与对照</a> · <a href="hei_map.html#nav2">导航分工图</a></p>
+    </details>
+    <details id="depth-choice" class="fold sub evidence">
+      <summary><h3><small>相机</small>前置 RGB-D 测距离，双腕 RGB 看夹持</h3></summary>
+<p><strong>真机优先试一台随升降机构移动的前置 RGB-D。</strong> 沿用 <a href="https://github.com/lipengdong/hei-rebot-lift#stable-camera-mapping">HEI 的三个相机视角</a>。前置相机测量瓶子、箱沿和层板的位置，腕部相机近看指垫有没有夹偏、瓶子是否跟着手移动。目前<a href="#sim">仿真</a>已按这个分工提供数据，Qwen 看三张彩色图，按需查询前置深度。真机安装与标定待验证。</p>
+<p><strong>DA3 留给离线建图和巡检视角规划。</strong> <a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/REPORT.md">12 月 22 日的对照</a>使用 DA3 Nested Giant-Large 1.1，复用当时的 SAM 3.1 + CLIP 轮廓。双帧推理中位耗时 183 ms。按相机实际移动距离校正尺度后，瓶盖定位误差中位数降到 14.80 mm，第 95 百分位仍有 102.20 mm。校正依赖理想相机位姿，实机还会受里程计和时间同步误差影响。</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">深度来源</th>
+<th scope="col" style="text-align: right;">瓶盖定位误差中位数</th>
+<th scope="col" style="text-align: right;">误差 ≤5 mm</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DA3 单帧</td>
+<td style="text-align: right;">423.73 mm</td>
+<td style="text-align: right;">0/12</td>
+</tr>
+<tr>
+<td>DA3 双帧</td>
+<td style="text-align: right;">506.31 mm</td>
+<td style="text-align: right;">0/12</td>
+</tr>
+<tr>
+<td>DA3 双帧加尺度校正</td>
+<td style="text-align: right;">14.80 mm</td>
+<td style="text-align: right;">1/12</td>
+</tr>
+<tr>
+<td>模拟 RGB-D</td>
+<td style="text-align: right;">0.71 mm</td>
+<td style="text-align: right;">12/12</td>
+</tr>
+</tbody>
+</table></div>
+<p>24 对移动画面中，10 张当前帧共有 12 条可见瓶盖记录，包含重复观察。筛选时只保留模拟深度偏差不超过 7 mm 的点，结果偏向模拟 RGB-D。<strong>0.71 mm 不能作为真机精度承诺。</strong> 再看返回的候选瓶心能否落在目标瓶心 30 mm 内，模拟 RGB-D 有 3/12 次，校正后 DA3 有 1/12 次。分割、遮挡和瓶身拟合仍会影响抓点。</p>
+<p><strong>采购前先做一组实拍。</strong> 同一箱里摆透明水瓶、深色可乐和有反光标签的饮料，在不同升降高度测瓶盖、瓶身和层板。记录深度缺失率、定位误差和可用抓点比例。针对<a href="https://research.google/blog/learning-to-see-transparent-objects/">透明表面的测深困难</a>，可结合瓶盖、标签和已知包装尺寸复核，遮挡处保留未知。<a href="https://huggingface.co/depth-anything/DA3NESTED-GIANT-LARGE-1.1">本次 DA3 权重</a>标注 CC BY-NC 4.0，商用前需核实授权。</p>
+    </details>
+    <details id="slip" class="fold sub evidence">
+      <summary><h3><small>掉瓶</small>先查抓点偏移，再试夹爪开度预警</h3></summary>
+<p><strong>两组掉瓶要分开看。</strong> <a href="#cedar">Cedar</a> 在底盘移动期间掉瓶，下一轮才张爪，碰撞、惯性和滑移还需逐步排查。另一批<a href="#lift-records">教师接管回放</a>中，63 次单独升降有 8 次滑脱。动作开始后 100 ms 内，滑脱组两指接触中点偏离瓶轴的中位数为 <strong>8.12 mm</strong>，其余 55 次为 <strong>0.11 mm</strong>。</p>
+<p><strong>为什么先改抓点？</strong> 8 次滑脱中有 7 次夹得比瓶盖直壁中点高。夹在斜面上时，指尖会把瓶子往下挤，摩擦力还得抵消这股力。保持原升降目标重放，8 次依然滑脱，升降机构仍有残余运动。建议从同一闭爪前状态比较原抓点与直壁居中抓点，同时记录实际指尖位置，区分定位误差和电机跟踪误差。</p>
+<p><strong>能否提前看出来？</strong> 夹爪目标不变，实测开度却持续缩小，瓶子可能正从指间滑出。离线按约 30 Hz 采样，连续两次比升降开始时小至少 2 mm 就记一次预警。8 次滑脱前都出现了信号，另有 <strong>4/55</strong> 次保持接触的动作也触发了预警。提前量中位数约 1.6 秒，最短只有 <strong>0.112 秒</strong>，等待 Qwen 新一轮回复可能来不及。</p>
+<p><strong>建议本地连续记录，交给模型判断。</strong> 将开度趋势、指令和腕部画面按时间对齐，供 Qwen 决定是否换视角、重新对准或重抓。仿真接触力和瓶轴真值只供离线复核。这个信号尚未接入控制，也没有验证能救回几瓶。<a href="#gap-study">查看不同阈值的提前量与误报</a></p>
+    </details>
+    <details id="placement" class="fold sub evidence">
+      <summary><h3><small>货位</small>一起规划停车点、落点和撤手路径</h3></summary>
+<p><strong>以“中央架中层前半区右侧”为例。</strong> 工单给范围，模型要自己找空隙。即使瓶子放得下，手臂也可能被上层板挡住。现有<a href="#arm-clearance">静态检查</a>就发现过左肘与上层板相交。建议先换视角认准层板，再比较不同停车点能否把瓶子送入、松爪并退出。</p>
+<figure class="shelf-chart"><figcaption>可放瓶区域与参考区域的重合度（IoU）</figcaption>
+<ul>
+  <li><span>重复同一帧三次</span><span class="scale" aria-hidden="true"><i style="width:67.13%"></i></span><b>67.13%</b></li>
+  <li><span>每条路线事后选最佳单帧</span><span class="scale" aria-hidden="true"><i style="width:85.30%"></i></span><b>85.30%</b></li>
+  <li><span>移动后融合三个视角</span><span class="scale" aria-hidden="true"><i style="width:96.01%"></i></span><b>96.01%</b></li>
+</ul></figure>
+
+<p><a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/exploration/REPORT.md">货架观测实验</a>在相同前排陈列下走了 12 条路线。<strong>96.01% 衡量空位范围，整单放稳还要另测。</strong> 另查 42 张历史查询图，算法给出空位的 6 张里有 2 张认错了层。模拟货架突然补满时，沿用全部旧画面导致 12 条路线都误报有空位。</p>
+<ol>
+<li><strong>更新货架记忆。</strong> 对齐相机、关节和底盘位姿，排除自己的手臂。分开记录可放、已占、看不清的区域及观测时间。新图推翻旧记录时，优先复查变化区域。</li>
+<li><strong>找候选落点。</strong> 建议的 <code>propose_placements()</code> 返回连续支撑范围、邻瓶间距和不确定性。按商品尺寸、方向和定位误差留出余量。已知瓶型且直立时用 CAD，倾倒后根据新画面重新估计姿态。</li>
+<li><strong>反推底盘站位。</strong> 建议的 <code>propose_base_poses()</code> 比较不同站位、升降高度和用哪只手。检查带瓶转向、伸入、松爪和撤手全过程，尤其是瓶底、手肘和上层板的间距。</li>
+</ol>
+<p>这两项查询还未实现。与现有 <code>propose_grasps()</code> 一样，建议只给候选及依据，由 Qwen 选择和组合动作。选定站位后交给 <a href="#nav2">Nav2 规划路线</a>。最终按全部启动订单分别报告正确持瓶到架、指定位置放稳和碰倒邻物的比例，保留失败与中断记录。</p>
+    </details>
+    <details id="nav2" class="fold sub">
+      <summary><h3><small>导航</small>补货途中遇到纸箱，为什么让 Nav2 常驻车端？</h3></summary>
+<p><strong>建议把 <a href="https://github.com/ros-navigation/navigation2">ROS 2 Navigation2（Nav2）</a> 作为 HEI 常驻的底盘导航服务。</strong> 启动时由<a href="https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/core_servers/configuring_lifecycle_manager/">生命周期管理器</a>组织各节点就绪。空闲时持续更新定位与环境，底盘速度为零。收到有效目标后，车端自己运行<a href="https://docs.nav2.org/rolling/getting_started/navigation_concepts/navigation_servers/">路径规划、跟踪和避障</a>，无需等模型每回合回复。</p>
+<p><strong>例如，通往货架的路上多了一只纸箱。</strong> <a href="../examples/hei_rebot/navigation/README.md">受控仿真</a>已支持 <code>navigate</code> 选站和 <code>move_base</code> 精调。下面的持瓶通行仍是待验证场景。</p>
+<ol>
+<li><strong>Qwen 选站位。</strong> 结合工单、<a href="#placement">空位与手臂可达性</a>，选定货架前的停车位置和朝向。瓶子在层板上的落点单独保存。</li>
+<li><strong>Nav2 找路线。</strong> 纸箱只挡住半条过道时，先看夹着可乐的手能否一起通过。空间足够时，MPPI 全向控制器可以让底盘侧移。空间不足就停车，向 Qwen 报告阻塞。</li>
+<li><strong>HEI 执行，PEAR 复核。</strong> 本地控制器在移动期间维持夹持。到架后，先看瓶子还在不在，再看空位有没有被占、手臂能否伸入。导航成功只记到站，放对并松手后站稳才算补货成功。</li>
+</ol>
+<p><a href="hei_map.html#nav2">查看单机导航图</a> · <a href="#stack">12 项技术选型</a> · <a href="#nav2-checks">为何打开横移仍可能走不动</a> · <a href="#nav2-integration">HEI 接入条件与对照实验</a></p>
+    </details>
+    <details id="results" class="fold sub">
+      <summary><h3><small>明细</small>抓取实验、整单验收与性能记录</h3></summary>
+    <p><strong>空载导航。</strong> 自选站距时 8 个起点均首次到站并停稳，终点误差中位数 9.71 mm。固定首站距离时 8 个目标都计算正确，首次到达 5 个，最终到达 7 个。04 号正确计算左移 200 mm。06 在 0.96 m 和 1.09 m 均出现 106。<a href="../../_assets/runs/hei-carry-20261227/assess/controller.md">原生控制记录与误差</a> · <a href="hei_restock_results.md#loaded-navigation">持瓶与自主补货实测</a></p>
+    <p><strong>12 月 23 日至 24 日的早期实验。</strong> Qwen 在 18 个开发样例中都选对了查询方式，仍有 4 次没有候选。独立的 Astra 接管实验有 8 条路线，最终放稳 0 条，可导出监督样本 0 条。接管实验早于提示更新，不能用它评价新版的闭环收益。</p>
 
 <h3>从看到瓶子到发出指令</h3>
 <p>当前补货入口默认使用 Qwen3.8-27B-AWQ-INT4，W4A16、MTP-3、3 GiB KV、关闭 thinking。前置 RGB-D 和双腕 RGB 提供三张彩色图，模型通过工具查询深度。SAM 3.1 根据文本找轮廓，模型结合画面选对象、抓法和手臂。模型组合原语执行动作，<a href="hei_task_loop.md#如何选抓取候选">提案本身</a>不会移动机器人。</p>
@@ -153,7 +535,7 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 </tbody>
 </table></div>
 <p>最后一行有 26 次选择预抓，26 次均直接取原候选。其余 12 次包括调整底盘和再观察。独立的换臂测试还交换了 RGB-D 候选的手臂，正确随动从 9/18 升至 18/18。这里没有执行电机动作。各测试复用画面，属于开发对照，不能合并为独立订单。</p>
-<h3>实际执行与掉瓶</h3>
+<h3 id="lift-records">实际执行与掉瓶</h3>
 <p>12 月 23 日，GPT-6.3-Astra medium 使用与学生相同的工具，从 7 个困难起点接管，另有 1 条共用起点的净空提示对照。共记录 543 轮教师回执。MuJoCo 3.5.0 每步 2 ms，推理时暂停物理，未启用抓取辅助。含前缀复演 1,036,569 步，其中教师执行 743,948 步。<strong>8 条路线均未达到整单末窗要求。</strong> 这组有选择的接管与 12 月 22 日从头运行的 29 个历史回合分开计数。</p>
 <p>只看动作前两指均承力、正确瓶子已离开箱底、仅升降推进仿真的 63 个动作。上行 45 次中滑脱 7 次，下行 18 次中滑脱 1 次。8 次滑脱分布在 5 条路线。下表按动作前 100 ms 中双侧承力的物理步求中位数，再对各组动作求中位数，向上为正。</p>
 <div class="table" tabindex="0"><table>
@@ -188,7 +570,45 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 </tbody>
 </table></div>
 <p><strong>两指等高仍可能一起偏离瓶轴。</strong> 这瓶饮料重约 3.90 N，斜面接触产生向下分力时，摩擦还要抵消额外载荷。8 次中有 7 次起步接触高度在 201.50–207.89 mm，高于瓶盖直壁中点 194.04 mm。另一次抓在瓶身上部。对每次滑脱从相同状态保持原升降目标，8 次仍滑脱，时刻差最多 6 ms。保持目标仍有残余运动，不能由此排除升降动力学的作用，也不能把中位数设成控制阈值。接触力、瓶轴真值只供离线复核。</p>
-<p>9 段恢复记录含上述滑脱和 1 次主动放手后倾倒。2 次重新提起原瓶，4 次换到同款，3 次停在搜索。训练导出要求成功声明与独立验收一致，且逐轮核对学生可见输入和回执。此批没有合格订单。543 份教师输入的图像张量和网格已做训练与推理模板对照，最长在线输入 9,928 tokens，预留 512 输出后最少剩 1,848。开启 thinking 后要重新核算上下文。</p>
+<p>9 段恢复记录含上述滑脱和 1 次主动放手后倾倒。2 次重新提起原瓶，4 次换到同款，3 次停在搜索。当时的训练导出要求成功声明与独立验收一致，且逐轮核对学生可见输入和回执。此批没有合格订单。543 份教师输入的图像张量和网格已做训练与推理模板对照，最长在线输入 9,928 tokens，预留 512 输出后最少剩 1,848。开启 thinking 后要重新核算上下文。</p>
+<section id="gap-study" class="evidence">
+<h4>夹爪还没张开，能否提前发现瓶子在滑？</h4>
+<p><strong>12 月 25 日离线复算。</strong> 在上述 63 次升降中，夹爪目标保持不变。以动作开始时的实测开度为基准，连续两次读数的缩小量都达到阈值时，记第二次采样为首次预警。每个动作最多计一次。动作结束仍有接触时，预警就计入该动作的误报。</p>
+<p>三档阈值都在 8 次滑脱前发出预警。差别在于其余 55 次动作中误报了几次、还剩多少反应时间。</p>
+<div class="table" tabindex="0"><table>
+<thead>
+<tr>
+<th scope="col">缩小量</th>
+<th scope="col" style="text-align: right;">误报</th>
+<th scope="col" style="text-align: right;">提前量中位数</th>
+<th scope="col" style="text-align: right;">最短提前量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 mm</td>
+<td style="text-align: right;">7/55</td>
+<td style="text-align: right;">1.89–1.94 秒</td>
+<td style="text-align: right;">192 ms</td>
+</tr>
+<tr>
+<td>2 mm</td>
+<td style="text-align: right;">4/55</td>
+<td style="text-align: right;">1.62–1.66 秒</td>
+<td style="text-align: right;">112 ms</td>
+</tr>
+<tr>
+<td>3 mm</td>
+<td style="text-align: right;">4/55</td>
+<td style="text-align: right;">1.31–1.35 秒</td>
+<td style="text-align: right;">44 ms</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>为什么优先复测 2 mm？</strong> 这批记录里，放宽到 1 mm 多报 3 次，收紧到 3 mm 没有减少误报，却缩短了反应时间。以 active 为例，第 57 轮夹距从 29.08 缩到 21.95 mm，本轮仍有接触，计作一次误报。下一轮升降时才滑脱。动作之间存在关联，这组结果只用于挑选待验证的信号。</p>
+<p><strong>复算口径。</strong> 按 <code>grip-metrics.json</code> 的路线、手臂、瓶号和时间区间，从 <code>grip/&lt;路线&gt;/</code> 的分段记录取 <code>poses</code> 第 17 列开度，按<a href="../examples/hei_rebot/restocking/odometry.py">电机换算口径</a>保留 0.01 mm。每 17 个 2 ms 物理步采样一次，间隔 34 ms。遍历 17 种起始偏移，按接触结束时间减去首次预警时间，各报中位数范围和所有偏移中的最小值。17 种偏移复用同一批动作。接触和身份真值只用于选样与事后判分。</p>
+<p><strong>尚未接入控制。</strong> 下一步在留出的瓶型、底盘运动和实测编码器噪声下复核，再比较有无提示时的持瓶到架率与整单放稳率。当前数据不能估算实际救回率。见<a href="#decisions">相机与落位方案</a>。</p>
+</section>
 <h3>速度与显存分别看什么</h3>
 <div class="table" tabindex="0"><table>
 <thead>
@@ -254,7 +674,7 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <p>终点相差 9.52 GiB，其中有 878 MiB 起点差。可扩展段仍是离线对照，默认启动配置保持原样。该实验没有测完整输出或订单吞吐。复测时要同时记录输入长度、活跃和保留显存，避免把所有增长归到 KV 或按每轮清缓存处理。</p>
 <h3>发布前验证</h3>
 <p>2026-12-24 从待提交的源码和测试建立独立副本，外部资产与驱动沿用本机配置。HEI 与 Qwen 服务定向测试 511 项通过，另测标准货架路径、场景与碰撞积分一致性 3 项通过。</p>
-<p><strong>已知失败。</strong> 另一次扩展运行在 <a href="../tests/examples/test_hei_restock_llm_on_cpu.py">test_revisited_insert_uses_latest_alignment_and_keeps_every_attempt</a> 首次插入断言处失败。测试取 <code>episode_seed=0</code>、<code>slot_y=0.13</code>，上层板默认高 0.92 m。首次 <code>insert</code> 未进入完成列表，后续故意偏移再纠正的断言未执行。<a href="../tests/examples/test_hei_restock_on_cpu.py">静态接触探针</a>独立确认同一配置的名义插入路径上左肘与上层板相交。该探针无法确定动态失败的唯一原因。保留原测试、货架几何和 14 mm 对准阈值。此前 1.20 m 高货架的脚本成绩不能替代该项。</p>
+<p id="arm-clearance"><strong>已知失败。</strong> 另一次扩展运行在 <a href="../tests/examples/test_hei_restock_llm_on_cpu.py">test_revisited_insert_uses_latest_alignment_and_keeps_every_attempt</a> 首次插入断言处失败。测试取 <code>episode_seed=0</code>、<code>slot_y=0.13</code>，上层板默认高 0.92 m。首次 <code>insert</code> 未进入完成列表，后续故意偏移再纠正的断言未执行。<a href="../tests/examples/test_hei_restock_on_cpu.py">静态接触探针</a>独立确认同一配置的名义插入路径上左肘与上层板相交。该探针无法确定动态失败的唯一原因。保留原测试、货架几何和 14 mm 对准阈值。此前 1.20 m 高货架的脚本成绩不能替代该项。</p>
 <p>扩展运行在发现失败后中止，记录 282 通过、6 跳过、1 失败。6 项缺少 Mitsuba 的测试已在带依赖的定向测试中通过。两次运行有重叠，不能累加。此次没有重新运行在线 Qwen、采集教师或训练权重。</p>
 <h3>复核入口</h3>
 <p>本机归档位于 <code>robotics/_assets/runs/</code>，以下路径相对该目录。仓库保留汇总与方法，模型权重、原始提示和执行日志不随代码发布。</p>
@@ -262,20 +682,16 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <li><code>hei-rgbd-grasps-1223-5gRYZgZF/</code> 中的 <code>compare.html</code> 与 <code>comparison.csv</code> 可复查逐姿态结果和空候选原因。</li>
 <li><code>hei-astra-sam31-20261223-1440/</code> 中的 <code>mode-review.json</code>、<code>fresh-review.json</code>、<code>grasp-use-final.json</code> 对应查询和代码。用 <code>closeout.json</code>、<code>accepted.json</code>、<code>grip-metrics.json</code>、<code>grip-origin.json</code> 分别查路线、验收、接触与落点。</li>
 <li><code>hei-awq-memory-1223-DeSzeZcJ/</code> 中的 <code>measured.txt</code>、<code>native-steps2/ladder.csv</code>、<code>expand-steps/ladder.csv</code> 对应显存测量。物理计时和一致性检查见<a href="hei_mujoco_contacts.md">碰撞报告</a>。</li>
-</ul></details>
-
-<blockquote>
-<p>标为 <code>_assets</code> 的实验文件与 <code>127.0.0.1</code> 页面依赖本地工作区。云端阅读可直接查阅<a href="#results">补货实验汇总</a>。</p>
-</blockquote>
-<p><strong>Qwen 已在仿真里自主找到正确的 Coke375，抓起、举高并带瓶转向。整单补货还没有通过验收。</strong> 目前最值得解决的是三个连续问题。换视角后怎样确认仍在看同一瓶？底盘运动后瓶子是否还跟着手？到了货架前，怎样看出哪里能放、手是否够得到？</p>
-<p><a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/REPORT.md">12 月 22 日的实验归档</a>有 29 个从头启动的回合，覆盖 21 个种子和 1,331 个有回执的 Cell。21 个回合被中断，8 个因异常结束，全部缺少终局声明，独立物理验收也没有通过。它们横跨多个代码版本和视觉配置，不能据此估计当前版本自然跑完的成功率。</p>
-<p><strong>当前分工。</strong> SAM 3.1 按商品描述直接分割单帧 RGB，并用自身分数排序。一个 Qwen 根据工单、三路 RGB、可查询的前置深度、电机读数和本回合记录写短程序。框架帮它对照命令、位移与开口，机器人执行实际可达的运动，模型看下一帧再决定。独立评分器核对商品、来源、放置位置与稳定性。观察、纠偏和结束仍由模型自己选择。</p>
-<p><strong>12 月 24 日复核。</strong> <a href="#results">补货实验报告</a>把几何、决策和物理结果分开。已知直立且瓶底可靠时保留 CAD。面对 12 个倾倒姿态，前置 RGB-D 将首选接触中点平均误差从 95.96 mm 降到 4.01 mm。Qwen 在固定的 18 个样例中都选对接口，实际得到 14 份非空结果。另一次较早的 Astra 接管共 8 条路线，没有通过整单验收。两组没有配对执行，尚不能判断提示更新对整单的影响。</p>
-<p><strong>阅读路径。</strong> <a href="#case">现场对照</a>解释失持先于张爪的证据，<a href="#policy">反馈链路</a>说明 Qwen 实际读到什么，<a href="#sim">空间测量</a>追踪一个候选怎样从 RGB 走到三维，<a href="#memory">记忆</a>区分视点、物体和手的历史，<a href="#data">训练</a>把这些失败转为可独立验证的课程。</p>
-<p>本文以单件补货为可复现的最小任务，设计范围延伸到巡检、复扫、记忆、训练与真机接口。<strong>现有</strong>指工作树中能定位的行为，<strong>实测</strong>注明实验条件，<strong>建议</strong>是待评审的工程选择。文中的目标接口、训练批次和验收指标没有改变当前运行方式。</p>
-
-<p></p>
-<h2 id="sources"><small>01</small>四个项目各解决哪个问题</h2>
+</ul>
+    </details>
+  </details>
+  <details id="media" class="fold" hidden>
+    <summary><h2>仿真回放与耗时<small>视频、逐轮画面和耗时拆解</small></h2></summary>
+  </details>
+  <details id="chapters" class="fold">
+    <summary><h2>完整技术架构<small>系统设计、仿真、记忆、训练和真机适配</small></h2></summary>
+    <details id="sources" class="fold sub">
+<summary><h3><small>01</small>四个项目各解决哪个问题</h3></summary>
 <p>工作区的<a href="summary_loopros_hei.html">四框架对比报告</a>集中分析了 LoopROS、PEAR、RPent 和 PyRUA-Lean。另三份材料给出本项目的约束。<a href="hei_task_loop.md">任务流程</a>区分入口和成功口径，<a href="hei_real_execution_review.md">真机审查</a>列出反馈、控制和库存缺口，<a href="hei_sim2real_rules.md">仿真规则</a>界定模型自主权。下表按这些材料及当前代码综合。LoopROS 按本地报告提炼方法，未独立复现其论文实验。</p>
 <div class="table" tabindex="0"><table>
 <thead>
@@ -295,9 +711,9 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 </tr>
 <tr>
 <td>RPent</td>
-<td>工具按能力注册，区分读写、取消和反馈投影。借鉴候选笔记与审核发布</td>
-<td><a href="../examples/hei_rebot/ari/dispatch.py">CellToolkit</a>、<a href="../examples/hei_rebot/memory.py">Experience</a></td>
-<td>当前没有接管整套上游 CodeSession 和机器人服务。长结果投影会丢信息，完整证据先保存</td>
+<td>工具按能力注册，区分读写、取消和反馈投影</td>
+<td><a href="../examples/hei_rebot/ari/dispatch.py">CellToolkit</a>、<a href="../examples/hei_rebot/restocking/decision.py">回执投影</a></td>
+<td>在线请求不加载跨回合审核笔记。长结果投影会丢信息，完整证据先保存</td>
 </tr>
 <tr>
 <td>PyRUA-Lean</td>
@@ -309,7 +725,7 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <td>PEAR</td>
 <td>组织多轮轨迹、同初态分组采样、从物理结果学习代码</td>
 <td><a href="../examples/hei_rebot/learning.py">HEI Torch 训练</a>、<a href="../pear/agent_loop/agent_loop.py">PEAR 多轮循环</a></td>
-<td>通用数值动作协议、桌面 GRPO、商超订单三个入口仍需对接。不能把现有训练命令当成商超训练结果</td>
+<td>HEI 可以训练库存程序或复验过的传感器订单。物理订单尚未接入分组更新</td>
 </tr>
 </tbody>
 </table></div>
@@ -340,10 +756,11 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 </tr>
 </tbody>
 </table></div>
-<p>商超的同权限教师和学生共用公开观测与工具语义。模型可以采纳或忽略历史经验，实际动作来自它本轮提交的 Cell。真机适配应复用相同的观测语义，设备侧还需要实现控制与时间同步。一次运行的记录分别用于运动诊断、订单验收和模型学习，三者的可读字段不同。</p>
+<p>在线物理补货只运行显式配置的 Qwen 传感器实验。模型根据当前测量和本单回执生成 Cell。历史 Astra 补货归档和特权脚本仅供离线复盘，独立评分不会写入模型请求。真机适配仍需实现设备控制与时间同步。</p>
 <p><strong>首版建议范围。</strong> 先用固定布局的 Coke375 验证整条链，保留不同底盘起点、左右区和货架干扰。不把这个结果推广到新箱位或其他瓶型。第二版才引入箱子平移与旋转、打乱装箱、其他 SKU 及几何族留出。首版就要提前隔离正式评估任务，不能先把全部可用场景都给教师或记忆库。</p>
-<p></p>
-<h2 id="case"><small>02</small>从找不到箱子到搬运中掉瓶</h2>
+</details>
+<details id="case" class="fold sub">
+<summary><h3><small>02</small>从找不到箱子到搬运中掉瓶</h3></summary>
 <h3>Cedar 为什么先掉瓶，下一轮才张爪</h3>
 <p><a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-cedar/episode/report.json">这笔工单</a>要求从地面箱取一瓶 375 mL 零度可乐，放到中央货架中层前半部右侧。下面把<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-cedar/episode/turns.json">模型代码与回执</a>和<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/cedar-touch-81.jsonl">离线接触复核</a>按物理时钟对齐。图像在决策<strong>之前</strong>拍摄，复核表以动作<strong>之后</strong>为准。第 31 轮的物理结果要到第 32 轮输入才可见。</p>
 <div class="trace" id="cedar">
@@ -497,9 +914,11 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <li><strong>把“问错工具”和“工具回答不了”分开。</strong> 找不到空间位置时，确认标签可用局部图，取得深度要靠前置相机，货源在画外需要新视点。让模型学会做选择。</li>
 <li><strong>检验判断能否随新证据改变。</strong> 先固定相同前缀，改变一个反馈字段，观察下一段代码是否改变。随后放开后续决策，核对同一件商品到底移动了多远，有没有到架、放稳。单步改口与整单成功分别记录。</li>
 </ol>
-<p></p>
-<h2 id="system"><small>03</small>总体架构与数据流</h2>
-<p>每笔订单有两个相互关联的循环。在线循环用前一条动作的结果更新下一轮观测。离线循环用独立复核结果选择值得训练的片段。图中实线表示现有单件链路，虚线表示待连接的训练或业务接口。</p>
+</details>
+<details id="system" class="fold sub">
+<summary><h3><small>03</small>总体架构与数据流</h3></summary>
+<p><strong>建议先统一工单，允许执行方替换。</strong> 同一条缺口记录应能交给店员、固定工位或移动 HEI。三者共用门店、货架、SKU、数量、前后证据与结果，机器人再附上版本、工具调用和电机回执。这样能在相同订单上比较人工与自动化，也能在更换模型后复用验收记录。当前<a href="hei_real_execution_review.md">两个入口的差异</a>仍需对接。</p>
+<p>每笔订单有两个相互关联的循环。在线循环用前一条动作的结果更新下一轮观测。离线循环用独立复核结果选择值得训练的片段。实线表示已接入的模块，其中<a href="#nav-results">导航只在空载仿真中验证</a>。虚线表示拟接入的训练或业务接口。</p>
 <div class="diagram">
 <div class="flowhead">执行时 · 现有单件主线</div>
 <div class="flow">
@@ -517,6 +936,14 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <a href="#explore"><b>模型选点</b><span>选择手臂 · 组合动作</span></a>
 </div>
 <div class="bound">腕部只有 RGB。测量不替模型确认规格、持瓶或空位。</div><br/>
+<div class="flowhead">空载导航 · 同一模拟商超过道</div>
+<div class="flow">
+<a href="#nav-measures"><b>前置 RGB-D 定位</b><span>匹配测绘图 · 估计起点</span></a><i>→</i>
+<a href="#nav-results"><b>Qwen 选停车点</b><span>按货架分区和退距计算</span></a><i>→</i>
+<a href="#nav2-integration"><b>Nav2 + MPPI Omni</b><span>规划路线 · HEI 底盘执行</span></a><i>→</i>
+<a href="#nav-results"><b>复核与换站</b><span>回执与新图 · 失败后重选</span></a>
+</div>
+<div class="bound">PEAR 三层地图分别记录固定环境、实时障碍和货架信息。<a href="hei_map.html#nav2">查看导航图 ↗</a> · <a href="#nav-results">8 个回合的判定 ↗</a></div><br/>
 <div class="flowhead">离线 · 建议的学习与发布流程</div>
 <div class="flow learn">
 <a href="#evaluation"><b>独立评分</b><span>真实放稳 · 模型声明</span></a><i>→</i>
@@ -532,6 +959,7 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
            │       Qwen → JSON → Cells → Bridge → 调用账本
            │                              ├─ 读 → 陈列区 / 只读历史
            │                              ├─ 量 → 单帧候选 / 前置深度 / CAD
+           │                              ├─ 导航 → 目标站位 → Nav2 / MPPI Omni → HEI 底盘
            │                              └─ 动 → IK / 底盘 / 升降 / 夹爪
            │                                            ↓
            └─────────────── HEI + MuJoCo ←───────── 有限力执行
@@ -544,7 +972,7 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <h3>一轮内的时间顺序</h3>
 <ol>
 <li><a href="../examples/hei_rebot/agent.py">Agent.request</a>在观测时刻取三路画面和电机状态，按相机保存快照。<code>EpisodeContext</code> 更新观测摘要，按条件补一段图后测量说明。此前的模型假设可以被新测量推翻。</li>
-<li><a href="../examples/hei_rebot/restocking/online.py">interact</a>先归档请求再调用模型。默认物理暂停。启用 <code>--inference-physics</code> 时，等待折算为保持上次目标的物理步，账本另记 <code>inference_wait</code>。已经交给模型的图仍对应曝光时刻。</li>
+<li><a href="../examples/hei_rebot/restocking/online.py">interact</a>先归档请求再调用模型。默认物理暂停。启用 <code>--inference-physics</code> 时，模型等待折算为物理步，双臂、夹爪与升降保持原目标，底盘请求零速度，账本另记 <code>inference_wait</code>。已经交给模型的图仍对应曝光时刻。</li>
 <li><a href="../examples/hei_rebot/cells.py">Cells</a>串行解释代码。<a href="../examples/hei_rebot/backend.py">Bridge</a>按能力调用测量、只读查询或运动。相机相关工具绑定曝光帧，运动有实际步进后缓存失效。一个 Cell 可以完成多次调用，模型要审视动作后的图像时必须交还控制。</li>
 <li>每条运动产生回执，每个积分步更新独立评分。<code>record</code> 将代码、异常、搜索与闭爪事件纳入下一轮。<code>finish</code> 登记声明，异常退出则保留中止原因和最后的评分窗口。物理真值不写回 Qwen 提示。</li>
 </ol>
@@ -590,10 +1018,11 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 </tr>
 </tbody>
 </table></div>
-<p><strong>当前三条路径要分账。</strong> <a href="../examples/hei_rebot/stock_program.py">库存解释器</a>根据保存的视图登记逻辑转移，最多三轮。其 <code>pick/place</code> 不推动商品。<a href="../examples/hei_rebot/run.py">桌面入口</a>使用方块、左右手和固定底盘，可测试学习代码。<a href="../examples/hei_rebot/restock.py">商超入口</a>才使用同一物理场景内持续变化的订单、箱源商品和货架。三者可以共用代码语法，标签空间、回合终止和分母各自独立。</p>
+<p><strong>库存程序与物理补货分开评测。</strong> <a href="../examples/hei_rebot/stock_program.py">库存解释器</a>根据公开题面和三路 RGB 登记逻辑转移，最多三轮。<code>pick/place</code> 不推动商品。<a href="../examples/hei_rebot/restock.py">商超入口</a>在同一物理场景内执行动作，按商品、货位和末窗稳定性验收。在线运行必须同时提供 <code>--sensor-survey</code> 和 <code>--navigation-config</code>。保存的 Cell 和脚本对照可离线执行。</p>
 <p><strong>建议的接线方式。</strong> 先复用 <a href="../examples/hei_rebot/restocking/online.py">interact</a> 已有的 <code>policy(body) → code</code> 边界，把模型创建从商超运行器中拆成可注入的采样器。评测和 RL 都经同一个 Agent 与 OrderScore。等单机奖励、回放和 token 对齐通过，再把每个模拟实例交给 PEAR worker，避免同时维护两套补货循环。</p>
-<p></p>
-<h2 id="policy"><small>04</small>Qwen 收到什么，写什么，如何知道是否做对</h2>
+</details>
+<details id="policy" class="fold sub">
+<summary><h3><small>04</small>Qwen 收到什么，写什么，如何知道是否做对</h3></summary>
 <h3>请求、输出与工具</h3>
 <p>学生默认连接 <a href="../examples/hei_rebot/student.py">Qwen3.8-27B-AWQ-INT4</a>，本机 HTTP 5599、W4A16、3 GiB KV Cache、MTP-3、thinking 关闭。<code>Agent.request</code> 默认设置 512 个输出 token。服务端与补货端同时加 <code>--thinking</code> 才启用 low 档。<a href="../examples/so_arm/serve_qwen_mtp.py">本地服务</a>先生成思考前缀，再带同一批图做约束解码。总输出上限 5,120，思考最多 4,607，留一个结束符和至少 512 个最终答复 token。<code>thinking_end=budget</code> 表示由服务补分隔符，<code>model</code> 表示模型主动结束。只有完整停止的 JSON 能进入解释器。建议按<a href="../examples/so_arm/QWEN_MTP.md">服务说明</a>给 low 档 12,288 上下文，完整预留输出后输入可占 7,168 tokens。</p>
 <p><a href="../examples/hei_rebot/agent.py">请求构造</a>顺序是 system 工具说明 → user 公开 JSON → 带相机名的 front、left_wrist、right_wrist 三张 RGB → 可选的一张 <code>focus</code> → 可选的一段测量说明。前置深度用于按需查询，未作为第四张深度图送入 Qwen。下面只节选工单与最终输出。</p>
@@ -601,8 +1030,8 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 </code></pre>
 <pre><code class="language-json">{"code":"plan = robo.get_planogram()\nhints = robo.find_object(query='Coke375', camera='front')"}
 </code></pre>
-<p>公开 JSON 含 <code>task</code>、<code>robot.{ticks,names,measured,target}</code>、<code>prior</code>、<code>episode_context</code>、<code>sensors</code>、<code>depth_sources</code> 和空的 <code>reviewed_notes</code>。18 个通道依序为右臂六关节及夹爪、左臂六关节及夹爪、底盘三速度、升降高度。工单中的 210.5 mm 瓶高、59 mm 最大直径来自<a href="../examples/hei_rebot/restocking/order.py">公开目录与轮廓</a>。示例中的 32 mm 是特定抓位宽度，三个量各有用途。</p>
-<p><a href="../examples/hei_rebot/backend.py">StudentControls</a>隔离仿真实例编号、目标点、真实接触、支撑、底盘绝对状态和评分。模型仍能通过理想标定取得表面世界坐标和手部位置估计。<strong>真值隔离与真实传感器误差是两项独立要求。</strong> 比较仿真和真机时必须单独量化深度、外参和里程计误差。</p>
+<p>公开 JSON 含 <code>task</code>、<code>robot.{ticks,names,measured,target}</code>、<code>prior</code>、<code>episode_context</code>、<code>sensors</code> 和 <code>depth_sources</code>。18 个通道依序为右臂六关节及夹爪、左臂六关节及夹爪、底盘三速度、升降高度。工单中的 210.5 mm 瓶高、59 mm 最大直径来自<a href="../examples/hei_rebot/restocking/order.py">公开目录与轮廓</a>。示例中的 32 mm 是特定抓位宽度，三个量各有用途。</p>
+<p><a href="../examples/hei_rebot/navigation/_mapped.py">传感器接口</a>用前置 RGB-D 配准、轮速里程、升降与关节标定，把底盘、手臂和前置测量统一到测绘地图。工具名里的 <code>world</code> 指这张地图。模型能读到估计位姿与目标跟踪误差，不能读取仿真世界位姿或速度、实例编号、目标真值、接触、支撑和评分。真实部署仍需单独验证深度质量、手眼标定、编码器同步与打滑误差。</p>
 <div class="table" tabindex="0"><table>
 <thead>
 <tr>
@@ -628,14 +1057,24 @@ footer{border-top:1px solid var(--line);margin:48px 0 0;padding:22px 0;color:var
 <td>返回最多三项。查询名、拟合瓶轴、像素表面和抓取目标是不同字段</td>
 </tr>
 <tr>
-<td><code>propose_grasps</code>、<code>recall</code></td>
-<td>前者用 CAD 或前置 RGB-D 生成抓取候选，后者按需查真实历史轨迹</td>
-<td>抓取几何以当前候选原始输出为准。两者均不移动机器人，历史轨迹不会自动执行</td>
+<td><code>propose_grasps</code></td>
+<td>用 CAD 或前置 RGB-D 生成抓取候选</td>
+<td>动作引用原提案中的接触中心、目标和姿态。提案不触发运动</td>
+</tr>
+<tr>
+<td><code>recall</code></td>
+<td>在线未挂载历史库，返回 <code>None</code></td>
+<td>旧轨迹只供离线复盘，不会填入默认动作</td>
+</tr>
+<tr>
+<td><code>navigate</code></td>
+<td>请求底盘中心在地图中的绝对 X、Y 与偏航</td>
+<td>货架前沿只是参考。停车退距和换站都由模型选择</td>
 </tr>
 <tr>
 <td><code>move_base</code>、<code>set_lift</code></td>
-<td>世界系平移与偏航增量，升降绝对高度</td>
-<td>米、弧度和毫米要区分。底盘在障碍前可能走不满</td>
+<td>地图系平移与偏航增量，升降绝对高度</td>
+<td>精调前后用前置 RGB-D 双向配准校正轮速里程。通过 <code>sensors.last_fine_motion</code> 核对测量来源，车轮可能打滑</td>
 </tr>
 <tr>
 <td><code>move_pose</code>、<code>move_delta</code>、<code>home</code>、<code>set_gripper</code></td>
@@ -690,9 +1129,14 @@ if options is not None and options["count"] &gt; 0:
 </thead>
 <tbody>
 <tr>
+<td><a href="../examples/hei_rebot/navigation/session.py">导航回执</a></td>
+<td>地图目标、估计位姿、误差、状态、原因和停车标记。偏航取最短角差</td>
+<td>到站后仍须复测工作空间和手部状态。不能据此确定手臂可达或瓶子仍在手里</td>
+</tr>
+<tr>
 <td><a href="../examples/hei_rebot/backend.py">运动回执</a> <code>tracking</code></td>
-<td>请求、实测、请求减实测。底盘积分世界系速度，单位 m、m、rad。升降比较编码器增量，单位 mm。手臂比较六关节及夹爪七路角增量，单独夹爪只比较一路，单位 rad</td>
-<td>未走满、角度误差和真实碰撞来源需要区别。缺测保留空值</td>
+<td>请求、实测、请求减实测。底盘精调分别给出轮速与视觉估计，单位 m、m、rad。双向配准通过时采用视觉结果。升降比较编码器增量，单位 mm。手臂比较六关节及夹爪七路角增量，单独夹爪只比较一路，单位 rad</td>
+<td>未走满、角度误差和真实碰撞来源需要区别。缺测时不得使用仿真世界状态补值</td>
 </tr>
 <tr>
 <td><a href="../examples/hei_rebot/robot/arm_fk.py">双臂正运动学</a> <code>sensors.arm_fk</code></td>
@@ -712,16 +1156,18 @@ if options is not None and options["count"] &gt; 0:
 </tbody>
 </table></div>
 <p><a href="../examples/hei_rebot/restocking/context.py">图后测量说明</a>先按测量条件生成，再在能确认赋值来源时附上上轮保存的候选表达式。提示中的 <code>prior</code> 和 <code>episode_context</code> 不会自动成为 Cell 变量。符合条件的<strong>零开口</strong>最优先，其次是<strong>从闭合基准首次向上试提</strong>，再看<strong>最近底盘运动</strong>，最后是<strong>像素、支撑面与候选高度对照</strong>。比如底盘受阻且手仍有开口时，对比最近六轮中至多三次行程，并列出手的开口变化、净位移和订货瓶高，提醒检查横扫空间。无适用证据就不追加。文字会影响模型选择，因此要记录版本并做单独对照。框架不生成 <code>holding=true</code>，也不强制升降、松爪或重抓。</p>
-<p></p>
-<h2 id="sim"><small>05</small>仿真环境怎样搭，哪些差异会影响学习</h2>
+</details>
+<details id="sim" class="fold sub">
+<summary><h3><small>05</small>仿真环境怎样搭，哪些差异会影响学习</h3></summary>
+<p><strong>仿真预算按决策价值分配。</strong> 建议先用实拍找出会改变选品或抓法的差异，例如反光让容量不可读、箱沿挡住预抓位置。用同一相机位比较光栅与路径追踪的选品和选点，再决定哪些样本值得高成本渲染。若实拍标签已经能辨认，瓶子却在转向时掉落，应优先复测摩擦、指尖接触和带载轨迹。</p>
 <h3>从实体到可重复的场景</h3>
 <ol>
 <li><strong>机器人模型。</strong> 按<a href="../examples/hei_rebot/README.md#reproduce">环境准备</a>安装 Python 3.11、MuJoCo 3.5.0，提供并列的 HEI、RPent、PyRUA-Lean 源码和 <code>_assets/RetailMJCF 2</code>。由 <a href="../examples/hei_rebot/scenes/retail.py">场景构造器</a>引入 HEI 关节、相机、夹爪指垫及碰撞几何。商超底盘使用平面三自由度，本体有重力补偿，接触掩码不能覆盖全部真机自碰。仿真以实体开源模型为起点。</li>
 <li><strong>商超与货源。</strong> <a href="../examples/hei_rebot/restocking/station.py">RestockStation</a>默认构建 <code>supermarket, mobile=True, retail_pet=True</code>。货架、柱、层板、箱壁、价签以及密集重复包装构成视野和运动干扰。货架商品可因接触运动。<a href="../examples/hei_rebot/scenes/retail_mjcf.py">RetailMJCF 导入</a>按 SKU 共享网格、纹理，实例有独立自由关节、惯性和碰撞体。箱内 3 × 4 放 11 个 SKU，Coke375 有两瓶。旧巡检场景的 30 件纸箱另计。</li>
 <li><strong>商品参数。</strong> 以<a href="../../_assets/RetailMJCF%202/catalog.csv">目录</a>的 SKU、shape、尺寸和估计质量为准。Coke375 高 210.5 mm、估计 398 g，不能套用旧 520 g 可乐的抓位。视觉材质、接触包络、惯性分别验收。<a href="../examples/hei_rebot/rules.md">SKU 规则</a>规定液体颜色和透明度。几何相同的不同口味适合作为“看标签”和“会抓取”两种泛化的对照。</li>
 <li><strong>初态。</strong> 场景种子控制陈列等场景变化，回合种子控制底盘、订单半区、诊断商品和部分扰动。默认上层板 0.92 m。底盘开局 X ∈ [−300, −50] mm，Y ∈ [−75, 275] mm，朝向固定。中层前排左右区由 <a href="../examples/hei_rebot/restocking/order.py">planogram</a> 另行抽取。<code>--slot-y-mm</code> 只改指定点对照。箱内摆放顺序固定，更换种子不等于打乱混箱。</li>
-<li><strong>感知。</strong> <a href="../examples/hei_rebot/perception/spatial.py">三相机采集</a>让模型看 RGB，按需测量。前置相机有对齐的 MuJoCo 光轴深度与理想相机位姿，腕部为普通 RGB。默认不运行 DA3。模拟位置可用不代表实机已经完成定位与标定。</li>
-<li><strong>控制与评价。</strong> 每个运动经 <a href="../examples/hei_rebot/restocking/motion.py">preflight 与 run_motion</a> 处理，每一物理步经 <code>observed_step</code> 更新状态和订单窗口。直接调用底层 <code>_step</code> 会漏评。保持自由物体动力学，禁用抓取辅助、外力吸附与写回物体轨迹。参考示范仅能产生机器人目标。</li>
+<li><strong>感知。</strong> <a href="../examples/hei_rebot/perception/spatial.py">三相机采集</a>保留前置及双腕 RGB，前置另有对齐的模拟光轴深度。在线用测绘地图和标定计算相机位姿。未接入 DA3 预测深度。实机需要加装、标定 RGB-D 并验证时间同步，见<a href="#depth-choice">相机选型对照</a>。</li>
+<li><strong>控制与评价。</strong> <a href="../examples/hei_rebot/navigation/_mapped.py">传感器接口</a>将精调位移请求换算为机身速度，将手臂姿态请求求解为关节目标。导航由 Nav2 和 MPPI 执行。每个物理步经 <a href="../examples/hei_rebot/restocking/motion.py">observed_step</a> 更新里程和独立订单窗口。保持自由物体动力学，禁用抓取辅助、外力吸附与写回物体轨迹。</li>
 </ol>
 <h3>开局可观测性是一项环境属性</h3>
 <p><strong>12 月 20 日的几何复核。</strong> 用当时源码重新构建 scene 0，保持初始关节、朝向、箱位和相机安装不变，检查默认底盘起点矩形的四个角。对相机系点 <code>(x,y,z)</code>，下边界的内侧条件为 <code>240z − f·y ≥ 0</code>，其中 <code>f = 240 / tan(fovy/2)</code>。底盘只平移时，这个量对平移是线性的。对每个几何包围盒顶点和四个起点取最大值，若仍小于零，则整个矩形内都越界。</p>
@@ -835,15 +1281,15 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 <tr>
 <td>底盘与总线</td>
-<td>有限力伺服与目标限幅</td>
-<td><code>wheels</code> 模拟四轮滑移，<code>bus</code> 以 30 Hz 采样，5–11 ms 延迟按物理步取整</td>
-<td>请求、送达、实测、偏航误差与受阻，不能由 <code>moved</code> 推断到达</td>
+<td>传感器实验启用 <code>wheels</code> 与 <code>bus</code>。四轮允许滑移，过总线的控制信号以 30 Hz 采样，5–11 ms 延迟按物理步取整</td>
+<td>离线对照可单列不同动力学配置</td>
+<td>请求、送达、轮速积分、偏航误差与受阻，不能由 <code>moved</code> 推断到达</td>
 </tr>
 <tr>
 <td>随机化</td>
 <td>标称装配与光照</td>
 <td><code>randomize</code> 联合改变质量/惯量 ±5%、滑动摩擦 ±20%、相机 ±3 mm / ±1°、灯光 ±20%、标签 ±8%</td>
-<td>投影同步更新外参，未模拟错误标定。要度量单因素影响需另拆开关</td>
+<td>在线估计使用标称 URDF。分别核对成像扰动与测量偏差，不向模型传递扰动真值</td>
 </tr>
 <tr>
 <td>推理时钟</td>
@@ -855,11 +1301,13 @@ if options is not None and options["count"] &gt; 0:
 </table></div>
 <p><a href="../../_assets/runs/hei-gpu-1219/README.md">GPU 渲染记录</a>中，同一缓存模型、前置深度扰动、三视图 8 spp，RTX 4090 D 上，三个不同热帧的中位数为光栅化 0.386 s、GPU 路径追踪 1.883 s、CPU 路径追踪加 GPU 降噪 27.809 s。GPU 首帧约 11.59 s。GPU 路径还有跨帧缓存和视觉网格简化，14.8 倍是整条渲染实现的比较。未包含 Qwen、物理、训练反传或模型初载。按 100 次热观测估算，仅 GPU 渲染就约 188 秒，不能用它推算完整每小时训练回合数。</p>
 <p><strong>动力学耗时。</strong> <a href="hei_mujoco_contacts.md">碰撞与求解对照</a>在相同的 1,600 步控制上测到 9.83 → 6.80 ms/步。保留全部 2,893 件陈列商品和每只箱内瓶的 32 个凸包，未加入抓取辅助。2 ms 的物理步仍需约 3.4 倍墙钟时间。此处不含渲染和模型调用。</p>
-<p><strong>建议的两档采集。</strong> 在显式光栅化模式快速筛选几何、碰撞及恢复分支，保留后端标签。在默认 GPU 模式重新让模型闭环执行入选任务，校验包装、反光、候选顺序与动作变化。重要留出集使用默认部署观测。不能把低成本回合换几张高质量图片后沿用原动作标签。显式单加 <code>--simulate mitsuba</code> 会得到未降噪输出，保持默认即可。特权路径另走 <code>sim.rgb</code>，比较教师时也要控制图像差异。</p>
+<p><strong>建议的两档采集。</strong> 在显式光栅化模式快速筛选几何、碰撞及恢复分支，保留后端标签。在默认 GPU 模式重新让模型闭环执行入选任务，校验包装、反光、候选顺序与动作变化。重要留出集使用默认部署观测。不能把低成本回合换几张高质量图片后沿用原动作标签。显式单加 <code>--simulate mitsuba</code> 会得到未降噪输出，保持默认即可。历史特权实验还存在图像差异，不能与传感器闭环混合计分。</p>
 <h3>控制器标定从哪开始</h3>
 <p><a href="../examples/hei_rebot/robot/driver.py">驱动</a>限制轮速 9 rad/s、轮加速度 8 rad/s²、升降 −700 到 0 mm，导程 10 mm/转、18 rad/s 对应理想上限约 28.65 mm/s。双臂各六轴有独立限速。<a href="../examples/hei_rebot/robot/gripper.py">DM4310</a>通过输出侧角度、传动半径与电流上限近似夹持力。当前参数是仿真假设。优先测相电流、输出力矩、单垫受力和开口，按<a href="../examples/hei_rebot/robot/calibration.py">标定入口</a>拟合并在未参与拟合的电流与载荷上检查。再测底盘受阻、升降滞后、夹持等待滑移和手眼误差。保留实测与仿真时序差异，避免用调高摩擦掩盖跟踪问题。</p>
-<p></p>
-<h2 id="memory"><small>06</small>记忆怎样支持决策</h2>
+</details>
+<details id="memory" class="fold sub">
+<summary><h3><small>06</small>记忆怎样支持决策</h3></summary>
+<p><strong>零售记忆要有不同的有效期。</strong> 同一张图里，包装尺寸可能跨店复用，货架朝向只适用于本次布置，而一个空位可能在下一位顾客经过时消失。建议分别按包装版本、店内布局版本和观测时刻保存。客户原图、可跨店使用的几何参数与训练样本分别核对使用权限。</p>
 <h3>当前保留的信息</h3>
 <div class="table" tabindex="0"><table>
 <thead>
@@ -886,25 +1334,25 @@ if options is not None and options["count"] &gt; 0:
 <tr>
 <td>最近六轮及已知计划</td>
 <td><a href="../examples/hei_rebot/restocking/context.py">EpisodeContext</a></td>
-<td>每轮摘录至多 100 字符代码，异常和最后三次调用各至多 160 字符，包括像素测量值和运动对照。首次查到后持续保存陈列区</td>
-<td><code>unchanged_observations</code> 要求电机实测值和目标值完全一致。三路 RGB 分别与本段首帧比较，每路最多 0.2% 的像素变化，每通道最多相差 2 个色阶。<code>turns_without_motion_call</code> 遇到失败的运动请求也会清零</td>
+<td>每轮摘录代码、异常与最近三次调用，含像素测量和运动对照。额外保留最后一份抓取提案的各候选接触中心与宽度。首次查到后持续保存陈列区</td>
+<td><code>unchanged_observations</code> 要求电机目标值相同，实测值只允许 1.0 处一个浮点步长的舍入差（约 2.22×10⁻¹⁶，各通道原单位）。三路 RGB 分别与本段首帧比较，每路最多 0.2% 的像素变化，每通道最多相差 2 个色阶。<code>turns_without_motion_call</code> 遇到失败的运动请求也会清零</td>
 </tr>
 <tr>
 <td>探索视点</td>
 <td><code>sensors</code>、<code>exploration.views</code>、<code>last_search</code></td>
-<td>按相对底盘 XY 各 5 cm、偏航 15°、升降 50 mm 分组。内部至多 64 组，公开最近六个视点、观察次数与同视点最近查询</td>
-<td><code>unseen_bearings_deg</code> 以 45° 间隔检查同一位置和高度的水平视场覆盖。不能推断遮挡，也不记录所有腕姿</td>
+<td>按地图中的底盘 XY 各 5 cm、偏航 15°、升降 50 mm 分组。内部至多 64 组，公开最近六个视点、观察次数与同视点最近查询</td>
+<td><code>unseen_bearings_deg</code> 以 45° 间隔检查同一位置和高度的水平视场覆盖。以有标定的前视光轴为中心估计覆盖，光轴竖直时方位未知。每组保留各次覆盖的方向，显示最近底盘姿态。不能推断遮挡，也不记录所有腕姿</td>
 </tr>
 <tr>
 <td>本单近期商品</td>
 <td><code>exploration.findings</code></td>
-<td>最近六条发现，含来源相机、查询、原图像素、拍摄帧、观察方向和可用的瓶盖线索、底高假设。三维按 5 cm 量化位置区分，二维按候选序号区分</td>
+<td>最近六条发现，含来源相机、查询、原图像素、拍摄帧、观察方向和可用的瓶盖线索、底高假设。同帧三维候选各自保留。不同帧只替换同相机、同查询、同支撑提示下最近且相距小于 10 mm 的记录。二维按候选序号区分</td>
 <td>保留了不同位置的同款线索。瓶子移动后可能成为两条记录，邻瓶也可能被合并。没有持续实例 ID</td>
 </tr>
 <tr>
 <td>本单双手</td>
 <td><code>last_reach_mm</code>、<code>since_close_mm</code>、<code>proposal_before_close</code></td>
-<td>保留最近一次有效平移的误差，按手记录闭合时开口、当前开口和指垫净位移。最近提案只有一项且存在宽度时才保留参考宽度</td>
+<td>保留最近一次有效平移的误差，按手记录闭合时开口、当前开口和指垫净位移。唯一匹配实际夹持指令时保留候选编号和标称宽度，单项未匹配时只保留提案参考</td>
 <td>记录的是机器人的运动和过去的提案，模型可能抓中了另一件商品</td>
 </tr>
 <tr>
@@ -914,20 +1362,20 @@ if options is not None and options["count"] &gt; 0:
 <td>可能保留已经过期的判断。第 31 轮的“仍持瓶”在下一轮就需要复查</td>
 </tr>
 <tr>
-<td>跨回合实测</td>
+<td>旧轨迹复盘</td>
 <td><a href="../examples/hei_rebot/restocking/history.py">recall</a></td>
-<td><code>--history</code> 指定的一份归档，同 SKU、对应阶段、可选手臂的最近实测，返回 2–5 个关键帧和历史回合成败</td>
-<td>现有轨迹只支持左臂。无结果为 <code>None</code>，损坏档案报错。学生原语记录通常是 <code>move_arm</code>，不自动标为 <code>insert</code></td>
+<td>离线 <code>--history</code> 可按 SKU、阶段和手臂查指定归档，返回实测关键帧和历史结果</td>
+<td>传感器实验不接受历史库。在线调用返回 <code>None</code>，没有默认动作</td>
 </tr>
 <tr>
-<td>对照与审核</td>
-<td>RPent 笔记、脚本数值记忆、STT 参考段</td>
-<td>其他入口的人工笔记，脚本复验过的局部修正，特权轨迹</td>
-<td>当前订单学生的笔记字段为空。脚本的 <code>--memory</code> 对照与学生的只读历史不能混算</td>
+<td>离线对照</td>
+<td>脚本数值记忆、STT 参考段</td>
+<td>脚本对照复验过的修正、历史参考轨迹</td>
+<td><code>--demo</code>、<code>--memory</code> 和 <code>--develop</code> 不能与传感器实验合用</td>
 </tr>
 </tbody>
 </table></div>
-<p><strong>闭合基准怎样更新。</strong> 一次已执行的闭爪动作结束后，以该 Cell 后第一份有标定的同步观测建立基准。若同一轮先闭合再抬升，基准取抬升后的手位，无法还原先前试提过程。首次观测缺标定时不事后猜测。重复闭合不重置，执行开爪后清除对应手记录。为了让策略学会观察试提，示范应在闭合和试提之间至少保留一次观测。</p>
+<p><strong>闭合基准怎样更新。</strong> 在线 <a href="../examples/hei_rebot/backend.py">运动回执</a>在闭爪时用 <code>close_sample</code> 记录采样时刻、编码器开口和指垫中心位置。同一 Cell 随后抬升也能保留闭爪基准。重复闭合不重置，执行开爪后清除对应手记录。判断物体是否随手移动还需结合新画面。</p>
 <p><strong>现有记忆能回答什么。</strong> <a href="hei_task_loop.md#如何判断是否真的移动看过哪些地方">本回合记录</a>能回答“刚从哪个方向看过”“上次那瓶在哪里”“闭爪后手抬了多高”。它还不能回答“眼前一定是先前那瓶吗”“瓶子还能否跟手移动”“空位在换角度后是否仍有效”。现有计数供模型参考，不会自动触发动作或终止。Cedar、Willow 没有传 <code>--history</code>，不能据此评价跨回合经验。</p>
 <h3>建议新增的空间记忆</h3>
 <p>把<strong>商品、手、货架</strong>分别记录，用带时间的观测关联它们。一次新测量可以推翻旧假设。保留旧值、来源和冲突原因，允许同一件物体有多种解释。先在历史回放上检验，不新增运动命令。</p>
@@ -959,7 +1407,7 @@ if options is not None and options["count"] &gt; 0:
 </table></div>
 <p><strong>失效例子。</strong> 如果模型认为持瓶，但新帧的指间开口已为零，旧的“持瓶”仍可查阅，同时标注本次测量与之冲突。模型可以重新看腕图、换视点或重新找货。不要把离线判断写成在线的抓取结论，或按记忆直接替它重放动作。</p>
 <h3>从单份历史走到多份经验</h3>
-<p><strong>建议新增流程。</strong> 先保留 <code>recall</code> 的主动查询方式。扩展前补齐双臂实测、速度和时间戳，区分请求、下发和实际运动。将同一回合按可观察事件切片，既保留成功，也保留失败和被纠正的尝试。每个片段保存下列内容。</p>
+<p><strong>建议新增流程。</strong> 未来若恢复跨回合检索，先建立仅含真机可得信号的独立数据集，补齐双臂实测、速度和时间戳，区分请求、下发和实际运动。将同一回合按可观察事件切片，既保留成功，也保留失败和被纠正的尝试。每个片段保存下列内容。</p>
 <div class="table" tabindex="0"><table>
 <thead>
 <tr>
@@ -982,15 +1430,16 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 <tr>
 <td>结果和适用性</td>
-<td>整单是否成功、局部证据、反例、复验场景、设备版本、过期原因。特权标签在离线侧保存，公开投影过滤当前任务真值</td>
+<td>整单是否成功、局部证据、反例、复验场景、设备版本、过期原因。独立结果与特权标签只在离线侧保存，不能写入模型、检索或训练输入</td>
 </tr>
 </tbody>
 </table></div>
 <p><strong>发布与失效。</strong> 原始记录只追加。在训练池提出候选，用池内独立初态复验，对应条件不符或反向偏差下复现失败就降级。评测前冻结只读索引，测试集完整隔离。单次命中不改下一条命令。先用精确键与小规模排序验证收益，出现同义症状和跨 SKU 数据量需求后再评估向量检索。</p>
-<p><strong>如何借鉴 LoopROS 的局部坐标。</strong> 对示范时的锚点 F、指垫中心 E 和世界 W，保存 <code>T_FE = inverse(T_WF_demo) × T_WE_demo</code>。在新场景重新估计锚点后，参考位姿为 <code>T_WF_live × T_FE</code>。出箱阶段锚在纸箱，进架阶段锚在货架，不能把箱子偏移叠到货位上。当前 STT 对应四个特权搬运段。给学生的历史仍是实测参考，若需几何建议，必须由现场可测数据重新计算，测试包含旋转、方向相反、抓法改变和误差失效。</p>
+<p><strong>如何借鉴 LoopROS 的局部坐标。</strong> 对示范时的锚点 F、指垫中心 E 和测绘地图 W，保存 <code>T_FE = inverse(T_WF_demo) × T_WE_demo</code>。在新场景重新估计锚点后，参考位姿为 <code>T_WF_live × T_FE</code>。出箱阶段锚在纸箱，进架阶段锚在货架，不能把箱子偏移叠到货位上。已有 STT 只供离线对照。若需几何建议，必须由现场可测数据重新计算，测试包含旋转、方向相反、抓法改变和误差失效。</p>
 <p><strong>何时值得写入权重。</strong> 货架位置与最近空位留在本回合，单台设备的标定曲线归驱动配置，反复验证过的观察与纠错方法进入 SFT 候选。旧脚本在固定偏差的六对货位上减少了进架误差，严格放稳从 0/6 到 1/6。这个对照支持分开测定位和放稳，不能用作学生记忆提升的证据。</p>
-<p></p>
-<h2 id="explore"><small>07</small>模型如何探索、试错和恢复</h2>
+</details>
+<details id="explore" class="fold sub">
+<summary><h3><small>07</small>模型如何探索、试错和恢复</h3></summary>
 <p>探索至少有三种目标。在现场，模型试图取得缺失信息并完成这单。在训练环境，采样器比较同一状态下不同决策的后果。在研发阶段，团队用固定任务比较模型、输入和记忆方案。三种探索用不同预算与评分，避免把离线多次尝试的最好结果计成现场一次成功。</p>
 <h3>7.1 现场探索由一个模型决定</h3>
 <p><strong>建议学会的行为，均非强制顺序。</strong> 将每次决策理解为“证据能支持哪些动作，哪一次观察可能改变选择”。在训练数据里用前后帧、命令和结果表达，维持单字段代码输出，无需输出长推理过程。</p>
@@ -1036,7 +1485,7 @@ if options is not None and options["count"] &gt; 0:
 <tr>
 <td>收到逆解失败</td>
 <td>判断安装座到目标的水平跨度、当前腕姿和升降，再选择不同接近位</td>
-<td>只调升降却没有减少水平距离。竖直顶抓的 0.613 m 名义上界也不能保证逆解成功</td>
+<td>只调升降却没有减少水平距离。竖直顶抓的 0.543 m 名义上界也不能保证逆解成功</td>
 </tr>
 <tr>
 <td>夹爪松开，瓶身被手部遮住</td>
@@ -1049,7 +1498,7 @@ if options is not None and options["count"] &gt; 0:
 <h3>如何把带瓶探索拆成可验证的问题</h3>
 <p><strong>先问手里是什么。</strong> 将腕图中的夹持区域、前视商品身份、实际开口、上次测得的包装尺寸放在同一时间轴上。评测分别标注订货规格、其他规格、空夹和证据不足。单指碰到目标、同时碰到两瓶、握住大瓶都需要独立记录。<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/willow-touch-77.jsonl">Willow 的接触回放</a>中，第 31–37 轮存在同时接触不同商品的情形。一次正确接触不足以说明拿对了。</p>
 <p><strong>再问带瓶能走到哪里。</strong> 从有效试提的同一状态分支，比较模型是否主动增加垂直净空、换侧或缩短单次移动。逐段记录请求与实测、瓶心与指垫的相对变化、首次失持时刻。带瓶到架的目标应同时包含位置变化与持续夹持。原地夹住不动只证明暂时保住了瓶。</p>
-<p><strong>最后验证货位。</strong> 当前只有陈列区和通用测量，空位仍由模型判断。建议先离线用公开标定与关节读数生成机器人自身遮罩，对剩余深度做局部平面拟合。多视角对齐后分别保留可见空区、已占区与未知区。按瓶身足迹和夹爪撤离空间评估放置候选，再检查姿态可达性。测量返回依据和不确定性，动作与是否采纳仍由模型决定。用离线货架几何评分，不将真实空位坐标返回模型。</p>
+<p><strong>最后验证货位。</strong> 当前工具只提供陈列区和通用测量，空位仍由模型判断。<a href="#placement">多视角对照</a>已离线验证静态货架的空位估计。下一步要验证层位识别、动态占用更新和带瓶进退路径。货架真值只用于独立评分。</p>
 <p><strong>保留找货回归。</strong> 从开局到首次看见箱源、首次正确三维定位、首次正确试提，分别统计决策轮、仿真时间和墙钟时间。单列 A→B→A 且没有新证据的往返。有目的地返回货架不能算作无效探索。</p>
 <h3>7.2 训练中怎样找更好的动作</h3>
 <p><strong>建议的最小分支实验。</strong> 在第 2 轮已知货架区、未见纸箱的状态，保存完整模拟状态与公开请求。用同一个公开请求产生四个候选程序，包括重查、改变视角或改变观察高度等不同选择。动作仍由策略或同权限教师生成。每条分支独立执行，比较新视角中货源可见性、正确候选和后续真实下单结果。无环境变化的重复查询也是有价值的失败对照。</p>
@@ -1057,13 +1506,14 @@ if options is not None and options["count"] &gt; 0:
 <li><strong>优先重新从相同初态运行。</strong> 固定场景与订单种子、随机化、相机、驱动、推理时钟和只读记忆。相同提示与模型下使用独立采样随机数。不能把恢复时回到初始位置算成同一现场的纠错。</li>
 <li><strong>中途分叉要能复原。</strong> 除 MuJoCo 积分状态，还需驱动目标、总线待发包、轮速、随机数状态、传感器快照、当前时间、评分窗口、历史回执和 Cell 变量。当前 <code>trace.csv</code>、<code>controls.npz</code> 与存档 Cell 不构成完整快照。首版可以从头重放共同前缀，比较末帧、测量和下一步响应，不一致则放弃这组配对。</li>
 <li><strong>检查探索的实际后果。</strong> 训练环境离线标注箱源可见面积、正确 SKU、候选匹配和实际跟随运动。画面变化、经过时间与工具次数本身不加分。探索分支获得可用测量后仍须继续跑，记录是否把收益带到终点。</li>
-<li><strong>把反例留给教学。</strong> 失败前缀由学生产生，Astra 从该现场用同样公开信息给出恢复程序。真的执行该程序并复验。纠偏的数据单列，避免误记成原生整回合教师正例。评测时每个初态一条正式轨迹，不提供分支间的试错答案。</li>
+<li><strong>把反例留给教学。</strong> 同权限采集保留学生产生的失败前缀。由教师在该现场基于同一套传感器给出恢复程序，实际执行并复验。纠偏的数据单列，避免误记成原生整回合教师正例。评测时每个初态一条正式轨迹，不提供分支间的试错答案。</li>
 </ol>
 <h3>7.3 模型选择和学习曲线</h3>
-<p>先固定 Qwen3.8-27B-AWQ-INT4 的部署配置，用同一组观测和闭环初态比较无适配、短期记忆、冻结的相关历史及 SFT。以 Astra 同接口教师估算当前工具上限，另用特权控制器做物理诊断。两种教师都失败时先拆定位、可达、跟踪、夹持和评分。只有同接口教师能稳定提供可学的行为时，再扩大蒸馏。</p>
+<p><strong>后续对照建议。</strong> 固定 Qwen3.8-27B-AWQ-INT4 的部署配置和同一批初态，先比较本回合记忆的作用。SFT 对照应按工单和起点隔离，教师和学生必须使用同一套真机可获得的输入。独立特权对照只能用于离线诊断。</p>
 <p>跨模型比较需要固定可见信息、采样设置、相机和思考模式。输出 JSON 正确率、有效调用率、首次看到货源的轮数、放稳与误报率、首个 token 和整轮延迟应同时看。现有 HTTP 回包有整体生成耗时，首 token 延迟需另行采集。若大模型只能改善票据格式，无法改善同图选品或主动寻找货源，就不应把换模型列为主要成果。</p>
-<p></p>
-<h2 id="data"><small>08</small>教师示范、失败和训练数据怎样组织</h2>
+</details>
+<details id="data" class="fold sub">
+<summary><h3><small>08</small>教师示范、失败和训练数据怎样组织</h3></summary>
 <h3>数据按权限和标签分流</h3>
 <div class="table" tabindex="0"><table>
 <thead>
@@ -1080,19 +1530,24 @@ if options is not None and options["count"] &gt; 0:
 <td>学习盘点与业务决策。独立任务标识、提示和评测，禁止混成真实抓放</td>
 </tr>
 <tr>
-<td><code>--script</code>、<code>--teacher-data</code></td>
-<td>指定瓶、位置、接触、支撑、参考段等特权信息，Astra 模式为 medium</td>
-<td>查几何、物理可行性、段误差与评分。不得删除几个字段后直接用作学生代码示范</td>
+<td>离线 <code>--script</code> 和特权 Cell 回放</td>
+<td>指定瓶、位置、接触、支撑、参考段等特权信息</td>
+<td>仅供物理诊断。不能删几个字段就用作学生示范</td>
 </tr>
 <tr>
-<td><code>--teacher-sft</code></td>
-<td>GPT-6.3-Astra medium，学生的公开工单、三视图、状态和相同工具</td>
-<td>主 SFT 来源。调用外部教师涉及发送图像与任务信息，按采集授权和预算执行</td>
+<td>同权限 Astra 6.3 Medium</td>
+<td>与学生相同的传感器、测绘和工具，独立记录教师提示</td>
+<td>主集从第一轮开始，接管单另存。整单独立复验通过后才筛选教师决策</td>
 </tr>
 <tr>
-<td>Qwen 学生</td>
-<td>同一公开协议，下发自己生成的 Cell</td>
-<td>测真实错误分布、产生失败前缀、后续做同策略采样</td>
+<td>历史 Astra 回合</td>
+<td>旧实验有不同的可见信息与动作权限</td>
+<td>原始记录只供离线复盘。学生在线入口不调用教师</td>
+</tr>
+<tr>
+<td>在线 Qwen</td>
+<td>传感器实验中的公开测量和自身生成的 Cell</td>
+<td>测错误分布与失败前缀。种子、判分和接触保持在评测侧</td>
 </tr>
 <tr>
 <td>现场记录，未来</td>
@@ -1101,10 +1556,10 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 </tbody>
 </table></div>
-<p><strong>现有导出条件。</strong> <a href="../examples/hei_rebot/restocking/samples.py">export_verified</a>要求 <code>astra_student_tools</code>、无特权、无抓取辅助、订单物理通过、最终成功声明、账本与仿真步数一致。导出器逐轮重建 <code>EpisodeContext</code>，对照系统提示、相机次序与深度来源、公开电机读数、手部信息、运动回执、上轮反馈、图后测量说明和教师原始答复。这里复核的是归档内部的一致性，未重新运行物理引擎。异常、无调用和 <code>execution_failed</code> 的轮次跳过监督，后续恢复轮仍可看到此前错误。成功轨迹里重复的有效查询仍需筛查。</p>
-<p><strong>这批新记录能用来做什么。</strong> 29 份 Qwen 订单可以帮助挑选困难状态和复核误判。它们没有通过成功教师导出条件。Cedar 的第 32 轮可作为“识别已失持”的候选局部样例，第 78 轮抓错大瓶提示需要检验后续选品。不能把整段纠偏当成成功补货。已在报告中反复分析的轨迹归开发诊断集，后续训练用独立训练种子重建同类问题。</p>
+<p><strong>训练前复核。</strong> <a href="../examples/hei_rebot/training/sensor_orders.py">verified_sensor_order</a> 对照原始订单与独立复演，核对导航、三路图像、动作回执和放稳窗口。整单复现成功后，才提取符合条件的教师示范。缺少传感器记录或独立复演的旧订单只用于复盘。</p>
+<p><strong>历史记录能用来做什么。</strong> 29 份 Qwen 订单可以帮助挑选困难状态和复核误判。Cedar 的第 32 轮可作为“识别已失持”的复盘片段，第 78 轮抓错大瓶提示需要检验后续选品。不能把整段纠偏当成成功补货。已在报告中反复分析的轨迹归开发诊断集，后续训练用独立训练种子重建同类问题。</p>
 <h3>样本单位是一轮决策</h3>
-<p>下例是字段示意，图像和完整消息已省略，不能直接送进训练器。真实数据由导出器保留当时的完整 <code>body</code>，物理任务 turn 从 1 开始。</p>
+<p>下例说明未来同权限采集所需字段，图像和完整消息已省略。训练输入需要保留动作前完整的传感器请求 <code>body</code>，轮次从 1 开始。</p>
 <pre><code class="language-json">{
   "episode": "example-only",
   "turn": 2,
@@ -1123,8 +1578,8 @@ if options is not None and options["count"] &gt; 0:
 </thead>
 <tbody>
 <tr>
-<td><code>requests.jsonl</code>、<code>responses.jsonl</code> 或 <code>astra/</code></td>
-<td>重建模型实际看过的请求及原始输出。中断时末次请求可能没有答复</td>
+<td><code>requests.jsonl</code>、<code>responses.jsonl</code></td>
+<td>核对实际输入与原始输出。中断时末次请求可能没有答复。<code>astra/</code> 仅见于历史归档</td>
 </tr>
 <tr>
 <td><code>turns.json</code>、<code>ledger.json</code>、<code>events.json</code></td>
@@ -1139,13 +1594,13 @@ if options is not None and options["count"] &gt; 0:
 <td>独立核对学生所完成的订单与声明。成功后用 <code>order_score.matched_object</code> 识别被验收的商品</td>
 </tr>
 <tr>
-<td><code>sft.jsonl</code></td>
-<td>供学生训练的单轮公开请求与代码。导出成功只表示可进入训练筛查</td>
+<td><code>localization.json</code>、<code>measured-map.json</code>、<code>navigation.jsonl</code></td>
+<td>分别核对首帧定位、写入本轮的地图配置和导航回执。<code>report.json</code> 中的 <code>sensor_experiment</code> 记录坐标系、测量来源与启用的仿真特性</td>
 </tr>
 </tbody>
 </table></div>
-<h3>从局部成功构建训练数据</h3>
-<p><strong>建议新增独立的局部任务集。</strong> 当前整单导出规则保持原样。如果教师在完整货架上一单也做不完，先在训练专用环境把观察、接近、抓提、搬运、下放与纠偏分别定义成可独立复验的目标。局部任务只标局部达成，不伪造整单 <code>finish(success)</code>。例如只训练“从架上干扰物中找到箱源”，终点为新视角中确有合格箱源且候选匹配，不能只看 <code>count &gt; 0</code>。</p>
+<h3>局部成功怎样复盘</h3>
+<p><strong>未来的物理补货示范仍以整单放稳为前提。</strong> 局部达成和失败单独标记，只用于复盘与定位问题。下表给出可独立核查的目标。掉瓶、重新找瓶与重抓可分别标注，整单成功后再检查其中恢复动作是否具备可用于监督的同权限观测。</p>
 <div class="table" tabindex="0"><table>
 <thead>
 <tr>
@@ -1188,15 +1643,17 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 </tbody>
 </table></div>
-<p><strong>优先采什么。</strong> 继续保留主动找箱样本，新增同色错规格、夹着正确商品但即将扫到邻瓶、开口归零后恢复、手遮挡货架和空位虽可见但姿态不可达的配对场景。对每个分支保留最后一份相同观测、教师选择的下一段程序、该动作后的新观测和独立结果。只在复验过的局部目标上监督对应动作。同一失败前缀可以产生多种有效纠偏，保留各自适用条件。</p>
+<p><strong>优先采什么。</strong> 继续保留主动找箱样本，新增同色错规格、夹着正确商品但即将扫到邻瓶、开口归零后恢复、手遮挡货架和空位虽可见但姿态不可达的配对场景。对每个分支保留最后一份相同观测、教师选择的下一段程序、该动作后的新观测和独立结果。未通过整单验收的分支只做复盘。同一失败前缀可以产生多种有效纠偏，保留各自适用条件。</p>
 <p>阶段用于采样与评分，学生在任一回合仍可选择其他原语和恢复方式。恢复测试必须在本次失败留下的现场继续。局部能力迁回整单时重新从真实开局测试，训练初态和评测初态分开。调整任务难度不使用吸附、强制段落或放宽最终稳定阈值。</p>
 <p><strong>划分数据先于切轮。</strong> 首版固定商超布局，按初态位置块与回合分组，避免同一前缀或相邻起点落在不同集合，结论仅限同场景迁移。第二版再按箱位/陈列组合、摄影条件、SKU 与几何族留出。同一 episode、前缀分支和由其派生的历史全部同组。目录的 11 个 SKU 只有 5 个不同 shape ID，多个 1.5 L 芬达共用 24714。留一款口味可以测包装迁移，留整个 shape 才能测外形迁移。还要在训练和测试陈列中控制该 SKU 作为干扰项出现的情况，区分“未被当目标训练”和“视觉上从未见过”。</p>
 <p>建议把有标注的小样本分成三个互斥集合。训练集用于更新参数、构建经验和采失败分支。开发集用于反复选提示、权重和超参数，开发结果只反馈给实验设计，不作为可检索示范。正式留出集只在模型及训练配置锁定后跑一次，输出用于最终报告。若根据它的失败重新优化，下一版重新留出独立测试集。下文所有选模用的留出评测都指开发集。</p>
 <p><strong>减少重复监督。</strong> 建议保留原始日志，训练采样时按事件变化、难例类型与 episode 均衡取样。连续相同查询且没有新证据的片段可用于错误分类，避免长回合凭借重复内容主导梯度。失败前缀后已验证的纠偏动作是恢复正例。拿错但放稳、未放稳却结束属于负例，不能当作 <code>success</code> 标签。</p>
-<p></p>
-<h2 id="training"><small>09</small>模型具体怎么训练和部署</h2>
+</details>
+<details id="training" class="fold sub">
+<summary><h3><small>09</small>模型具体怎么训练和部署</h3></summary>
+<p><strong>先判断错误能不能靠训练解决。</strong> 工具返回正确候选但模型反复抄错变量，先改接口示例。画面看不见瓶底，先改善观测。动作参数正确却在同一处滑脱，先做机械对照。若在相同观测与工具下，教师能稳定选出更好的动作，才有理由把这类差异作为学生的训练目标。详见<a href="#leverage">模型投入顺序</a>。</p>
 <h3>9.1 训练对象和可更新参数</h3>
-<p><strong>现有小规模训练入口。</strong> <a href="../examples/hei_rebot/training/policy.py">CodePolicy</a>冻结 Hugging Face 视觉编码器、语言主干、输入嵌入和输出矩阵，在词表投影前对隐藏状态加 rank-16 残差。令隐藏宽度为 d，则 <code>h' = h + B(Ah)</code>，A 将 d 压到 16，B 投回 d 且初始为零。只有两个无偏置矩阵可训练。按<a href="../../_assets/models/Qwen3.8-27B-FP8/config.json">原 FP8 学生配置</a>的 d = 5,120 计算，若同一结构接通，参数量为 2 × 5,120 × 16 = <strong>163,840</strong>。这是结构推算。当前 W4A16 推理设置不改变训练精度，这条反向路径尚未验证。</p>
+<p><strong>现有小规模训练入口。</strong> <a href="../examples/hei_rebot/training/policy.py">CodePolicy</a>冻结 Hugging Face 视觉编码器、语言主干、输入嵌入和输出矩阵，在词表投影前对隐藏状态加 rank-16 残差。令隐藏宽度为 d，则 <code>h' = h + B(Ah)</code>，A 将 d 压到 16，B 投回 d 且初始为零。只有两个无偏置矩阵可训练。按<a href="https://huggingface.co/cyankiwi/Qwen3.8-27B-AWQ-INT4/blob/main/config.json">当前 AWQ 学生配置</a>的 d = 5,120 计算，若同一结构接通，参数量为 2 × 5,120 × 16 = <strong>163,840</strong>。这是结构推算。当前 W4A16 推理设置不改变训练精度，这条反向路径尚未验证。</p>
 <p>这个残差改变输出 token 分布，适合作为格式和简单工具选择的低成本对照。若货源识别、空间判断或长程恢复始终错误，建议和<strong>语言层 LoRA</strong>进行配对。先在兼容的同系高精度训练底座上冻结视觉塔，核对线性注意力层与完整注意力层的实际模块名和注入覆盖，记录可训练参数、显存、速度及梯度。只有给定正确候选时动作明显改善、且专项视觉测试仍差，再考虑调整视觉投影或独立 SKU 分类器。现阶段没有理由训练电机动作头。</p>
 <h3>9.2 先打通输入与权重的一致性</h3>
 <div class="table" tabindex="0"><table>
@@ -1220,7 +1677,7 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 <tr>
 <td>长度与监督</td>
-<td>普通请求和 Torch 默认上限 512。在线 low 档总输出 5,120，最终答案保留至少 512。Astra CLI 没有直接传递该限制</td>
+<td>普通请求和 Torch 默认上限 512。在线 low 档总输出 5,120，最终答案保留至少 512。旧 Astra 采集设置与此不同</td>
 <td>用目标 tokenizer 核对最终代码 JSON 加 EOS。只监督可执行答复，超长样本单列并重做，不能截断代码或删掉腕图</td>
 </tr>
 <tr>
@@ -1235,16 +1692,20 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 </tbody>
 </table></div>
-<p><strong>权重发布建议。</strong> 对普通线性输出矩阵 W，残差在实数代数下可写成 <code>W' = W + (W B) A</code>。这个等价关系提供离线转换的可测候选。要先核对权重是否绑定输入嵌入、分片、精度与量化格式，不能直接原地修改绑定权重。分别测试训练态、重载态、转换后高精度和 W4A16 服务的 logits、解析率、图像依赖和闭环成功。MTP-3 的接受率和延迟另测。保留原 FP8 服务作为基线，训练产物未验证回装前不报告为线上提升。</p>
-<h3>9.3 监督训练 SFT</h3>
+<p><strong>权重发布建议。</strong> 对普通线性输出矩阵 W，残差在实数代数下可写成 <code>W' = W + (W B) A</code>。这个等价关系提供离线转换的可测候选。要先核对权重是否绑定输入嵌入、分片、精度与量化格式，不能直接原地修改绑定权重。分别测试训练态、重载态、转换后高精度和 W4A16 服务的 logits、解析率、图像依赖和闭环成功。MTP-3 的接受率和延迟另测。以未适配的 AWQ 服务为部署基线，旧 FP8 回放只作历史记录。训练产物要重新量化、加载并通过相同订单对照后，再报告部署收益。</p>
+<h3>9.3 库存与物理补货 SFT</h3>
+<p><strong>库存分支。</strong> <a href="../examples/hei_rebot/learning.py">learning</a> 的 <code>--stock-root</code> 指向包含原始 <code>case-*</code> 子目录的根目录。<a href="../examples/hei_rebot/stock_dataset.py">verified_program</a>核对题目和分组，检查首轮请求与原始记录一致，重放库存操作并逐轮比对公开请求和代码。训练器只使用复验成功且属于 <code>train</code> 的样本。验证集、导出的 JSONL、旧桌面数据和物理补货归档均不进入训练。</p>
+<p><strong>全程示范。</strong> 6 单筛出 198 条有效决策。<a href="#order-review">查看选样和评测范围</a>。</p>
+<p><strong>物理补货分支。</strong> <a href="../examples/hei_rebot/training/sensor_orders.py">sensor_orders</a>核验教师原回复、从学生接管的轮次、按时序生成的观测、独立整单复放与末窗。只训练有效的教师代码。Qwen 前缀、教师额外提示、物理状态和分数均不作标签。<a href="../examples/hei_rebot/training/sensor_sft.py">sensor_sft</a>使用独立的 AWQ 权重副本，冻结视觉和语言模型，只更新词表投影之前的 rank 16 残差。早期接管实验中，首单 28 轮共 2,901 个目标 token，训练集平均负对数似然从 1.0644 降到 0.9691。可执行代码命中从 773/933 增至 777/933。另两单共 70 条有效教师样本分开评测，不参与训练。掉瓶恢复索引仅供离线复盘。这些数值不能说明自主成功率变化。<a href="../examples/hei_rebot/README.md#physical-order-sft">训练命令</a> · <a href="hei_restock_results.md#loaded-navigation">控制与决策对照</a></p>
+<p><strong>物理补货的后续实验建议</strong></p>
 <ol>
-<li>固定公开观测、工具和渲染版本。在训练集用同权限 Astra 采集正例，按第 8 节保留失败和恢复前缀。先做 8–16 个不同决策样本的过拟合和重载检查，确认梯度只流经预期参数。这里给出的是建议规模。</li>
+<li>固定公开观测、工具和渲染版本。按第 8 节筛选成功整单并保留恢复标记。继续增加独立起点和掉瓶后整单完成的恢复样本。</li>
 <li><a href="../examples/hei_rebot/learning.py">sft_step</a>只对当前回答的紧凑 <code>{"code":"…"}</code> 与 EOS 计算交叉熵，提示、图片、历史和工具回执不作预测目标。单轮损失为目标 token 的平均负对数概率。现有 CLI 逐行一次 AdamW 更新，默认学习率 1e−4、梯度范数裁剪 1.0。它不自动平衡任务或挑选最佳 checkpoint。</li>
 <li>第一轮覆盖换视角、候选来源和规格比较、闭合与试提分轮、搬运中复查和放置后核验。第二轮从冻结学生在训练集实际犯错的现场采集教师纠偏，优先处理失持、错抓、受阻与货架自遮挡。对图后测量提示另做消融，防止把提示改变带来的收益归给权重。</li>
 <li>按完整工单留出评测，先确认有效代码比例、换视角后货源出现率和空抓后的恢复，再看放稳与误报。以配对闭环表现选模型，CE 下降只说明参考回答更可能被生成。</li>
 </ol>
 <h3>9.4 哪些回合适合开始 GRPO</h3>
-<p><strong>现状。</strong> <a href="../examples/hei_rebot/learning.py">train_step</a>已有同步、单次、同策略的分组更新。现有 <a href="../examples/hei_rebot/run.py">run grpo</a> 调用<a href="../examples/hei_rebot/agents/episode.py">桌面方块 episode</a>。商超 <code>restock</code> 入口没有连接这条更新路径。接线建议如下。</p>
+<p><strong>现状。</strong> <a href="../examples/hei_rebot/learning.py">train_step</a>提供同步、单次、同策略的分组更新函数。HEI 当前没有 GRPO 命令，商超 <code>restock</code> 也未接入该函数。以下是后续接线建议。</p>
 <pre><code class="language-text">固定一个初态、公开任务、冻结记忆版本及策略快照
     ├─ 独立环境 1 → 多轮 Cell → 订单终局 → R1
     ├─ 独立环境 2 → 多轮 Cell → 订单终局 → R2
@@ -1269,8 +1730,10 @@ if options is not None and options["count"] &gt; 0:
 <h3>9.5 算力怎样分配</h3>
 <p><strong>常驻推理的显存。</strong> 固定 3 GiB KV 时，服务进程仍从预热后的 25,598 MiB 增长到 36,270 MiB。22 档输入长度的离线复现定位到前馈层临时显存块被保留，活跃张量总量几乎不变。可扩展段对照终点为 26,520 MiB，尚未改为默认。见<a href="#results">测量条件与耗时</a>。</p>
 <p>建议将采集、渲染和训练分成独立作业。模拟 worker 持有自己的动态状态，跨同一回合的相机共享 GPU 场景缓存。推理服务负责模型常驻，SAM 3.1 只接收需要的图像，训练进程按显存容量单独排程。部署服务当前 <code>max_num_seqs=1</code>，增加仿真进程不保证推理吞吐线性增加。先测单机单实例，再比较 2、4 个并发实例的排队时间、峰值显存、完整回合/小时、有效更新组/小时和每个通过订单的 GPU 小时。冷启动、等待物理积分、教师请求和本地 GPU 时间分别记账。这些并发训练实验仍在规划中。已完成的同权限 Astra 采集单独列入第 10 节。</p>
-<p></p>
-<h2 id="evaluation"><small>10</small>怎样证明模型真的变好</h2>
+</details>
+<details id="evaluation" class="fold sub">
+<summary><h3><small>10</small>怎样证明模型真的变好</h3></summary>
+<p><strong>单独报告覆盖率。</strong> 例如 100 次真实缺口中，只有 40 次满足机器人的作业条件。若其中 36 次自主恢复且复核通过，适用单成功率为 90%，全部缺口中由机器人自主解决的比例仅为 36%。这是假设算例。试点还要报告其余 60 次为何不适用，以及最终由谁处理，避免只挑容易的单子。</p>
 <h3>10.1 先固定独立验收</h3>
 <p><a href="../examples/hei_rebot/evaluation/order.py">OrderScore</a>保留最后连续 0.5 s。步长为 2、1、0.5 ms 时分别需 250、500、1,000 个连续样本。每一步都要满足以下关系。</p>
 <ul>
@@ -1328,7 +1791,7 @@ if options is not None and options["count"] &gt; 0:
 </table></div>
 <p><strong>实际故障要分层排除。</strong> 相机拍不到 → 主动找视点。货源已可见仍无候选 → 检查分割、分类与遮挡。候选对但位姿错 → 对齐深度和坐标链。请求合理但受阻 → 检查可达性与控制跟踪。指令执行后瓶子不跟手 → 对比抓位、斜面受力和滑移。物理已通过但模型误判 → 追加放手后的多帧示范。每个箭头表示下一项诊断，发生混合故障时保留多标签。</p>
 <h3>10.3 已有实验如何计数</h3>
-<p><strong>12 月 23 日的同权限教师接管。</strong> 7 个历史难例加 1 条同起点变体，共 543 轮教师回执，整单验收 0/8，导出 0 条。逐步复演中，双指承力且正确瓶子已离开箱底的 63 个升降动作里滑脱 8 次。滑脱组起步时的接触中点到瓶轴距离中位数为 8.115 mm，维持接触组为 0.114 mm。真值仅供分析。先验证落点、跟踪误差和持瓶稳定性，再用相同初态测闭环收益。</p>
+<p><strong>12 月 23 日按当时学生权限执行的教师接管。</strong> 7 个历史难例加 1 条同起点变体，共 543 轮教师回执，整单验收 0/8，导出 0 条。逐步复演中，双指承力且正确瓶子已离开箱底的 63 个升降动作里滑脱 8 次。滑脱组起步时的接触中点到瓶轴距离中位数为 8.115 mm，维持接触组为 0.114 mm。真值仅供分析。先验证落点、跟踪误差和持瓶稳定性，再用相同初态测闭环收益。</p>
 <p><strong>随后更新的提示。</strong> 38 处历史决策点中，26 次首个调用为 <code>move_pose</code>，全部直接读取原候选。其余 12 次选择其他工具。只检查首个调用参数，没有让机器人执行。该结果和下面的从头运行分别统计。</p>
 <p><strong>冻结口径为 2026-12-22 13:54 的在线清单。</strong> 按<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/REPORT.md">实验报告</a>中的全部从头运行目录读取 <code>episode/report.json</code>、<code>episode/episode.json</code> 与 <code>turns.json</code>。<a href="../../_assets/runs/hei-architecture-1222/snapshot.json">逐单汇总</a>保留回合种子、终止原因、声明和物理结果。回合种子取自 <code>episode.json</code>，各报告顶层的 <code>seed</code> 是场景种子。原始清单中的所有回合采用 Qwen，无教师接管或抓取辅助。13:59 补充的接触回放仅更新事件证据。</p>
 <div class="table" tabindex="0"><table>
@@ -1418,8 +1881,9 @@ if options is not None and options["count"] &gt; 0:
 </table></div>
 <p>正式评估冻结任务清单、模型、工具、记忆、场景、驱动、渲染和时钟配置，保留冷启动与热运行。报告同初态胜、负、平，按独立布局或同源初态做配对重采样得到 95% 区间。主表按订单等权，另报按 SKU 与几何族等权。对随机采样采用相同的模型种子列表。24 个开发初态用于找问题，正式样本量按希望检出的差值和开发集配对分歧估算。若区间覆盖零，把收益标为不确定。</p>
 <p><strong>只在离线台账写诊断。</strong> 建议每行关联 <code>run_id, order_id, episode_id, parent_id, split, scene_seed, episode_seed, sku, shape, policy, adapter, memory_version, renderer, driver, clock, end_reason, claim, physical_success, success, cost</code>。每轮再关联 <code>turn, capture_tick, frame_id, call, receipt_id, executed_steps</code>。保留失败、中断和重复组。把“未观测到”与“已确认失败”分开，尤其不能把历史无动作回合统计为抓取失败。</p>
-<p></p>
-<h2 id="real"><small>11</small>从模拟货架走向真实门店</h2>
+</details>
+<details id="real" class="fold sub">
+<summary><h3><small>11</small>从模拟货架走向真实门店</h3></summary>
 <h3>决策和控制按不同的时钟运行</h3>
 <p><a href="hei_real_execution_review.md">真机审查</a>记录了旧版 19 次有效回复的 5.37–28.75 秒和当时 HEI Host 默认 1 秒 watchdog。近期 low 思考的 Cedar、Willow 单轮中位为 75.46 和 63.59 秒，仿真在推理时暂停。长回合持瓶不能直接证明真机可等待同样长的时间。建议先在仿真和无动力台架测动作过期、带载等待滑移与视觉重定位，设备控制保持独立节拍。</p>
 <div class="table" tabindex="0"><table>
@@ -1454,6 +1918,115 @@ if options is not None and options["count"] &gt; 0:
 </tbody>
 </table></div>
 <p><strong>建议的最小消息。</strong> 设备观测包含 <code>session, sample_times, measured, target, base_pose_estimate, frames, calibration_version</code>。动作包含 <code>order_id, session, sequence, observed_at, expires_at, patch</code>。回执分别保存请求、设备确认、测量和结束原因。不同主机先建立可验证的时钟映射。相对位移必须绑定唯一动作号，断线后先确认是否执行，不能因为丢回执再次移动。保留设备端现有保护。模型在仿真中自由试错的原则不构成真机运行许可。</p>
+<h3 id="nav2-integration">Nav2 怎样常驻 HEI 车端</h3>
+<p><strong>12 月 27 日已跑通空载仿真。</strong> <a href="#nav-results">8 次随机起点试验</a>使用本地 Qwen3.8-27B AWQ 在线推理，关闭 thinking。每次最多两轮，没有教师接管或自动改坐标。这批试验只测选站和停车。当前在线补货必须在同一回合启动时完成独立首帧配准，整单仍按订单末窗验收。</p>
+<ol>
+<li><strong>先确定车在哪里。</strong> 前置 RGB-D 将首帧与同一过道的测绘图匹配，结合相机标定、关节读数和机器人自身遮罩，把测量结果写入本回合的 <code>initial</code>。Qwen 能读到估计位姿，拿不到仿真出生坐标、目标 XY、种子或相机世界外参。</li>
+<li><strong>再决定停在哪里。</strong> PEAR 的 L1 记录固定通道，L2 用前置深度更新障碍和车身轮廓，L3 记录货架、空位和商品线索。本轮给定货架左右区和首选退距，Qwen 根据测绘尺寸和三视图写 Python，调用已有的 <code>robo.navigate()</code>。试验只考察选站，未验证手臂是否够得着。</li>
+<li><strong>执行并独立复核。</strong> Nav2 规划路线，MPPI Omni 控制全向底盘，HEI 仿真沿用 18 通道接口。模型根据失败回执和新画面决定是否换站。评分器另查原生到站回执、连续 5 次低速反馈、里程和新拍 RGB-D。两种测量相对最终请求的误差均须在 40 mm、0.05 rad 内。</li>
+</ol>
+<details id="nav-measures" class="fold sub evidence">
+  <summary><h3><small>12 月 27 日</small>定位精度、模型耗时和等待时的移动量</h3></summary>
+<p><strong>独立定位测的是同一条过道内的相对移动。</strong> 24 组留出照片中 23 组可复核，另 1 组因两个方向的货架外观相似而拒绝定位。有效组的相对平移误差 P95 为 <strong>1.12 mm</strong>。这是两帧之间的测量结果，无法推算跨店绝对位置。5 次严格通过的在线导航中，停车新图相对最终请求的平移误差 P95 为 <strong>29.59 mm</strong>。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>对照项目</th>
+<th style="text-align: right;">原来</th>
+<th style="text-align: right;">调整后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CPU 首帧定位中位耗时</td>
+<td style="text-align: right;">1.79 s</td>
+<td style="text-align: right;">0.93 s</td>
+</tr>
+<tr>
+<td>等待模型时，单段累计路程最大值</td>
+<td style="text-align: right;">937.18 mm</td>
+<td style="text-align: right;">8.95 mm</td>
+</tr>
+<tr>
+<td>等待末尾连续 5 步保持低速</td>
+<td style="text-align: right;">6/8 段</td>
+<td style="text-align: right;">8/8 段</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>分别计时。</strong> 复用参考库后，同一批 8 张首帧无需重复读取档案。首次加载另需 0.87 s，表中不含渲染、ROS 启动或模型推理。在线选站共 12 轮推理，中位 <strong>7.97 s</strong>，P95 <strong>8.99 s</strong>。</p>
+<p><strong>等模型时，车还在动吗？</strong> 旧位置伺服实验另取 8 段手动移动后的等待记录，每步按实测位置更新目标并请求零速度。当前轮速实验只请求零速度，不读取底盘位置真值。表中的路程把来回晃动都算进去。低速指平移低于 5 mm/s、转速低于 0.01 rad/s。<a href="../../_assets/runs/hei-nav2-20261226/report/index.html#idle">看等待曲线</a></p>
+<p><strong>另三组对照保留各自的分母。</strong></p>
+<ul>
+<li><strong>给定坐标。</strong> 另取 8 个起点，8 次首帧定位、6 次到站并通过新图复核。与 Qwen 选站组的任务和起点不同。</li>
+<li><strong>车身轮廓。</strong> 先测起点再重建的脚本试验中，局部轮廓由圆形改成按关节估计后，调试组从 5/8 到 7/8，新组两版均为 4/8。新组 4 次失败都发生在全局规划阶段。</li>
+<li><strong>提示词。</strong> 用同样 8 份首轮观测，要求模型把除法写进 Python 后，选站正确数从 7/8 降至 5/8。保留原提示。这项对照只检查输出，没有驱动底盘。</li>
+</ul>
+<p><strong>复核记录。</strong> 高货架离线参考在原抓取深度下通过无辅助放稳和错位重试。标准货架保留单臂碰撞反例，用双臂交接完成受控验证。当前结果限同一条过道。跨店定位、真机执行和自主整单仍缺成功证据。<a href="hei_restock_results.md#loaded-navigation">查阅分组与验证条件</a></p>
+<p><a href="../../_assets/runs/hei-nav2-20261226/v3_results.md">实验报告 Markdown</a> · <a href="../examples/hei_rebot/navigation/README.md">导航框架与启动方式</a> · <a href="../../_assets/runs/hei-nav2-20261226/report/index.html#holdout">独立定位记录</a> · <a href="../../_assets/runs/hei-nav2-20261226/report/index.html#auto">逐回合回放</a></p>
+</details>
+<h4>车端部署还要验证哪些接口？</h4>
+<p><strong>受控仿真已接入 Nav2 Lyrical。</strong> <a href="../examples/hei_rebot/navigation/README.md">导航系统</a>使用测绘地图和首帧定位。首帧不满足定位要求时，联调入口会在模型调用前退出。首次导航请求启动隔离的原生 ROS 图，同一回合后续目标复用。Qwen 用 <code>navigate</code> 选底盘中心和朝向，用 <code>move_base(dx, dy, dyaw)</code> 微调。<a href="../examples/hei_rebot/navigation/_mapped.py">传感器接口</a>将精调轨迹从地图轴换到机身轴，<a href="../examples/hei_rebot/navigation/_encoders.py">轮速里程</a>估计位移。Nav2 持续更新速度，不把每帧速度拆成一次独立精调。</p>
+<p><strong>站位、路线和放瓶点分别处理。</strong> Qwen 根据可见货位、手臂可达性和撤手空间选站位。PEAR 持有导航任务编号，向 <a href="https://api.nav2.org/actions/lyrical/navigatetopose.html"><code>NavigateToPose</code></a> 提交地图中的位置和朝向，跟踪进度、恢复次数、取消与结束原因。底盘停稳后重新测量货架和夹持状态，必要时换站位。即使定位发生小幅跳变，机械臂也应使用最新机身相对测量来放瓶。</p>
+<p><strong>算力怎么分。</strong> 车端保留定位、近障观测、Nav2、整机控制和失联停车。Qwen 和 SAM 可先部署在店内 GPU 主机上，DA3 用于离线建图，历史教师数据只作复盘。本地 AWQ 的五个权重分片共 19.57 GiB，<a href="../examples/so_arm/serve_qwen_mtp.py">推理服务</a>另配 3 GiB KV 缓存。文件大小无法直接推算显存峰值。选车载硬件前，先测三路图推理、网络往返与导航并发时的延迟，验证模型进程退出后车端仍能独立停车。</p>
+<p><strong>常驻服务的边界。</strong> 同一时间只允许一个底盘速度来源。导航与架前微调切换时，先取消旧目标、核对终态和实测停车，再移交控制。当前 Cell 同步等待本次导航结束，下一次 Qwen 推理期间没有在途目标。任务超时、定位失效、传感器断流或上层失联时，本地控制器按故障策略停车，拒绝迟到的旧命令。重新连接后核对任务状态，避免重复移动。</p>
+<ol>
+<li><strong>导航定位。</strong> 建立 <a href="https://docs.nav2.org/rolling/getting_started/navigation_concepts/state_estimation/"><code>map → odom → base_link → 传感器</code></a> 和带时间戳的 <code>/odom</code>。轮速与可用的 IMU 估计短时运动。若有合格的平面激光扫描，首选已知地图加 <a href="https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/others/configuring_amcl/">AMCL 全向模型</a> 校正漂移。仅配相机时，需另验视觉里程计和地图重定位。DA3 重建、PEAR 的商品记忆和在线定位各自独立。</li>
+<li><strong>观察盲区。</strong> 本地 HEI URDF 有 <code>lidar_link</code> 和 <code>imu_link</code>，前置相机固定在升降滑台。仅凭这些模型节点和<a href="https://github.com/lipengdong/hei-rebot-lift/blob/main/hardware/HEI_ReBot_Lift_BOM.md">物料表</a>无法确认实机已有可用雷达、IMU 或深度流。按曝光时的升降位置变换前置点云，输入<a href="https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/core_servers/costmap_2d/costmap_plugins/obstacle/">障碍层</a>。若无法覆盖侧后方、近地和持瓶遮挡区，优先验证底盘固定式广角扫描传感器。覆盖与制动距离实测前，不开放有人环境的盲向移动。</li>
+<li><strong>全局路线与局部控制。</strong> 先用能包住收臂姿态的外接圆与二维规划做基线。若过道狭窄、抱瓶后形状不对称，比较 <a href="https://docs.nav2.org/rolling/configuration_and_development/configuration_guide/planners_plugins/smac/">Smac State Lattice 全向规划</a> 和随臂姿变化的<a href="https://docs.nav2.org/jazzy/configuration_and_development/first_time_robot_setup_guide/footprint/setup_footprint/">多边形轮廓</a>。<a href="https://docs.nav2.org/lyrical/configuration_and_development/configuration_guide/controller_plugins/mppi_controller/configuring_mppic/">MPPI Omni</a> 在 Nav2 内选前进、横移和转向速度，需同时检查轨迹评分与碰撞验证是否使用完整轮廓。层板、手肘、瓶底仍需单独检查三维间距。</li>
+<li><strong>速度与整机指令。</strong> 速度来源仲裁后，经平滑、<a href="https://docs.nav2.org/rolling/tutorials/general_tutorials/using_collision_monitor/using_collision_monitor/">Collision Monitor</a> 再进入 HEI 适配器。以 Lyrical 的 <a href="https://docs.nav2.org/rolling/configuration_and_development/migration_guides/jazzy/Jazzy/"><code>TwistStamped</code></a> 为接线参考。校验机体系、时戳、正负号和单位，避免把机体系速度再按偏航旋转一次。限制合成轮速和加速度，保留驱动保护、急停与独立看门狗。<a href="https://docs.nav2.org/lyrical/configuration_and_development/configuration_guide/core_servers/collision_monitor/configuring_collision_monitor_node/">软件碰撞监控</a>不提供硬实时安全认证。</li>
+</ol>
+    <details id="nav2-checks" class="fold sub">
+      <summary><h3><small>静态核查</small>为什么只切换 MPPI 插件，车仍可能无法横移？</h3></summary>
+<p><strong>2026-12-25 核查。</strong> 读取本地 Navigation2 的 <code>origin/lyrical</code> 快照 <code>f59cf36c4</code>，对照<a href="https://raw.githubusercontent.com/ros-navigation/navigation2/lyrical/nav2_bringup/params/nav2_params.yaml">上游示例</a>与 HEI 源码。下表记录接入前的配置推算和内存测试。12 月 26 日空载台架实测 6 个基本目标、1 个绕行目标和 2 个带延迟总线的 HEI 目标均停稳，未运行真机。首轮建议固定 Lyrical 版本和参数，不混用<a href="https://docs.nav2.org/rolling/configuration_and_development/migration_guides/kilted/Kilted/">旧版 MPPI 参数格式</a>。</p>
+<div class="table"><table>
+<thead>
+<tr>
+<th>发现</th>
+<th>对补货的影响</th>
+<th>接入时怎么处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>示例 AMCL 和 MPPI 都设为差速</td>
+<td>全向轮的侧移能力用不上</td>
+<td>若用 AMCL，选 <code>nav2_amcl::OmniMotionModel</code>。MPPI 选择指向 <code>mppi::OmniMotionModel</code> 的插件配置，并检查横向采样、速度和加速度</td>
+</tr>
+<tr>
+<td><a href="https://raw.githubusercontent.com/ros-navigation/navigation2/lyrical/nav2_velocity_smoother/src/velocity_smoother.cpp">平滑器</a>的横向速度、加减速上下限全为零</td>
+<td>假设请求横移 0.10 m/s，限幅结果为 0</td>
+<td>根据带载标定同时调整正负限值。分别记录控制器输出、平滑后和驱动端速度</td>
+</tr>
+<tr>
+<td><a href="https://raw.githubusercontent.com/ros-navigation/navigation2/lyrical/nav2_controller/include/nav2_controller/controller_server.hpp">控制器</a>的横向反馈阈值为 0.5 m/s</td>
+<td>独立输入实测 0.10 m/s，反馈会被置零。PEAR 仿真平移上限也只有 0.30 m/s</td>
+<td>静止时测量噪声，再验证最慢有效横移能被识别</td>
+</tr>
+<tr>
+<td>示例到站容差 0.25 m、0.25 rad（约 14.3°）</td>
+<td>底盘报告到站，手臂仍可能够不到目标</td>
+<td>用放置和撤手都能完成的区域确定容差。到站后用新图做局部对准</td>
+</tr>
+<tr>
+<td><a href="https://raw.githubusercontent.com/ros-navigation/navigation2/lyrical/nav2_bt_navigator/behavior_trees/navigate_to_pose_w_replanning_and_recovery.xml">恢复树</a>包含旋转、等待和倒车</td>
+<td>抱瓶旋转会增大扫过范围，倒车可能进入盲区</td>
+<td>带载时单独验证恢复动作。先测停等和重规划，条件不足就返回受阻原因</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>HEI 只能有一个整机写入方。</strong> <a href="https://raw.githubusercontent.com/lipengdong/hei-rebot-lift/main/software/lerobot-hei-rebot-lift/src/lerobot/robots/hei_rebot_lift/hei_rebot_lift.py">上游驱动</a>的 <code>send_action</code> 会给缺失的臂与夹爪目标填零。底盘单独发三个通道可能覆盖夹持目标。让本地控制器合并经确认的 14 个臂与夹爪目标、升降目标及 3 个底盘速度。<a href="../examples/hei_rebot/robot/channels.py">速度换算</a>按仿真假设在 0°、±90° 三个朝向核算机身向左 0.10 m/s，四轮名义目标依次为 −0.9、+0.9、+0.9、−0.9 rad/s，另外 15 个目标不变。这只验证计算一致，轮滑、方向和真实米制比例仍需标定。</p>
+<p><strong>20 Hz 与 30 Hz 不能直接逐条转发。</strong> 假设导航已能输出横移，以示例平滑器 20 Hz 向 <a href="../examples/hei_rebot/robot/dry_run.py">PEAR DryRun</a> 的 30 Hz 循环送 1 秒恒定指令，两者从零时刻对齐。若每条消息只消费一次，30 个周期有 10 个没有新消息，底盘目标被置零。建议每周期从同一时钟下读取最新且有效的速度，过期清零。原始消息的有效期不随重发延长。<a href="https://github.com/lipengdong/hei-rebot-lift/blob/main/software/lerobot-hei-rebot-lift/src/lerobot/robots/hei_rebot_lift/hei_rebot_lift_host.py">HEI Host</a> 的<a href="https://raw.githubusercontent.com/lipengdong/hei-rebot-lift/main/software/lerobot-hei-rebot-lift/src/lerobot/robots/hei_rebot_lift/config_hei_rebot_lift.py">默认 1 秒看门狗</a>只看到发给它的命令，持续转发旧速度会掩盖导航断流。</p>
+    </details>
+    <details id="nav2-trial" class="fold sub">
+      <summary><h3><small>验收方案</small>怎样决定是否替换现有底盘控制？</h3></summary>
+<ol>
+<li><strong>从空载结果继续。</strong> 已在同一过道完成首帧定位、在线选站和停车复核。下一步换过道，加入深度噪声和遮挡，复查定位与停车误差。理想位姿只用于调试对照和评分，不写入模型观察。</li>
+<li><strong>同一路线跑三组。</strong> 保留 <code>move_base</code> 作为现状对照。在同一个 Nav2 配置里再比较 <a href="https://docs.nav2.org/jazzy/configuration_and_development/tuning_guide/">DWB 全向控制器与 MPPI Omni</a>，固定站位、地图、传感器和速度边界。覆盖直通、纸箱占道、动态横穿、完全堵塞、传感器中断。可通行路线看停车误差与耗时，受阻和故障单测停车距离、误动与恢复。记录控制周期 P95、超时次数及 CPU 占用。</li>
+<li><strong>再从同一持瓶状态出发。</strong> 固定抓点和夹持目标，比较转弯、横移和制动时的加速度、碰撞、滑脱与正确持瓶到架率。最后从同一批完整订单开局，以全部启动订单为分母，比较整单放稳率、耗时和人工接管。导航到站率上升但掉瓶增多时，保留对照并查带载运动和指尖接触。</li>
+</ol>
+<p>建议先做到断流停车、取消无残留运动、导航不覆盖手臂目标，再考虑受控场地空载测试。若两种控制器都能完成任务，优先选车端开销更低、维护更简单的一种。现有 <a href="#results">8 条困难路线</a>没有运行 Nav2，无法预测换用 MPPI 后的整单收益。</p>
+    </details>
 <h3>补一瓶与库存入账之间还有一步</h3>
 <p>建议把巡检结果和实际执行串在一张工单上，按业务状态维护，每个状态都关联可复核证据。这里的状态用于库存一致性，不约束模型在现场采取哪条动作。</p>
 <pre><code class="language-text">巡检发现短缺 → 生成工单 → 执行尝试 → 复扫源箱与目标区域 → 确认后入账一次
@@ -1466,8 +2039,10 @@ if options is not None and options["count"] &gt; 0:
 <li><strong>入账。</strong> 以订单 ID 和单件序号作为幂等键，记录复核者、前后证据和库存版本。重发同一笔只返回已记录结果。库存版本冲突时重新对账，不能让机器人为修复数据库冲突盲目再拿一瓶。</li>
 </ol>
 <p>迁移顺序建议为录制数据离线回放 → 无电机联调与延迟故障注入 → 独立硬件核验 → 固定底盘的受控试验 → 移动补货与复扫。实机带载、回零限位、断联、人工接管和开放场地风险需单独评审。当前没有真机部署结论。</p>
-<p></p>
-<h2 id="roadmap"><small>12</small>实施顺序与验收物</h2>
+</details>
+<details id="roadmap" class="fold sub">
+<summary><h3><small>12</small>实施顺序与验收物</h3></summary>
+<p><strong>产品试点与物理研究可以并行。</strong> 运营团队先记录人工补货时间和工单处理结果，研发团队先复现夹持与架前放置。两条线共享相同的 SKU、缺口原因与验收定义。只有当目标店确实有足够多可处理的工单，且受控工位能稳定完成，才考虑扩大硬件投入。</p>
 <p>当前已具备主动找货、有限力抓取、逐动作反馈、视点记忆和局部纠偏。下面按实验证据安排下一轮工作。保留现有 CLI 与 15 个学生工具，项目目标仍是由模型自己完成动作组合和恢复。</p>
 <div class="table" tabindex="0"><table>
 <thead>
@@ -1487,7 +2062,7 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 <tr>
 <td>2. 持瓶搬运</td>
-<td><code>restocking/drive.py</code>、<code>motion.py</code>、接触与回放分析</td>
+<td><code>restocking/drive.py</code>、<code>motion.py</code>、<a href="#nav2-integration">Nav2 接入方案</a></td>
 <td>同状态比较增加净空、退让和换侧。对齐瓶体、邻瓶、箱沿、手与底盘的实际运动</td>
 <td>保瓶但零进展时优先查受阻。若确有位移却失持，展开接触与相对滑动</td>
 </tr>
@@ -1499,15 +2074,15 @@ if options is not None and options["count"] &gt; 0:
 </tr>
 <tr>
 <td>4. 同权限示范与发布</td>
-<td><code>restocking/samples.py</code>、<code>training/policy.py</code>、推理服务</td>
-<td>训练池内重建难例，核对图后文字、代码目标和重载预测。按部署配置复测</td>
+<td>同权限传感器采集、<code>training/policy.py</code>、推理服务</td>
+<td>训练池内重建难例，核对观测、代码目标和重载预测。按部署配置复测</td>
 <td>输入或权重回装不一致就先修接口，局部通过仍要测整单</td>
 </tr>
 <tr>
 <td>5. 记忆贡献</td>
-<td><code>restocking/history.py</code>、双臂记录与只读索引</td>
+<td>未来的双臂传感器记录与只读索引</td>
 <td>对比无历史、相符历史和冲突历史，展示系统何时放弃旧线索</td>
-<td>失效经验降级，保留无历史路径</td>
+<td>不把旧轨迹或评分结果作为输入</td>
 </tr>
 <tr>
 <td>6. 商超 RL</td>
@@ -1558,42 +2133,88 @@ if options is not None and options["count"] &gt; 0:
 </tbody>
 </table></div>
 <p><strong>成本边界。</strong> 先按每单请求量、耗时分布与峰值显存估算采集成本，按实际授权的教师配额、GPU 小时和墙钟限制安排。外层测试截止时间在对照前冻结，保留连接故障与中断。此版以工作树、既有实验和回放为依据，未新增外部教师请求、GPU 训练或真机动作。</p>
-<p></p>
-<h2 id="audit"><small>附录</small>复核入口</h2>
-<p>以下命令以 PEAR 仓库根为起点。先按 <a href="../examples/hei_rebot/README.md">HEI README</a>准备依赖、资产和 PYTHONPATH。仿真需单独启动 <a href="../examples/so_arm/QWEN_MTP.md">Qwen 服务</a>与<a href="../examples/hei_rebot/README.md#visual-stock-and-sam-31">视觉服务</a>，每次运行选新目录。本次更新仅核对资料与本地接口。</p>
+</details>
+<details id="audit" class="fold sub">
+<summary><h3><small>附录</small>复核入口</h3></summary>
+<p>以下命令以 PEAR 仓库根为起点。先按 <a href="../examples/hei_rebot/README.md">HEI README</a> 准备依赖、资产和 <code>PYTHONPATH</code>。历史归档核查和传感器实验分开。</p>
 <pre><code class="language-bash"># 只读检查归档，并用当前源码重新构建仿真做首帧几何复核，不调用模型
 uv run --no-project python ../_assets/runs/hei-architecture-1220/audit.py
 uv run --no-project python ../_assets/runs/hei-architecture-1220/projection.py
 </code></pre>
-<pre><code class="language-bash"># 复用历史任务初态，使用当前默认 GPU 图像与上下文，不承诺重现旧版行为
-uv run --no-project python -m examples.hei_rebot.restock \
-  --scene-seed 0 --episode-seed 3605005100 --sku Coke375 --out runs/order-current
-
-# 只改成像后端，保持相同任务与模型档位
-uv run --no-project python -m examples.hei_rebot.restock \
-  --scene-seed 0 --episode-seed 3605005100 --sku Coke375 \
-  --optical-backend mujoco --out runs/order-raster
-</code></pre>
-<p><strong>用当前视觉链路复跑 Cedar 的初态。</strong> 先在配有 SAM 3.1 和 CUDA 的环境中单独启动 <code>uv run --no-project python -m examples.hei_rebot.sam31_api --port 5598 --warmup</code>。Qwen 服务端需要 <code>--thinking --max-model-len 12288</code>。下例按默认端口写，使用其他端口时前后端需一致。Cedar 当时使用旧版检测器，新旧视觉请求协议已变，下例复用起点与思考设置，无法逐轮复现原实验。</p>
+<p><strong>在线传感器实验。</strong> 启动 <a href="../examples/so_arm/QWEN_MTP.md">Qwen</a> 与 <a href="../examples/hei_rebot/README.md#visual-stock-and-sam-31">SAM 3.1</a>。按<a href="../examples/hei_rebot/navigation/README.md">导航说明</a>准备隔离的本机 Nav2 环境。将 <code>SURVEY_NPZ</code> 设为独立 RGB-D 测绘参考库路径，<code>MAP_JSON</code> 设为同场地、<code>initial</code> 为 <code>null</code> 的配置路径。每次选择新输出目录。</p>
 <pre><code class="language-bash">uv run --no-project python -m examples.hei_rebot.restock \
-  --scene-seed 0 --episode-seed 2993204175 --sku Coke375 \
-  --thinking --port 5599 --segment-port 5598 --optical-backend mujoco \
-  --out runs/order-cedar-check
+  --sensor-survey "$SURVEY_NPZ" --navigation-config "$MAP_JSON" \
+  --sku Coke375 --out runs/order-current
 </code></pre>
+<p>默认随机抽取底盘起点与中层前排左区或右区。复现使用 <code>--episode-seed</code>，只控制场景生成。底盘起点仍须独立测量。切换成像后端可显式加 <code>--optical-backend mujoco</code>，保持其他条件一致。</p>
 <p><strong>核对归档。</strong> 本地可查看<a href="../../_assets/runs/hei-architecture-1222/audit.py">统计脚本</a>、<a href="../../_assets/runs/hei-architecture-1222/audit.log">统计输出</a>、<a href="../../_assets/runs/hei-architecture-1222/snapshot.json">逐单结果</a>、<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/index.html">在线回放</a>与<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/vision/index.html">视觉对照</a>。<code>requests.jsonl</code> 第 n 行是第 n 轮动作之前的输入，接触审计中的 <code>after=n</code> 则是动作之后。对齐时还要核对 tick、相机和商品实例。</p>
-<pre><code class="language-bash"># 仅在已有合规教师样本和本地兼容 HF 模型时使用。训练产物需单独验证部署
+<pre><code class="language-bash"># STOCK_ROOT 指向包含原始 case-* 子目录的库存归档，仅训练复验通过的 train 样本
 uv run --no-project python -m examples.hei_rebot.learning \
-  --sft runs/verified-order/sft.jsonl --model "$MODEL" --out runs/order-sft.pt
+  --stock-root "$STOCK_ROOT" --model "$MODEL" --out runs/inventory-sft.pt
 </code></pre>
-<p>相关测试包括 <a href="../tests/examples/test_hei_restock_observation_on_cpu.py">观测与导出</a>、<a href="../tests/examples/test_hei_restock_history_on_cpu.py">历史查询</a>、<a href="../tests/examples/test_hei_spatial_on_cpu.py">空间测量</a>、<a href="../tests/examples/test_hei_order_score_on_cpu.py">订单验收</a>、<a href="../tests/examples/test_hei_learning_on_cpu.py">训练算子</a>和<a href="../tests/examples/test_hei_channels_on_cpu.py">离线通道</a>。本机 <code>_assets</code> 下的原始数据和相邻仓库不随 PEAR 源码分发。网页版内嵌旧回合首帧和 Cedar 第 31、32 轮三视图，离线阅读无需连接机器人、模型或 Viewer 服务。打开完整实验回放或源文件需要本地工作区。</p></article>
-<footer>RetailEye　/　HEI　　 <a href="#start">回到开头 ↑</a></footer></main>
+<p>相关测试包括 <a href="../tests/examples/test_hei_restock_observation_on_cpu.py">观测与归档核对</a>、<a href="../tests/examples/test_hei_restock_history_on_cpu.py">离线历史查询</a>、<a href="../tests/examples/test_hei_spatial_on_cpu.py">空间测量</a>、<a href="../tests/examples/test_hei_order_score_on_cpu.py">订单验收</a>、<a href="../tests/examples/test_hei_learning_on_cpu.py">训练算子</a>和<a href="../tests/examples/test_hei_channels_on_cpu.py">离线通道</a>。本机 <code>_assets</code> 下的原始数据和相邻仓库不随 PEAR 源码分发。网页版内嵌旧回合首帧和 Cedar 第 31、32 轮三视图，离线阅读无需连接机器人、模型或 Viewer 服务。打开完整实验回放或源文件需要本地工作区。</p>
+</details>
+    <details id="background" class="fold sub"><summary><h3>实验范围与历史记录</h3></summary>
+      <blockquote>
+<p>标为 <code>_assets</code> 的实验文件与 <code>127.0.0.1</code> 页面依赖本地工作区。云端阅读可直接查阅<a href="#results">补货实验汇总</a>。</p>
+</blockquote>
+<p><strong>Qwen 已在仿真里自主找到正确的 Coke375，抓起、举高并带瓶转向。整单补货还没有通过验收。</strong> 目前最值得解决的是三个连续问题。换视角后怎样确认仍在看同一瓶？底盘运动后瓶子是否还跟着手？到了货架前，怎样看出哪里能放、手是否够得到？</p>
+<p><a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/REPORT.md">12 月 22 日的实验归档</a>有 29 个从头启动的回合，覆盖 21 个种子和 1,331 个有回执的 Cell。21 个回合被中断，8 个因异常结束，全部缺少终局声明，独立物理验收也没有通过。它们横跨多个代码版本和视觉配置，不能据此估计当前版本自然跑完的成功率。</p>
+<p><strong>当前分工。</strong> SAM 3.1 按商品描述直接分割单帧 RGB，并用自身分数排序。一个 Qwen 根据工单、三路 RGB、可查询的前置深度、电机读数和本回合记录写短程序。框架帮它对照命令、位移与开口，机器人执行实际可达的运动，模型看下一帧再决定。独立评分器核对商品、来源、放置位置与稳定性。观察、纠偏和结束仍由模型自己选择。</p>
+<p><strong>12 月 24 日复核。</strong> <a href="#results">补货实验报告</a>把几何、决策和物理结果分开。已知直立且瓶底可靠时保留 CAD。面对 12 个倾倒姿态，前置 RGB-D 将首选接触中点平均误差从 95.96 mm 降到 4.01 mm。Qwen 在固定的 18 个样例中都选对接口，实际得到 14 份非空结果。另一次较早的 Astra 接管共 8 条路线，没有通过整单验收。两组没有配对执行，尚不能判断提示更新对整单的影响。</p>
+<p><strong>阅读路径。</strong> <a href="#case">现场对照</a>解释失持先于张爪的证据，<a href="#policy">反馈链路</a>说明 Qwen 实际读到什么，<a href="#sim">空间测量</a>追踪一个候选怎样从 RGB 走到三维，<a href="#memory">记忆</a>区分视点、物体和手的历史，<a href="#data">训练</a>把这些失败转为可独立验证的课程。</p>
+<p>本文以单件补货为可复现的最小任务，设计范围延伸到巡检、复扫、记忆、训练与真机接口。<strong>现有</strong>指工作树中能定位的行为，<strong>实测</strong>注明实验条件，<strong>建议</strong>是待评审的工程选择。文中的目标接口、训练批次和验收指标没有改变当前运行方式。</p>
+    </details>
+  </details>
+</article>
+<footer><a href="hei_architecture.md">Markdown 原文 ↗</a><a href="#start">返回摘要 ↑</a></footer>
+</main>
 <dialog aria-label="模型收到的相机原图"><img alt=""><form method="dialog"><button>关闭</button></form></dialog>
 <script>
-const report = document.getElementById("results");
-function openReport() { if (location.hash === "#results") report.open = true; }
-window.addEventListener("hashchange",openReport);
-document.querySelector('a[href="#results"]').onclick=()=>{report.open=true};
-openReport();
+// The local viewer inserts its lab after the header. The offline report has no lab.
+const studio = document.getElementById('studio');
+if (studio) {
+  const media = document.getElementById('media');
+  media.append(studio);
+  media.hidden = false;
+}
+
+const collapse = document.getElementById('collapse');
+document.addEventListener('toggle', () => {
+  collapse.disabled = !document.querySelector('.fold[open]');
+}, true);
+collapse.onclick = () => {
+  document.querySelectorAll('.fold[open]').forEach(section => section.open = false);
+  history.replaceState(null, '', location.pathname + location.search);
+  window.scrollTo(0, 0);
+};
+
+function revealSection() {
+  const target = document.getElementById(location.hash.slice(1));
+  if (!target || !target.closest('details')) return;
+  for (let item = target.closest('details'); item; item = item.parentElement.closest('details')) {
+    item.open = true;
+  }
+  target.scrollIntoView();
+}
+window.addEventListener('hashchange', revealSection);
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (link && link.hash === location.hash) revealSection();
+});
+revealSection();
+
+const choices = document.getElementById('choices');
+let choicesWereOpen;
+window.addEventListener('beforeprint', () => {
+  choicesWereOpen = choices.open;
+  choices.open = true;
+});
+window.addEventListener('afterprint', () => {
+  choices.open = choicesWereOpen;
+});
+document.getElementById('print').onclick = () => window.print();
+
 const switches = document.querySelectorAll('.choice button');
 switches.forEach(button=>button.onclick=()=>{
   switches.forEach(b=>{
@@ -1603,19 +2224,19 @@ switches.forEach(button=>button.onclick=()=>{
   });
 });
 const dialog=document.querySelector("dialog");
+document.querySelectorAll(".order li a").forEach(link=>link.onclick=event=>{
+ if(event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+ event.preventDefault();
+ const im=dialog.querySelector("img");
+ im.alt=link.getAttribute("aria-label");
+ im.src=link.href;
+ dialog.showModal();
+});
 document.querySelectorAll("figure button").forEach(btn=>btn.onclick=()=>{
  const im=dialog.querySelector("img");im.src=btn.querySelector("img").src;im.alt=btn.innerText;dialog.showModal();
 });
 dialog.onclick=()=>dialog.close();
-const links = [...document.querySelectorAll("nav a")], heads=[...document.querySelectorAll("h2")];
-function progress(){
- let pos = heads.filter(h=>h.getBoundingClientRect().top<104).length-1;
- links.forEach((l,i)=>l.classList.toggle("on",i===pos));
- document.querySelector("#track").style.width=(100*scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight))+"%";
-}
-addEventListener("scroll",progress,{passive:true});addEventListener("resize",progress);progress();
 const slider=document.querySelector("#rate");
 slider.oninput=()=>{const p=slider.value/100;document.querySelector("#prob").textContent=slider.value+"%";
  document.querySelector("#mixed").textContent=(100*(1-p**4-(1-p)**4)).toFixed(2)+"%"};
-document.querySelector("#print").onclick=()=>window.print();
 </script></body></html>

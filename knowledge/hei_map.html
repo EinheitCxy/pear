@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RetailEye · HEI 补货架构图</title>
+<style>
+:root{color-scheme:light dark;--paper:#f6f8f5;--panel:white;--ink:#142f33;--muted:#4a6468;--line:#cbdad8;--flow:#006c60;--tint:#e1f3ec;--accent:#b4481d;--warm:#fdf0e5;--mono:ui-monospace,Consolas,monospace}
+@media(prefers-color-scheme:dark){:root{--paper:#0e1c21;--panel:#14272b;--ink:#ecf7f3;--muted:#b1c7c9;--line:#385055;--flow:#70e4c7;--tint:#1a403c;--accent:#ffb07d;--warm:#462d25}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.65 system-ui,"Noto Sans CJK SC","Microsoft YaHei",sans-serif}
+a{color:var(--flow);text-underline-offset:4px}
+a:hover{color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+main{width:min(1180px,94%);margin:auto;padding-bottom:32px}
+header,nav,footer,.links,.head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,footer,.head{justify-content:space-between}
+header{padding:21px 0;border-bottom:1px solid var(--line);font-size:14px}
+.brand{font:650 18px var(--mono);letter-spacing:-.5px}
+.brand span{background:var(--ink);color:var(--panel);padding:6px 8px;border-radius:5px;margin-right:9px}
+.links{gap:20px}
+.links a,footer a{text-decoration:none}
+.head{margin:26px 0 20px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(24px,3vw,34px);letter-spacing:-.04em;line-height:1.25}
+small,.eyebrow{font:12px/1.7 var(--mono);letter-spacing:.08em;color:var(--muted)}
+.eyebrow{margin-bottom:7px}
+nav{gap:4px;background:var(--panel);padding:4px;border:1px solid var(--line);border-radius:11px}
+nav a{padding:10px 18px;text-decoration:none;font-size:15px;font-weight:600;line-height:24px;border-radius:7px}
+nav a[aria-current]{background:var(--flow);color:var(--panel)}
+article{border:1px solid var(--line);background:var(--panel);border-radius:16px;overflow:hidden}
+.map{padding:24px 28px;background-image:radial-gradient(color-mix(in srgb,var(--line) 55%,transparent) .8px,transparent .9px);background-size:18px 18px}
+h2{font-size:21px;line-height:1.5}
+.hint{font-size:14px;color:var(--muted);margin:4px 0 16px}
+.route{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:48px}
+.node{text-align:center;position:relative;display:block;text-decoration:none;color:var(--ink);min-width:0}
+.node svg{display:block;width:100%;height:145px;stroke:var(--ink);stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6;fill:var(--panel)}
+.node:hover svg{stroke:var(--flow)}
+.node strong{font-size:18px;display:block;margin-top:8px}
+.node:hover strong{text-decoration:underline}
+.node span{display:block;font-size:14px;color:var(--muted)}
+.node:not(:last-child):after{content:"";position:absolute;top:72px;left:100%;width:48px;border-top:2px solid var(--flow)}
+.node:not(:last-child):before{content:"";position:absolute;top:68px;left:calc(100% + 38px);width:8px;height:8px;border-top:2px solid var(--flow);border-right:2px solid var(--flow);transform:rotate(45deg)}
+.node.future:after{border-top-style:dashed}
+.node.future:before,.node.future:after{border-color:var(--muted)}
+.back{color:var(--flow);font-size:14px;font-weight:600;text-align:center;position:relative;margin:16px calc(12.5% - 18px) 0;padding-top:14px}
+.back:before{content:"";position:absolute;inset:0 0 10px;border:2px solid currentColor;border-top:0;border-radius:0 0 12px 12px}
+.back:after{content:"";position:absolute;left:-4px;top:0;width:8px;height:8px;border-top:2px solid;border-left:2px solid;transform:rotate(45deg)}
+.back span{position:relative;padding:4px 12px;background:var(--panel)}
+.note{font-size:15px;margin-top:22px;background:var(--tint);color:var(--flow);padding:12px 18px;border-radius:8px}
+.bottom{display:grid;grid-template-columns:1fr 1fr;gap:24px;padding:22px 28px;border-top:1px solid var(--line)}
+.bottom>div+div{border-left:1px solid var(--line);padding-left:24px}
+h3{font-size:16px;margin-bottom:5px}
+p{font-size:15px;color:var(--muted)}
+.bottom a{display:inline-block;font-size:14px;margin-top:10px}
+.evidence{margin:18px 0;padding:16px 20px;border-left:3px solid var(--accent);background:var(--warm);font-size:15px}
+.evidence strong{color:var(--accent);margin-right:10px}
+footer{font-size:14px}
+.f{fill:var(--flow);stroke:var(--flow)}.t{fill:var(--tint);stroke:var(--flow)}.w{fill:var(--warm);stroke:var(--accent)}
+.e{fill:none;stroke:var(--flow)}.o{fill:none;stroke:var(--accent)}.n{fill:none}.s{fill:var(--paper)}.wire{stroke:var(--muted);fill:none;stroke-dasharray:4 4}
+@media(max-width:960px){.route{gap:26px}.node:not(:last-child):after{width:26px}.node:not(:last-child):before{left:calc(100% + 16px)}.map{padding:20px}.node strong{font-size:16px}.back{margin-inline:calc(12.5% - 10px)}}
+@media(max-width:760px){
+main{width:94%}.head{margin:20px 0 14px}header{padding:16px 2px}.links{gap:14px}
+nav{width:100%;gap:0}nav a{flex:1;text-align:center;font-size:14px;padding:10px 0}
+.map,.bottom{padding:16px}.bottom{grid-template-columns:1fr;gap:16px}.bottom>div+div{border:0;border-top:1px solid var(--line);padding:14px 0 0}
+.route{grid-template-columns:1fr;gap:25px}.node{display:grid;grid-template-columns:min(40%,155px) 1fr;column-gap:14px;text-align:left}
+.node svg{grid-row:1/3;height:92px}.node strong{align-self:end;margin:0}.node span{align-self:start;font-size:13px}
+.node:not(:last-child):after{border-top:0;border-left:2px solid var(--flow);width:0;height:19px;top:calc(100% + 2px);left:min(20%,77.5px)}
+.node:not(:last-child):before{top:calc(100% + 11px);left:calc(min(20%,77.5px) - 4px);transform:rotate(135deg)}
+.node.future:after{border-left:dashed 2px var(--muted)}
+.back{margin:14px 0 0;padding:10px;background:var(--tint);border-radius:6px}.back span{background:none;padding:0}.back:before{display:none}.back:after{display:none}.back span:before{content:"↺  "}
+footer{gap:8px}.evidence{padding:14px}h2{font-size:18px}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+  <g id="bottle">
+    <path class="t" d="M-6 0h12v15c0 7 10 12 10 22v41q0 6-5 6h-22q-5 0-5-6V37c0-10 10-15 10-22Z"/>
+    <rect class="w" x="-7" y="-3" width="14" height="8" rx="2"/>
+    <path class="w" d="M-16 41q16 4 32 0v24q-16 5-32 0Z"/>
+    <path class="o" d="M-10 57q5-10 11-4t10-4"/>
+  </g>
+  <g id="photo">
+    <rect class="s" x="10" y="12" width="146" height="100" rx="7"/>
+    <rect x="8" y="8" width="146" height="100" rx="7"/>
+    <path class="n" d="M9 26h145M17 17h3m6 0h3m6 0h3M19 90h125"/>
+    <use href="#bottle" transform="translate(50 40) scale(.59)"/>
+    <use href="#bottle" transform="translate(85 35) scale(.65)"/>
+    <use href="#bottle" transform="translate(119 43) scale(.55)"/>
+    <path stroke-width="2.6" class="e" d="M66 46V31h12m14 0h12v15m0 35v15H92m-14 0H66V81"/>
+  </g>
+  <g id="chip">
+    <g transform="matrix(1 .19 -.55 .65 69 9)">
+      <path d="M0 0h104v104H0z" class="s" transform="translate(4 9)"/>
+      <path d="M0 0h104v104H0z"/>
+      <path class="e" d="M12 12h80v80H12zM22 22h60v60H22zM42 22v60M62 22v60M22 42h60M22 62h60"/>
+      <path class="t" d="M22 22h20v20H22zM62 62h20v20H62z"/><path class="f" d="M42 42h20v20H42z"/>
+      <path class="n" d="M15 0v-10M32 0v-10M49 0v-10M66 0v-10M83 0v-10M18 113v10M35 113v10M52 113v10M69 113v10M86 113v10M0 18h-12M0 35h-12M0 52h-12M0 69h-12M0 86h-12M108 22h12M108 39h12M108 56h12M108 73h12M108 90h12"/>
+    </g>
+  </g>
+  <g id="cell">
+    <path class="s" d="m26 12 141 14v94L26 106z"/>
+    <path d="m20 7 142 14v94L20 101z"/>
+    <path class="t" d="m20 7 142 14v19L20 26z"/>
+    <path class="e" stroke-width="3" d="M30 17h1m6 1h1m6 1h1M34 43l6 6-6 5m12-1 10 1"/>
+    <path stroke-width="4" class="e" d="m66 55 39 4M50 68l28 3m9 1 43 4M50 84l52 5"/>
+    <path class="o" stroke-width="4" d="m113 60 26 3M33 82l7 1m71 7 17 2"/>
+  </g>
+  <g id="empty-arm">
+    <path d="m34 99 47-14 48 13-49 16z" class="t"/>
+    <path d="m34 99 46 15 49-16v13l-49 15-46-14z"/>
+    <path class="s" d="M73 96V26l11-4 10 4v70l-11 4z"/>
+    <path d="m84 99V31l10-5M73 26l11 5" class="n"/>
+    <rect x="64" y="9" width="39" height="15" rx="5"/><circle class="f" cx="74" cy="17" r="3"/><circle class="e" cx="94" cy="17" r="3"/>
+    <path stroke-width="13" class="n" d="M83 49 53 41 26 72 48 84M84 49l34-14 23 30 19-14"/>
+    <path stroke-width="9" fill="none" stroke="var(--tint)" d="M83 49 53 41 26 72 48 84M84 49l34-14 23 30 19-14"/>
+    <circle class="t" cx="53" cy="41" r="7"/><circle class="t" cx="26" cy="72" r="7"/><circle class="t" cx="118" cy="35" r="7"/><circle class="t" cx="141" cy="65" r="7"/>
+    <path class="n" stroke-width="3" d="m45 87 7 4 6-7-6-5m102-31 7-7 11 13-7 6"/>
+  </g>
+  <g id="arm">
+    <use href="#empty-arm"/>
+    <use href="#bottle" transform="translate(170 38) scale(.53)"/>
+  </g>
+  <g id="fit">
+    <use href="#bottle" transform="translate(135 35) rotate(62) scale(1.28)"/>
+    <path class="wire" d="M20 96 158 23M49 53l31 60M87 33l31 60"/>
+    <g stroke-width="4" stroke-linecap="round" class="e">
+      <path d="m49 74 .2 0m4-11 .2 0m11-3 .2 0m7-11 .2 0m6 16 .2 0m-6 12 .2 0m18-8 .2 0m6-15 .2 0m9 4 .2 0m8-14 .2 0m8-11 .2 0M40 89h.2m17 6h.2m12-8h.2"/>
+    </g>
+  </g>
+  <g id="grip" transform="translate(95 66) rotate(62) scale(.76) translate(-95 -66)">
+    <use href="#bottle" transform="translate(93 12) scale(1.24)"/>
+    <path class="t" d="M18 36h23v12l28 5v20l-51 5zM168 36h-23v12l-28 5v20l51 5z"/>
+    <path class="wire" d="M93 29v56M59 63h68"/>
+    <path class="e" stroke-width="2" d="M29 94h38l-7-6m7 6-7 6m97-6h-38l7-6m-7 6 7 6"/>
+    <circle class="f" cx="73" cy="63" r="3"/><circle class="f" cx="113" cy="63" r="3"/>
+  </g>
+  <g id="log">
+    <path class="t" d="M52 24h100v99H52z"/><path class="s" d="M44 16h100v99H44z"/>
+    <rect x="36" y="8" width="100" height="99" rx="4"/>
+    <path class="n" d="M51 23h51M51 31h28"/>
+    <path stroke-width="3" class="e" d="m51 49 4 4 7-9m-11 24 4 4 7-9M72 50h44M72 69h35"/>
+    <path stroke-width="3" class="o" d="m52 84 8 8m-8 0 8-8m12 4h49"/>
+  </g>
+</defs>
+</svg>
+<main>
+  <header>
+    <div class="brand"><span>RE</span>RetailEye</div>
+    <div class="links"><a href="hei_architecture.html#strategy">为什么做补货 ↗</a><a href="hei_architecture.html#system">完整架构 ↗</a><a href="hei_architecture.html#results">实验结果 ↗</a><a href="summary_loopros_hei.html">四框架对照 ↗</a></div>
+  </header>
+  <div class="head">
+    <div><div class="eyebrow">PEAR  /  HEI REBOT LIFT　·　2026.12.27</div><h1>一瓶可乐的补货流程</h1></div>
+    <nav aria-label="切换架构图">
+      <a href="#loop" aria-current="page">在线闭环</a>
+      <a href="#grasp">抓取提案</a>
+      <a href="#nav2">单机导航</a>
+      <a href="#learn">离线训练</a>
+    </nav>
+  </div>
+  <section data-view="loop">
+    <article>
+      <div class="map">
+        <h2>谁决定下一步，谁控制机械臂？</h2>
+        <p class="hint">仿真工单要求从地面箱取一瓶 Coke375，放到指定货架。点击图中各环节查看原理。</p>
+        <div class="route">
+          <a class="node" href="hei_architecture.html#policy">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#photo" transform="translate(15 -1)"/><use href="#photo" transform="translate(2 10)"/></svg>
+            <strong>相机与电机</strong><span>前置和双腕 RGB<br>实测值与控制目标</span>
+          </a>
+          <a class="node" href="hei_architecture.html#memory">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#chip"/></svg>
+            <strong>Qwen3.8-27B AWQ</strong><span>结合工单和回合记忆<br>写一段受限 Python</span>
+          </a>
+          <a class="node" href="hei_architecture.html#policy">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#cell"/></svg>
+            <strong>Cells 与 ARI</strong><span>从 15 个工具中按需调用<br>串行执行并记录结果</span>
+          </a>
+          <a class="node" href="hei_architecture.html#sim">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#arm"/></svg>
+            <strong>HEI · MuJoCo</strong><span>双臂、升降与底盘<br>按关节与力矩限制运动</span>
+          </a>
+        </div>
+        <div class="back"><span>新画面、电机读数和调用回执进入下一轮</span></div>
+      </div>
+      <div class="bottom">
+        <div><h3>模型如何判断是否还夹着瓶子？</h3><p>Qwen 对照腕图、夹爪开度和闭合后的位移，决定继续搬运、换视角或重抓。前置深度可通过工具查询。</p><a href="#grasp">看模型如何选抓取点 →</a></div>
+        <div><h3>谁判定补货成功？</h3><p>独立评分器逐步核对商品、来源、放置区域和稳定性。真实接触和瓶子位姿仅供仿真验收与诊断，模型看不到这些字段。</p><a href="hei_architecture.html#evaluation">查看评分依据 ↗</a></div>
+      </div>
+    </article>
+    <div class="evidence"><strong>回放 · Cedar</strong>第 31 轮底盘前移时，手指已经脱离瓶身。第 32 轮 Qwen 看到空夹后才张爪。 <a href="hei_architecture.html#case">对照两轮画面 ↗</a></div>
+  </section>
+  <section data-view="grasp" hidden>
+    <article>
+      <div class="map">
+        <h2>从图像中的目标到指尖的位置</h2>
+        <p class="hint">以倒下的瓶子为例。图示为前置 RGB-D 路径，左右腕相机只提供 RGB。</p>
+        <div class="route">
+          <a class="node" href="hei_architecture.html#sim">
+            <svg viewBox="0 0 190 132" aria-hidden="true">
+              <rect x="19" y="12" width="152" height="109" rx="8" class="s"/>
+              <path class="n" d="M19 29h152M28 21h3m6 0h3m6 0h3"/>
+              <use href="#bottle" transform="translate(130 51) rotate(62) scale(1.05)"/>
+              <path class="e" stroke-width="2.8" d="M41 53V39h15m74 0h15v14m0 40v15h-15m-74 0H41V93"/></svg>
+            <strong>SAM 3.1 分割</strong><span>按商品描述找轮廓<br>模型选择目标框</span>
+          </a>
+          <a class="node" href="hei_architecture.html#sim">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#fit"/></svg>
+            <strong>前置深度</strong><span>从同一帧提取可见点<br>估计瓶轴与表面</span>
+          </a>
+          <a class="node" href="hei_architecture.html#policy">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#grip"/></svg>
+            <strong>propose_<wbr>grasps</strong><span>检查可见障碍和双臂 IK<br>返回候选或空结果</span>
+          </a>
+          <a class="node" href="hei_architecture.html#explore">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#cell"/></svg>
+            <strong>Qwen 组合动作</strong><span>选择手臂与接近姿态<br>再发移动和闭爪指令</span>
+          </a>
+        </div>
+        <div class="note">抓取提案只读。模型可以放弃候选、移动视角后重新测量，也可以根据候选写出动作程序。</div>
+      </div>
+      <div class="bottom">
+        <div><h3>直立且瓶底位置可靠 → CAD</h3><p>用已知 SKU 和瓶底位置计算抓点。两个直立姿态给定准确瓶底后，CAD 平均误差小于 0.01 mm，RGB-D 为 1.23 mm。</p><a href="hei_architecture.html#policy">查看两条调用示例 ↗</a></div>
+        <div><h3>瓶子倾倒或几何未知 → RGB-D</h3><p>在 12 个非直立 Coke375 姿态上，旧版获得准确瓶底，新版获得参考框。首选接触中点平均误差从 95.96 mm 降至 4.01 mm。</p><a href="hei_architecture.html#results">查看对照条件 ↗</a></div>
+      </div>
+    </article>
+    <div class="evidence"><strong>离线检查</strong>Qwen 在 18 个样例中都选对了调用方式，14 次获得非空候选。该检查没有驱动电机，抓起和放稳仍需实跑。</div>
+  </section>
+  <section data-view="nav2" hidden>
+    <article>
+      <div class="map">
+        <h2>车开到了，为什么还有 3 次没通过？</h2>
+        <p class="hint">同一模拟过道，8 个随机起点。前置 RGB-D 先定位，Qwen 自己算停车点。下图展示空载导航流程。</p>
+        <div class="route">
+          <a class="node" href="hei_architecture.html#nav-results">
+            <svg viewBox="0 0 190 132" aria-hidden="true">
+              <rect x="14" y="10" width="162" height="33" rx="4" class="s"/>
+              <g class="t"><circle cx="33" cy="27" r="10"/><circle cx="60" cy="27" r="10"/><circle cx="87" cy="27" r="10"/><circle cx="157" cy="27" r="10"/></g>
+              <circle class="e" cx="124" cy="27" r="11" stroke-dasharray="3 3"/>
+              <rect x="25" y="76" width="45" height="39" rx="8" class="wire"/>
+              <path d="M41 89l13 13m0-13-13 13" class="o" stroke-width="3"/>
+              <rect x="101" y="76" width="46" height="39" rx="8" class="t"/>
+              <path class="e" stroke-width="3" d="M124 95V48m-6 8 6-8 6 8"/>
+              <circle cx="124" cy="95" r="4" class="f"/>
+            </svg>
+            <strong>Qwen 选站位</strong><span>按货架分区和退距计算<br>首次算对 7/8</span>
+          </a>
+          <a class="node" href="hei_architecture.html#nav2">
+            <svg viewBox="0 0 190 132" aria-hidden="true">
+              <rect x="11" y="10" width="168" height="112" rx="8" class="s"/>
+              <path class="wire" d="M30 103 157 29"/>
+              <rect x="75" y="44" width="43" height="45" rx="3" class="w"/>
+              <path class="o" d="M75 59h43M94 44v15h6V44"/>
+              <path class="e" stroke-width="3.5" d="M30 103h98q29 0 29-29V29m-7 9 7-9 7 9"/>
+              <circle cx="30" cy="103" r="6" class="f"/>
+              <circle cx="157" cy="29" r="13" class="e" stroke-dasharray="2 4"/>
+            </svg>
+            <strong>回合常驻 Nav2</strong><span>规划路线，绕开障碍<br>MPPI Omni 控制横移</span>
+          </a>
+          <a class="node" href="hei_architecture.html#nav2-integration">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#empty-arm"/></svg>
+            <strong>HEI 仿真执行</strong><span>沿用 18 通道接口<br>反馈位移和停车状态</span>
+          </a>
+          <a class="node" href="hei_architecture.html#nav-measures">
+            <svg viewBox="0 0 190 132" aria-hidden="true">
+              <rect class="s" x="20" y="19" width="150" height="97" rx="9"/>
+              <path class="wire" d="M34 52V33h19m83 0h19v19M34 82v19h19m83 0h19V82"/>
+              <circle cx="95" cy="67" r="27" class="t"/>
+              <path class="e" stroke-width="4" d="m81 67 10 10 19-21"/>
+            </svg>
+            <strong>停车后拍照复核</strong><span>8/8 到达最终请求位置<br>5/8 通过任务验收</span>
+          </a>
+        </div>
+        <div class="note">4 次首次导航失败，Qwen 都换站到达。按原规则，2 次全局无路后换站计入通过，2 次局部控制失败后换站单列。另有 1 次，模型把停车点算偏了 10 cm。</div>
+      </div>
+      <div class="bottom">
+        <div><h3>谁来决定换站？</h3><p>Nav2 负责行驶。找不到路或无法继续控制时，Qwen 看回执和新画面，再提交新的停车点。</p><a href="hei_architecture.html#nav-results">查看 8 次验收明细 ↗</a></div>
+        <div><h3>下一步怎样接上机械臂？</h3><p>从同一持瓶姿势起步，先查转弯和停车会不会掉瓶，再看手臂能否放稳并退出。</p><a href="hei_architecture.html#nav2-trial">查看对照实验方案 ↗</a></div>
+      </div>
+    </article>
+    <div class="evidence"><strong>本轮范围</strong>受控程序启动首帧定位，默认命令不变。跨店定位、持瓶上架和真机待测。 <a href="../../_assets/runs/hei-nav2-20261226/report/index.html#auto">逐回合回放 ↗</a> · <a href="hei_architecture.html#stack">12 项选型 ↗</a> · <a href="https://github.com/ros-navigation/navigation2">官方仓库 ↗</a></div>
+  </section>
+  <section data-view="learn" hidden>
+    <article>
+      <div class="map">
+        <h2>什么样的经验能进入训练集？</h2>
+        <p class="hint">实线表示已运行的示范与筛选，虚线表示待接通的商超训练和复评。</p>
+        <div class="route">
+          <a class="node" href="hei_architecture.html#data">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#cell"/></svg>
+            <strong>Astra 6.3 教师</strong><span>接管 Qwen 的失败断点<br>尝试恢复并记录程序</span>
+          </a>
+          <a class="node future" href="hei_architecture.html#evaluation">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#log"/></svg>
+            <strong>独立验收</strong><span>对照声明与实际结果<br>核对学生可见输入</span>
+          </a>
+          <a class="node future" href="hei_architecture.html#training">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#chip"/></svg>
+            <strong>Qwen 学习 · 计划</strong><span>SFT 学习决策代码<br>再按同初态分组做 GRPO</span>
+          </a>
+          <a class="node" href="hei_architecture.html#roadmap">
+            <svg viewBox="0 0 190 132" aria-hidden="true"><use href="#arm"/></svg>
+            <strong>物理复评 · 计划</strong><span>对照留出工单的放稳率<br>同时检查滑脱与碰撞</span>
+          </a>
+        </div>
+        <div class="note">这批示范停在独立验收。商超订单的学生 SFT 尚未启动，桌面方块训练与商超任务分别统计。</div>
+      </div>
+      <div class="bottom">
+        <div><h3>在线记忆</h3><p>每轮保留近期调用、拍摄视点和物体线索。运动后 Qwen 需要重新核对位置，历史轨迹只供查询。</p><a href="hei_architecture.html#memory">查看记忆结构 ↗</a></div>
+        <div><h3>离线证据</h3><p>保存图像、程序、执行回执和物理评分。失败回合能帮助诊断失持，但重抓成功仍不足以证明订单完成。</p><a href="hei_architecture.html#data">查看样本格式 ↗</a></div>
+      </div>
+    </article>
+    <div class="evidence"><strong>教师接管实验</strong>7 个断点共尝试 8 条路线，记录 543 轮回复。整单验收通过 0/8，导出合格训练样本 0 条。 <a href="hei_architecture.html#results">查看失败分析 ↗</a></div>
+  </section>
+  <footer><small>HEI　/　单件补货仿真</small><div class="links"><a href="hei_architecture.html#real">真机差距</a><a href="hei_architecture.md">Markdown 原文</a></div></footer>
+</main>
+<script>
+const views = document.querySelectorAll('[data-view]');
+const tabs = document.querySelectorAll('nav a');
+function selectView() {
+  const name = [...views].some(v => '#' + v.dataset.view === location.hash)
+    ? location.hash.slice(1) : 'loop';
+  for (const view of views) view.hidden = view.dataset.view !== name;
+  for (const tab of tabs) {
+    if (tab.hash === '#' + name) tab.setAttribute('aria-current','page');
+    else tab.removeAttribute('aria-current');
+  }
+}
+window.addEventListener('hashchange', () => { selectView(); window.scrollTo(0, 0); });
+selectView();
+</script>
+</body>
+</html>

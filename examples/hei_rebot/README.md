@@ -1,29 +1,41 @@
 # RetailEye on HEI ReBot Lift
 
+For the supermarket order loop, start with [sensor-based restocking](#single-bottle-restocking-with-python-cells)
+and [Nav2 setup](navigation/README.md#补货接线和回放). The inventory task has a
+separate visual program and dataset. The fixed tabletop fixture is offline only.
+
 Read the [HEI architecture and training design (中文)](../../knowledge/hei_architecture.md) or its [offline HTML edition](../../knowledge/hei_architecture.html) for the four-framework synthesis, camera evidence, policy, simulation, memory, exploration and evaluation plan.
 
-This simulation recipe uses [RPent](https://github.com/RLinf/RPent) for toolkit scheduling, structured feedback and reviewed memory. [PyRUA-Lean](https://github.com/DAGroup-PKU/PyRUA-Lean) records calls via RobotBase. The local Cells interpreter supports assignments, indexed results, arithmetic, comparisons and bounded loops. It exposes no file access or arbitrary Python. A failed motion stops the rest of its cell. The next turn receives new camera views, robot feedback, the task and recent receipts.
+This simulation recipe uses [RPent](https://github.com/RLinf/RPent) for toolkit scheduling and structured feedback. [PyRUA-Lean](https://github.com/DAGroup-PKU/PyRUA-Lean) records calls via RobotBase. The local Cells interpreter supports assignments, indexed results, arithmetic, comparisons and bounded loops. It exposes no file access or arbitrary Python. A motion returning `execution_failed` ends the current cell. The optional `navigate` call returns a receipt that the current cell can inspect and branch on. The next turn receives new camera views, robot feedback, the task and recent receipts.
 
 ## Evidence and limits
 
-[December 24 report (中文)](../../knowledge/hei_restock_results.md) · [Task loop](../../knowledge/hei_task_loop.md) · [Hardware gaps](../../knowledge/hei_real_execution_review.md)
+[December 29 navigation, contact, recovery and training audit (中文)](../../knowledge/hei_order_audit.md)
+describes the fixed RetailMJCF friction, the bus drive model and the independent neighbor check.
+Treat the earlier studies below as historical results under their original physics and scoring.
+
+[December 28 sensor experiments (中文)](../../knowledge/hei_restock_results.md#loaded-navigation) · [Task loop](../../knowledge/hei_task_loop.md) · [Hardware gaps](../../knowledge/hei_real_execution_review.md)
 
 | Question | What was measured |
 | --- | --- |
 | Where do the pads meet? | On 12 tilted or horizontal Coke375 views with reference boxes, mean contact-centre error fell from 95.96 to 4.01 mm. Upright CAD remained more accurate with an exact base centre. |
 | Can the model choose the right interface? | On 18 development images with SAM 3.1 results, Qwen chose the expected query 18 times. Four queries returned no candidates. No motion ran in this test. |
-| Did the order pass? | An earlier Astra takeover batch used seven challenging starts and one paired variant. None of the eight routes passed. No rows qualified for order SFT. |
+| Can a loaded robot park and place? | In two further groups of six starts, Qwen selected the parking pose. Controlled manipulation completed 12/12 orders with the same source bottle. Eleven passed every physical stop sample. |
+| Can it keep holding? | After 120 s at rest, the original sequence placed 0/8. A controlled wrist change, renewed visual measurement and adjustment placed 8/8 on the same starts. Four matched repeats used only existing ARIs for the adjustment. |
+| Can a horizontal approach work? | The bottle stayed upright during pickup. One arm grasped the cap from the side and delivered 6/6 orders. With an extra 120 s at the shelf, it dropped 2/2 bottles. In a separate controlled run, changing hands to the middle of the bottle and waiting 120 s delivered 6/6. [Compare the motions](http://127.0.0.1:5191/hei-loaded/horizontal.html#both). |
+| Can Qwen do the entire task? | The first three autonomous trials and two repeats all failed. The [research dataset](#physical-order-sft) contains 198 decisions from six complete teacher orders. A subsequent geometry audit found crossed arm surfaces in five orders. Student checkpoints remain offline. |
 
 Use [the same read-only ARI](#read-only-grasp-proposals) for either input.
 Keep candidate fields together across calls. Verify the approach in a new view
 before deciding whether to close or reposition. Simulator contacts belong to the
 [evaluator](evaluation/order.py) and offline diagnostics.
 
-**Known validation failure, 2026-12-24.** The repeated-insertion test expects
-the first insert to succeed in the standard 0.92 m bay at Y = 0.130 m. That
-assertion failed before the retry checks ran. A separate static probe confirmed
-elbow interference on the nominal path. [Validation notes](../../knowledge/hei_restock_results.md#发布前验证)
-distinguish this case from the high-bay script.
+**Separate checks for geometry and recovery.** The standard 0.92 m bay obstructs
+the old single-arm insertion path. The static obstruction test keeps that result.
+The offline 1.20 m high bay exercises realignment and retry. Its vertical
+clearance test uses a joint-space path from Cartesian waypoints after the
+test lift, before moving the base. It does not count as a supermarket order.
+See [validation notes](../../knowledge/hei_restock_results.md).
 
 ## Project layout
 
@@ -35,10 +47,10 @@ Python APIs. Import shared logic directly from its owning package.
 | --- | --- | --- |
 | Tool execution | [Agent](agent.py), [Bridge](backend.py), [Cells](cells.py) | [Schemas](ari/schemas.py), [dispatch and feedback](ari/dispatch.py), [views](ari/views.py) |
 | Observations | [SAM 3.1 service](sam31_api.py), [carton masks](carton.py) | [Camera format](perception/camera.py), [registered depth](perception/spatial.py), [grasp fitting](perception/grasp.py), [shelf markers and localization](perception/shelf.py), [HTTP client](perception/client.py) |
-| Policies | [Astra](astra.py), [Student](student.py), [run](run.py) | [Code response format](agents/protocol.py), [motion episode](agents/episode.py) |
+| Policies | [Inventory teacher](stock_teacher.py), [Student](student.py) | [Code response format](agents/protocol.py), [sensor loop](restocking/online.py) |
 | Simulation | [Station](sim.py), [retail export](retail.py), [supermarket](supermarket.py) | [IK](robot/kinematics.py), [scene builder](scenes/retail.py), [shared geometry](scenes/geometry.py) |
 | Stock planning | [Planner](stock_program.py), [verifier](inventory.py) | [Public services](tasks/services.py), [prompts](tasks/prompts.py), [scenarios and brief](scenes/scenarios.py) |
-| Single-bottle restocking | [Runner](restock.py), [online loop](restocking/online.py) | [Student and teacher observations](restocking/decision.py), [episode context](restocking/context.py), [station](restocking/station.py), [SFT export](restocking/samples.py) |
+| Single-bottle restocking | [Runner](restock.py), [online loop](restocking/online.py) | [Sensor inputs](navigation/_mapped.py), [student prompt](restocking/decision.py), [episode context](restocking/context.py), [station](restocking/station.py), [sensor order verification](training/sensor_orders.py) |
 | Data and learning | [Teacher](stock_teacher.py), [replay](stock_dataset.py), [training](learning.py) | [Inspection capture](scenes/inspection.py), [trainable policy](training/policy.py) |
 | Evaluation and playback | [Reach](reach.py), [playback](stock_playback.py), [store tour](store_view.py) | [Physical probe](evaluation/probe.py), [image encoding](visualization/media.py), [HTML templates](visualization/templates/) |
 
@@ -80,34 +92,16 @@ Suction runs in a separate vacuum fixture. No camera calibration tool is exposed
 | Inventory | `get_planogram`, `get_inventory`, `get_sku`, `scan_sku` | Read the store plan, request raw carton RGB, request a prompted visual hint, or scan a selected facing from front RGB. |
 | Grasp geometry | `propose_grasps` | Query an upright CAD profile or fit a visible bottle or can in the restocking student's front RGB-D frame. Both queries are read-only. |
 | HEI motion | `move_pose`, `move_delta`, `set_gripper`, `home` | Move the selected arm or return it to the initial joint targets while keeping the gripper command. |
-| Mobile model | `move_base`, `set_lift` | Apply world-frame XY and yaw deltas or a lift height in mm. |
-| Restocking history | `recall` | Look up measured keyframes from one archived run. Available to both students and teachers on RestockStation. |
-| Privileged restocking | `tune_segment`, `execute_segment` | Plan a named interval and execute it once. |
+| Mobile model | `move_base`, `set_lift` | Apply XY and yaw deltas or a lift height in mm. Online restocking uses map axes for displacement. |
+| [Controlled Nav2](navigation/README.md) | `navigate(x=...,y=...,yaw=...)` | Choose a chassis centre in the surveyed map. Use `move_base` for fine adjustment. The [sensor experiment](#single-bottle-restocking-with-python-cells) measures its start from front RGB-D. |
+| Restocking history | `recall` | Only offline replay can attach a trajectory archive. Online queries return `None`. |
+| Offline restocking diagnostics | `tune_segment`, `execute_segment` | Plan a named interval and execute it once. |
 | Vacuum fixture | `set_suction` | Activate or vent one simulated cup in a standalone contact experiment. |
 | Completion | `finish` | Submit an inventory finding or end a motion episode. Independent checks decide acceptance. |
 
-Start a mobile station from the workspace root with the environment above.
-
-```python
-import json
-from contextlib import closing
-from examples.hei_rebot.agent import Agent
-from examples.hei_rebot.retail import build
-from examples.hei_rebot.sim import Station
-from examples.hei_rebot.scenes.scenarios import brief, scenario
-
-case, scene = scenario(14)
-model = build("sparse", inspection=scene, mobile=True)
-with closing(Station("left", model=model, records=json.loads(brief(case)))) as sim:
-    agent = Agent(sim)
-    print(agent.execute("plan = robo.get_planogram()"))
-    print(agent.execute('row = robo.scan_sku(lane="B")'))  # Case 14 maps lager to B.
-    print(agent.execute('robo.show(camera="front", box_xyxy=[255,0,385,337])'))
-    body = agent.request()  # Three HEI views and the requested focus crop.
-    print(agent.execute("robo.move_base(dx=-0.02, dyaw=0.03)"))
-    print(agent.execute("robo.set_lift(height_mm=-25)"))
-    print(agent.execute('robo.home(arm="left")'))
-```
+Use [the mobile station](sim.py) for offline cell execution and camera inspection.
+Only sensor-based restocking can call `Agent.request()`. Inventory programs
+receive the [public job and three RGB views](scenes/inspection.py) directly.
 
 `image(camera="front", pixel_xy=[320,145])` returns a frame ID, dimensions and the requested RGB value.
 Pass the ID to `segment` or `show` with the same camera to reuse that frame. A newer capture
@@ -143,61 +137,234 @@ cup.execute("robo.set_suction(enabled=True)")
 cup.execute("robo.set_suction(enabled=False)")
 ```
 
-### Fixed tabletop
+### Offline tabletop
 
-[Lento 1.0](https://lento-1.github.io/) defines the five capabilities. This binding supports named parameters, metres, world XYZ (+x forward, +y left, +z up), xyzw quaternions and radians. Each episode permits one selected arm with stationary lift at −100 mm and zero chassis speed. Use the following forms in separate cells as indicated by observations.
-
-```python
-cube = robo.ground(query="blue cube", camera="front")
-goal = robo.ground(query="yellow target", camera="front")
-```
-```python
-robo.move_pose(arm="left", xyz=[cube["xyz"][0], cube["xyz"][1], 0.905])
-robo.move_delta(arm="left", dxyz=[0, 0, -0.084])
-robo.set_gripper(arm="left", gripper=1, steps=55)
-robo.move_delta(arm="left", dxyz=[0, 0, 0.084])
-```
-After transfer, opening with −1, withdrawal and visual verification, use
-`robo.finish(status="success", summary="Cube released on the target.")`. A stuck episode uses status `stuck`.
-The program can ground and offset a surface with move_pose target={query, camera, offset_xyz}.
-See [agent.py](agent.py) for the motion prompt and [schemas](ari/schemas.py) for argument constraints.
-
-Grounding matches red, blue and yellow in front RGB at four calibrated table sites. It returns surface XYZ and pixel coordinates or fails on ambiguity. It uses neither depth nor object state. This is a restricted color detector, with no MolmoPoint weights. Contact scoring and object poses stay inside the simulation. Both wrist views are available to the policy. The wrist FOV and gripper calibration are simulated. No serial, network robot or VR bridge is activated.
-
-## Collect and replay
-
-With an authenticated Codex CLI and EGL, use a fresh output directory. Each call sends the three simulated images and observation text to gpt-6.3-astra at low reasoning effort. Each run permits seven teacher calls by default.
-
-```bash
-for side in left right; do
-  for variant in 0 1; do
-    uv run --no-project python -m examples.hei_rebot.run collect --out "runs/$side$variant" --side "$side" --variant "$variant" || exit 1
-  done
-done
-uv run --no-project python -m examples.hei_rebot.dataset --out runs/sft runs/left0 runs/right0 runs/left1 runs/right1
-```
-
-The dataset builder checks teacher metadata and code, resets each simulation, and compares replay receipts and full input including images. A single initial state cannot be repeated. Variant 0 goes to train and variant 1 to validation. Failed cells remain in subsequent context and are excluded from supervision. Raw events, turns, ledger, motor traces and verifier results stay in the episode directory. Motor arrays use [tick, measured/target, 18] with the upstream STATE_NAMES ordering. Each tick runs ten 2 ms physics steps. The fixed fixture and prompted motion heights make this a pilot for code generation and visual feedback.
-
-HEI uses coupled dynamic fingers, free objects and kinematic arm tracking. Scoring requires bilateral lift over 35 mm, held transfer over 25 mm high, then release within 25 mm of the target center. For 15 ticks the cube must rest on any face within 1 mm position and 0.5 degree rotation drift, with table contact on at least 10 ticks. Only an explicit success claim plus the final physical score earns reward.
-
-Specify --memory PATH to read reviewed notes. Add --draft-tag TAG on collect to save a successful replay as an inbox draft. Review it before running `uv run --no-project python -m examples.hei_rebot.memory publish --root PATH --tag TAG --reviewed`. The dataset builder above expects a clean memory corpus. Keep validation episodes out of training memory.
+The fixed [tabletop simulator](sim.py) retains its original ground, pose and
+motion primitives for local diagnostics. Its ideal TCP poses, camera transforms
+and motion receipts cannot enter a policy request or training example.
+The tabletop collector, online evaluator, note publisher and dataset converter
+have been removed. Archived photographs, commands and scores remain evidence
+of their original experiment.
 
 ## Student policy
 
-Use a local Hugging Face decoder-only multimodal model with a chat template and an ordinary output projection. The model and its vision encoder stay frozen. Torch trains a rank-16 residual immediately before the vocabulary projection. SFT scores the current code JSON plus EOS. One GRPO invocation samples same-reset groups, filters constant rewards and applies PEAR group advantages to generated tokens, including invalid completions. There is no update without a mixed group.
+The training entry point reads a raw **inventory** collection. For each case
+[`verified_program`](stock_dataset.py) checks the public task, camera triplet,
+teacher metadata, every request and the independently executed program.
+Only accepted cases in the training split contribute examples. The separate
+audit contains evaluator data and never enters the model.
 
 ```bash
-uv run --no-project python -m examples.hei_rebot.learning --sft runs/sft/train.jsonl --model "$MODEL" --out runs/sft.pt
-uv run --no-project python -m examples.hei_rebot.run grpo --model "$MODEL" --checkpoint runs/sft.pt --side left --out runs/grpo
-uv run --no-project python -m examples.hei_rebot.run eval --model "$MODEL" --checkpoint runs/grpo/adapter.pt --side right --variant 1 --out runs/eval
+uv run --no-project python -m examples.hei_rebot.learning \
+  --stock-root runs/stock --model "$MODEL" --out runs/stock.pt
 ```
+
+The decoder and vision encoder stay frozen. Torch trains a rank-16 residual
+immediately before the vocabulary projection. SFT scores the code JSON and
+EOS. Local Torch sampling and token scoring use the same code schema,
+camera order (including an optional focus image), and thinking-off Qwen
+template as the sensor SFT encoder and the MTP service. Sampling parameters
+and model arithmetic can still differ. The GRPO objective is a library
+function with synthetic decoder tests.
+The physical task has a separate sensor-order importer. Order GRPO remains unimplemented.
 
 Tiny decoder tests exercise gradients, parameter updates, probability replay and reload.
 The local student uses Qwen3.8-27B-AWQ-INT4 (W4A16), a 3 GiB KV cache and
 MTP-3 with thinking off by default. The shared service on GPU 1 keeps the
 model and KV cache resident, with CPU offload and sleep mode disabled.
-Training precision is unchanged. Training with this deployment stack is unverified.
+The training process uses a separate copy of the checkpoint.
+
+### Physical order SFT
+
+The primary dataset uses full Astra 6.3 Medium orders. The first request has
+zero elapsed robot ticks and no program history. Every decision is an original
+teacher response. Keep Qwen-prefix takeovers separate as auxiliary data.
+Neither set includes privileged inputs. In both sets, select usable teacher
+cells only after the complete order passes. End-to-end describes who executed
+the trajectory. Training still predicts one Python response from each observation.
+See the [text-first demo](http://127.0.0.1:5191/hei-loaded/sft-demo.html),
+[student actions on held-out observations](http://127.0.0.1:5191/hei-loaded/sft-demo.html#decisions)
+and [paired wrist views](http://127.0.0.1:5191/hei-loaded/wrist.html).
+
+The December 28 collection contains three left-zone and three right-zone
+orders after deduplication. It retains 198 of 202 teacher responses. Nine
+need the separate 16,384-token offline setting to preserve the 512-token
+response allowance. All six start with the right hand and transfer to the
+left. See the [experiment journal](../../journal.md) for exclusions, held-out
+seeds and changes to the experiments.
+
+The archived collection predates the supermarket self-contact fix. An offline replay checked
+81 pairs of robot parts at each recorded step. Five of the six orders
+contained at least one crossing in the original HEI meshes. The
+[review by turn](http://127.0.0.1:5191/hei-loaded/sft-demo.html#armReview)
+is separate from sensor inputs, program targets and the original score.
+These archives reproduce the old simulation study. Keep them out of new
+training and deployment decisions until the physical trajectory has been
+validated. In an [isolated collision replay](http://127.0.0.1:5191/hei-loaded/feedback.html#contact),
+only one of the six archived teacher control streams passed the same final
+order checks. The controlled horizontal transfer passed at five of the same
+six starts immediately and four after a 120 s wait. These figures use the
+archived gripper forces. The 19:35 snapshot also passed only one of six
+teacher streams with gripper feedback recomputed at the logged bus timing.
+No model changed its actions in these replays. [Grip traces](http://127.0.0.1:5191/hei-loaded/feedback.html#grip)
+separate the encoder gap from object height, which is offline evidence only.
+
+Two disjoint takeover orders provide 70 held-out decisions. Of these, 61
+fit the online reply budget. Given the teacher prefix, the frozen model
+predicted 1,822 of 2,280 executable-code tokens correctly. The left-zone
+adapter predicted 1,825. The mixed adapter predicted 1,835 at the same
+98 updates and 1,846 over all 198 updates. Both hand and gripper preference
+scores stayed flat. The [free generation comparison](http://127.0.0.1:5191/hei-loaded/sft-demo.html#decisions/71)
+shows individual actions and their measured effects. Full-order autonomous
+improvement remains unverified.
+
+Both held-out histories also contain inter-arm mesh crossings. As a
+post-hoc check, restrict the evaluation to the 25 decisions before the
+first affected motion in each order. This leaves 977 executable tokens.
+The frozen, left-only, mixed 98-step and mixed 198-step models scored
+789, 792, 794 and 800 respectively. The four preselected free generations
+all follow a crossing. The left-zone turn 64 observation itself still
+contains intersecting parts. Use these cases for decision diagnosis only.
+
+The [horizontal grasp simulations](http://127.0.0.1:5191/hei-loaded/horizontal.html)
+are controlled branches with separate physical scoring. The cap experiment
+uses the axial center from the top CAD proposal and the approach and offset
+from the horizontal proposal. This combination is experimental. Keep all
+scripted trajectories, solved contacts and scoring fields out of teacher
+labels, policy inputs and online memory.
+
+At the six paired starts the new handoff aimed the two horizontal approaches
+150–165 degrees apart. Both immediate placement and placement after a
+120-second hold passed all six orders and withdrew. One delayed trial had
+a single 2 ms sample with one pad in contact. Full HEI convex hulls gave a
+22.97 mm lower bound on cross-arm separation at the sampled poses. This
+excludes cables, same-arm interference, payload clearance, mounting errors
+and motion between samples. See the [paired runs](http://127.0.0.1:5191/hei-loaded/horizontal.html#both).
+
+Run from the PEAR root in a training environment with the HEI modules and
+Qwen multimodal dependencies. Supply an original sensor-only Astra order and
+a separate, freshly executed physics replay. The [acceptance checks](training/sensor_orders.py)
+read both raw directories. They compare the task, sensor source, actor
+boundary, public requests, executed code, receipts and final continuous
+0.5 s order window. The source must include the original teacher responses.
+An inventory example, a video, an interrupted order or an unverified JSONL
+file cannot establish success. See the [local collection and replay protocol](../../../_assets/runs/hei-carry-20261227/assess/teacher.md).
+
+```bash
+CUDA_VISIBLE_DEVICES="$TRAIN_GPU" uv run --no-project python -m examples.hei_rebot.training.sensor_sft \
+  --order "$ORDER" --replay "$REPLAY" --model "$MODEL" --out "$NEW_CHECKPOINT_DIR"
+```
+
+Repeat the `--order` and `--replay` pair to train on several full orders at
+once. Each order must have a distinct episode seed. The nth replay must
+reproduce the nth order. The batch result records seed, source, replay and
+eligible turns per order. Keep the same source seed out of evaluation,
+including retries. For an auxiliary takeover experiment use one order and
+its verified replay separately.
+
+Use the local asymmetric AWQ model, a new output directory and a separate
+GPU with at least 7 GiB free. The [trainer](training/sensor_sft.py) stages
+the frozen model in host memory, decompresses the packed layers with their
+zero points and runs the forward passes under a 6 GiB allocator cap. Allow
+host RAM for the decompressed 27B weights. This job does not reconfigure
+vLLM. Only the rank-16 residual is updated for one epoch. Inputs follow the
+student's multimodal, thinking-off format. Targets contain the teacher's
+public code JSON and EOS. The Qwen prefix, unsuccessful calls, teacher-only
+guidance, evaluation data and private reasoning are excluded from targets.
+
+Before allocating GPU memory, training tokenizes every accepted input with
+the local multimodal processor and reserves the full reply budget. It also
+encodes each teacher cell as code JSON. The label must fit with one final
+EOS and contain no generation stops or reserved tokenizer controls inside
+the JSON. The observation serializer uses a JSON Unicode escape for a
+literal `<|` prefix in text, so a prior program or note cannot insert
+extra Qwen image placeholders or message boundaries. JSON readers recover
+the original text.
+Errors identify the order and turn. Training and AWQ serving share a default
+context of 12,288 tokens. An oversized prompt reports the missing token count.
+The HEI service counts the complete rendered request, including expanded camera
+tokens and the requested reply budget, before generation. It rejects overflows
+without silently trimming the view or history. A health check also verifies
+the advertised context. A longer limit needs a separate GPU capacity test.
+Use `--max-model-len` to match a deliberately configured serving context or
+for a separately identified offline experiment. For example, passing
+`--max-model-len 16384` to the training command does not change the running
+service. An offline fit at that size does not establish online capacity.
+
+The [sensor order reader](training/sensor_orders.py) reconstructs the
+observation clock from executed calls and the ordered entries in `ledger.json`.
+The source and independent replay each need a ledger. The tick of each
+current shelf view must agree with its exposure. History must be causal.
+Recovery orders are eligible when both runs verify the placement and restored
+merchandise. The reader still selects only eligible teacher code labels.
+Each nonzero wait must match the recorded request, elapsed steps, start
+and end ticks. Each motion that advances physics must match its tool and
+elapsed steps. Navigation also requires the matching goal receipt, including
+a zero-step arrival. A navigation argument error before the tool returns
+may leave a ledger entry with `ok=false`, exactly zero steps and no summary.
+It consumes no observation time and leaves any requested crop intact.
+The ledger's `ok` refers to recording an executed
+call. Nav2 can still report a failed goal. A request precedes the wait and
+the executed cell. A cell that
+later raises can still have advanced physics. The reader checks the exact
+rendered public observation, view order and notes against that history.
+When a crop includes a pixel sampled by the same explicit `image` capture,
+its RGB must match the receipt exactly in both archives. The full recaptured
+frame is not stored. Pixels outside that crop cannot be checked against it.
+The agent reuses a completed, unconsumed request at the same sensor tick
+with identical state and an intact camera batch. Retrying it returns a
+separate copy without advancing the three frame IDs. A failed batch releases
+its frames and restores the previous sequence number. An explicit `image`
+in an executed cell still captures a new frame. When an opening has not
+yet been confirmed, a `state` reading within the same cell supplies another
+measured gap at its recorded tick. A later lift cannot hide that reading.
+SFT admission compares the exact encoder sample at a given tick with every
+`state` return at that tick, including between cells. An intervening wait
+or motion may advance the clock, so the check never equates samples from
+different ticks. For a successful closing command, the recorded closure must
+match that command's end tick, including inference waits. Admission checks
+the measured gap against same-tick motor readings and the pad position
+against same-tick hand kinematics. A later sample cannot verify either value.
+It also checks the gap against the close command's recorded travel. Both
+deltas are rounded to seven decimal places, so two adjacent displayed gaps
+can agree with the same record. An out-of-range encoder is reported as unknown.
+For every completed move, SFT also checks the measurement source, requested
+channels and error arithmetic. A map correction may unwrap visual yaw with
+wheel turns. A new absolute fix after losing the start pose cannot supply
+the missing map displacement. For a motor command with an independent
+end-tick sample, compare tracking with the raw joint target and encoder.
+Use the requested height for the lift because the driver may stop within
+tolerance at a different setpoint.
+During fine base motion an invalid arm encoder is reported as unavailable
+motor feedback, separately from a failed front capture.
+A completed `finish` must be the last executed call of the final cell.
+The reader rejects unreachable statements after a guaranteed `finish`,
+including constant branches and bounded loops. It uses the Cell expression
+rules for assignments and keeps sensor-dependent alternatives. A statement
+that ran during an earlier iteration can precede a later terminal call.
+The reader checks that point queries, SKU candidates
+and grasps match their public sensor and request. CAD results must include
+the nominal IK arms, closing axis and, for side grasps, the tilt and TCP
+offset. Wrist RGB alone cannot yield a world position.
+A surviving `show` must supply the next
+request's focus image. When the source is archived, each recording must
+match its own exact crop. An explicit in-cell recapture stores dimensions
+but no full frame. In that case only the camera, frame, bounds, size and
+independent replay can be checked.
+At a shared tick it accepts an encoder display rounded for several grasp
+proposals only when rendering the same sample reproduces that display.
+A navigation pose error is a measurement. A navigation label requires a
+confirmed stop and a reached pose under the controller's own tolerances.
+Invalid initial shelf occupancy prevents scoring. Missing contact, velocity
+or pose evidence interrupts the final continuous half-second window.
+Archived ticks, sample counts and quantity must be integers. Uprightness
+and speeds require numeric readings. Booleans cannot stand in for 1 or 0.
+
+`adapter.pt` contains the residual and optimizer state. `result.json`
+reports the accepted turns, input lengths, reload result and training-set
+metrics. Keep all branches of one source episode on the same side of a
+train/evaluation split. A change in training loss does not measure autonomous
+order success. The training command does not deploy a checkpoint.
 
 ### Student inference on saved shelf observations
 
@@ -330,10 +497,55 @@ It represents one fictional shop. The Coca-Cola packaging still uses local photo
 With seed 0 and case 35 there are 2,893 movable display products, 12 movable shelf products
 and 30 movable carton products. Each display item has a free joint and starts at rest with MuJoCo sleep enabled.
 Contact wakes products individually. Task and stock bottles remain awake for support scoring.
-The supermarket enables the HEI chassis and arm collision meshes against fixtures and products.
-The coarse wrist and wrist camera collide with fixtures while CAD fingers handle grasp contact.
-Prescribed base or joint trajectories can still drive through obstacles. Contact does not override
-commands or guarantee that tracking stops. The viewer is prerecorded. Vary `seed` for packing and labels and the scenario index for stock.
+New supermarket builds enable robot contact with solid fixtures, doors, stock and other
+robot parts, including both wrist cameras, sixth links and moving finger carriages.
+MuJoCo retains its rigid assembly and direct parent filtering. The restocking station
+uses actuator dynamics. A prescribed viewer pose can still intersect a wall.
+The viewer is prerecorded. Vary `seed` for packing and labels and the scenario index for stock.
+
+#### HEI dimensions and contact response
+
+The [hardware assembly and BOM](https://github.com/lipengdong/hei-rebot-lift/tree/dd2bf18f6704697530ea13adf55da66ffee019d3/hardware)
+and the [standard URDF and link meshes](https://github.com/lipengdong/hei-rebot-lift/tree/dd2bf18f6704697530ea13adf55da66ffee019d3/software/lerobot-hei-rebot-lift/examples/hei_rebot_lift/VR_mujoco_ik/mujoco_ik/model/HEI_robot_urdf)
+define the nominal model. The local STEP, BOM Markdown, URDF and 30 STL files matched
+that revision. Dimensions below are measured from the URDF meshes in millimetres.
+The long-gripper variant and as-built tolerances have not been checked.
+
+| Measurement | Nominal value |
+|---|---|
+| Base housing, length × width × height | 520 × 520 × 110 |
+| Base plan including four wheels at zero rotation | 568.04 × 567.92 |
+| Wheel diameter | 152 nominal, 152.20 vertical mesh span |
+| Arm mounting centre separation | 460 |
+| Lift joint | −700 to 0 in the URDF and host settings. The BOM specifies an 800 mm screw |
+| Complete home pose, lift at top, jaws closed, yaw zero | 639.31 × 644.07 × 1,345.17 |
+
+The [contact builder](robot/collision.py) splits disconnected STL shells on the carriage,
+links 2, 3, 4, 6 and finger assemblies. This leaves the opening above the shoulder beam clear.
+The 125 collision shapes retain the original visual meshes and link inertias.
+Each shell remains convex for contact, so local recesses can still be filled.
+At the URDF zero the two jaw faces overlap by 0.055 mm. Each rack starts 0.028 mm
+out from zero with the original close command. Pad-to-pad forces remain active.
+Only contacts between opposing pads on the same gripper are omitted from the
+unrelated-pad-contact counter.
+
+For a local dynamics check, the A order supplied 1,000 commands at 2 ms from index
+39,100. The initial base and openings came from the archived measurements, arm
+and lift angles from the first command. Velocities and stock used the fresh scene.
+This checks contact response around the crossing and does not replay the order prefix.
+The peak below is the largest solved normal force at one cross-arm contact point.
+
+| Housing time constant and initial/final impedance | Max cross-arm penetration | Peak normal force | Max arm-to-carriage penetration |
+|---|---:|---:|---:|
+| 20 ms, 0.90 / 0.95 | 7.39 mm | 107.7 N | 0.366 mm |
+| 8 ms, 0.95 / 0.99 (default) | 2.57 mm | 208.8 N | 0.235 mm |
+| 4 ms, 0.95 / 0.99 | 5.28 mm | 823.9 N | 0.104 mm |
+
+The 8 ms setting gave the least cross-arm penetration of these three trials.
+These are simulated forces. No grip assist, automatic rerouting or model-visible
+contact signal was added. Rebuild stored models and re-evaluate old trajectories
+before using them as evidence for the new scene. The fixed tabletop and standalone
+fixture experiments retain their own contact settings.
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.store_view --seed 0 --out _assets/runs/hei-retail-stock/viewer/supermarket.html
@@ -367,6 +579,13 @@ pad sample. Exclude rolling, tipping and the initial breakaway peak.
 The median force ratio sets effective sliding friction for that material pair.
 Explicit pairs bypass MuJoCo's default maximum mixing. Carton friction,
 torsional and rolling coefficients remain nominal.
+
+The imported RetailMJCF store uses a fixed sliding coefficient of 0.30 on
+PET hulls and 0.49 on the finger pads. Equal-priority mixing gives 0.49
+at pad–PET contacts. These are [literature proxies, Table 1](https://doi.org/10.5937/fme2601174o)
+pending measurements of this gripper and packaging. The pad value also
+participates in mixing against other surfaces. Neither `bottles` nor
+`randomize` samples a friction value.
 
 From the PEAR root, CAD dependencies are only needed for STEP export.
 
@@ -486,7 +705,7 @@ uv run --no-project python -m examples.hei_rebot.reach --drive drive.json --driv
 
 ### Read-only grasp proposals
 
-Qwen and Astra choose the form of `robo.propose_grasps` from the current view.
+Qwen chooses the form of `robo.propose_grasps` from the current view. In the sensor experiment, all world coordinates below refer to the surveyed map.
 
 | Current target | Preferred form | Inputs |
 |---|---|---|
@@ -507,12 +726,52 @@ unavailable, the item moves, the alignment is off or the query
 returns no suitable pose, reobserve and query again. The model writes all moves
 and judges the result from fresh measurements.
 
+When the last cell returns more than three grasp candidates, the next prompt
+shows approach poses, closing axes, quaternions, tilts and motor vectors to
+seven decimal places to fit the context. `contact_xyz` and both gripper channels
+retain full precision. Rounding either gripper angle before converting it to
+millimetres can change a training sample's reconstructed opening by 0.01 mm.
+The saved candidate, executed arguments and receipts retain the original values.
+For these compact requests only, the corresponding entry in `turns.json`
+contains `observation_motors`. This is the exact public sample read before
+inference. The model still receives the compact display in `requests.jsonl`.
+Order verification checks that sample against the independent replay, its
+displayed values and the exposure tick. It uses the original values to rebuild
+the repeat count even when inference advances the clock. A compact request
+without that evidence can be reviewed offline but cannot be used for SFT.
+If multiple proposals precede a move, the context links the executed pose
+to a unique matching arm, position and orientation. Ambiguous matches remain
+unassigned.
+
 The CAD form of [the planner](robot/grasps.py) borrows candidate generation and
 perturbation testing from [Dex-Net 2.0](https://arxiv.org/abs/1703.09312). It
 uses a nominal upright package profile, the supplied SKU and an estimated
-world bottom centre in metres. The station supplies its configured pad force
-limit. The RGB-D form uses a front frame and a box. For RGB-D pass the chosen
+map bottom centre in metres. The online planner uses the supplier CAD, catalog
+mass estimate and nominal HEI pad force. It cannot inspect the episode's
+physics settings. The RGB-D form uses a front frame and a box. For RGB-D pass the chosen
 candidate's `g["arm"]` in both moves and align the contacts with the fitted axis.
+
+For live CAD requests, `nominal_ik_arms` lists the arms with a sequential
+pre-grasp and closing solution from the current encoders. Requery after moving
+the base, arm or lift. To mark an earlier all-negative result as belonging
+to a different posture, the context checks the measured net change in map
+translation, wrapped heading, lift and each arm's six joints. Reversing a
+move can cancel it. A missing measurement or an intervening navigation
+call leaves that comparison unresolved. `closing_axis` is the map direction
+across the fingers.
+A solution says nothing about a collision with the other arm or a shelf.
+
+For explicit `approach="side"`, horizontal candidates stay first. Within
+`top_k`, downward approaches of 25° and 30° may follow at the same mid-body
+contact. They must pass the profile, opening, clearance and sequential IK
+checks for at least one arm at the current measured configuration. The
+model supplies the horizontal yaw. A missing arm means the solver found no
+solution from those readings. Ask again after changing the stance.
+Use `tilt_rad` and `tcp_offset_m` to identify the angle and the distance
+along the approach axis from the TCP to the contact centre. Use the returned
+`pre_xyz`, `xyz` and `quaternion_xyzw` together. The model decides whether
+to attempt a handover and when to release. Counts in `passed/total` describe
+geometry and friction perturbations, never a physical grasp probability.
 
 #### Front RGB-D for tilted, fallen or unregistered packages
 
@@ -538,13 +797,35 @@ result = robo.propose_grasps(frame_id=f["frame_id"], box_xyxy=[125, 340, 194, 45
 ```
 
 Use integer full-image bounds `[left, top, right, bottom]` with exclusive
-right and bottom edges. Frame IDs expire on motion or a new front exposure.
+right and bottom edges. Each online decision captures three new views,
+so an ID in the previous receipt is historical. Fetch the ID and call the
+consumer in the same Python cell. Movement and recapture expire the ID.
+An expired request returns an error and never binds the box to another frame.
 Omit `arm` to consider both arms. The tool fits a visible cylindrical band,
 checks local points against a swept open gripper and solves joint-limited IK
 for the approach and closing TCP in sequence, using the saved motor reading.
 Each candidate includes its arm. The response records the exposure, unsigned
 world `axis_xyz` and body-wall `fit_residual_mm` when a fit succeeds.
 The residual measures surface fit. It cannot predict grasp success.
+For an axial insertion, the fitted end must have a resolved face or visible
+depth beyond the rim. The check projects wall samples just past the rim
+into the full depth frame, including pixels outside the crop. Missing depth
+and a crop cutting through a continuing wall cannot establish the end of the
+object. A resolved wider cap uses its own measured radius for the selected
+depth component within the 24 mm insertion band and 2 mm sweep margin.
+A separate foreground patch stays in the clearance check. Depth continuity
+alone does not establish that a surface belongs to the bottle. Within the
+selected component, nine or more connected samples can identify a raised
+patch. A sample qualifies if the radial excess exceeds both 2 mm and twice
+the fit residual, or if the local 3×3 weighted mean of signed excess
+(clipped to ±7 mm) exceeds 2 mm. Isolated spikes surrounded by wall inliers
+are tested with a larger neighbourhood when the fit is noisy. These are
+image-space tests, so thin features can still be missed at low resolution.
+Side approaches still use the visible band independently. A point
+one pixel outside a box counts as a continuation of its curved wall only
+when both it and the adjacent selected pixel fit the same radius within
+3.5 mm and their optical depths differ by at most 12 mm. This does not
+expand the fit or establish an end face.
 
 An empty list has a `reason` of `no_depth`, `uncalibrated_view`,
 `insufficient_geometry`, `too_wide`, `blocked` or `unreachable`.
@@ -589,8 +870,10 @@ clearance and final stability require downstream validation.
 
 The planner evaluates parallel bands, rejects wider intervening features on
 top insertion and checks width and static friction. `passed` counts combinations
-of ±2 mm or zero height and centering errors and assumed friction 0.2, 0.4,
-0.6 (27 combinations). Nominal centered contact at 0.4 must pass. The count
+of ±2 mm or zero height and centering errors and friction 0.2, nominal,
+0.6 (27 combinations). Centered contact must pass at the SKU's nominal value
+(0.49 for RetailMJCF, 0.4 for an unspecified profile). This deterministic
+ranking sweep leaves the simulator coefficients fixed. The count
 does not predict success probability, torque stability or measured normal
 forces. A valid call with no feasible candidate returns count=0.
 
@@ -606,10 +889,10 @@ The order policy keeps the latest grasp query in each of the last six cells,
 even if three later tools ran in that cell. Each candidate keeps its zero-based
 index, approach, `contact_xyz` (metres, rounded to 0.1 mm) and `width_mm`.
 A single candidate also retains its TCP poses and rotation. After closure,
-`since_close_mm[arm].proposal_before_close` preserves the last single proposal's
-full `contact_xyz` in metres and width in millimetres until the hand reopens.
-A multi-candidate query leaves the choice to the policy. This history records
-proposals and encoder readings. Actual contact forces are available only in offline analysis.
+`since_close_mm[arm].proposal_before_close` can retain a uniquely matched
+candidate from the model's last grasp command. A single proposal can also be
+kept without a matching index. Neither confirms which object was contacted.
+Actual contact forces are available only in offline analysis.
 
 After a successful query the next observation can also show the exact Python
 references, such as `poses["candidates"][0]` and `poses["candidates"][1]`.
@@ -757,7 +1040,7 @@ The service and offline carton trial use SAM 3.1 on CUDA. Install the SAM 3.1
 and `--device` (default `cuda:0`). Both endpoints use just the SAM 3.1 detector.
 
 ```bash
-CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1 \
+CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 \
   uv run --no-project python -m examples.hei_rebot.sam31_api --port 5598 --warmup
 ```
 
@@ -767,8 +1050,10 @@ SAM score order and suppresses nested proposals. No past image or mask is reused
 The score describes a text match. Check the label, size and source in the live views.
 
 Reuse the warm SAM 3.1 process across episodes. With the command above,
-its local `cuda:0` maps to physical GPU 1. MuJoCo can share the same GPU
-for rendering. Use `MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=1` with the
+its local `cuda:0` maps to physical GPU 2. The current host keeps Qwen on GPU 1.
+The [SAM deployment check](../../../_assets/runs/hei-carry-20261227/README.md#sam31)
+records the tested runtime and original RGB requests.
+For an independent MuJoCo run, use `MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=2` with the
 NVIDIA EGL provider and `--optical-backend mujoco` on this host. Verify the
 physical device in `nvidia-smi` because EGL enumeration is independent of CUDA.
 The CLI creates and closes a station per episode. A separate interactive
@@ -889,6 +1174,7 @@ uv run --no-project python -m examples.hei_rebot.reach --place --out runs/place
 ```
 
 Open runs/stock-sft/programs.html to inspect the three images, source, expanded calls and lots.
+The export keeps account quota and token usage in report.json and omits them from programs.html.
 Each case saves the original Astra response, a PyRUA ledger and RPent receipts.
 The exporter checks the original code and split, then runs the cell again and
 verifies the paired transfers independently. Accepted cells appear verbatim under
@@ -921,49 +1207,68 @@ accepted programs, 18 inventory transfers and 46 calls including finish. The
 export in `_assets/runs/hei-stock-code-sft` contains five water training cases
 and five lager validation cases on different task templates. This is a small
 demonstration set. It measures neither trained policy performance nor grasp success.
-The older /decisions.html and JSON-list pilot below remain separate.
+Inventory runs and replay both use `stock_program.decide` with the original three views.
+The evaluator scores completed pick/place pairs with `inventory.verify_moves`.
+The old JSON decision and observation-free pilots are historical results only.
 
 The placement probe uses privileged object locations and moves the simulated base and lift.
 Its outcomes are separate from logical replay. The suction module tests an idealized
 standalone cup. It is not a tool on the stock HEI robot.
-
-### Simulating inference latency
-
-By default the simulator pauses during model calls. With `--inference-physics`,
-the runner integrates the measured policy latency at the existing timestep before
-applying each returned cell. It holds the previous position and grip targets,
-updates contacts and scoring, and expires cached views. The returned cell
-still acts on the earlier observation. Integration runs after the call and
-adds wall time. It excludes rendering and other framework overhead.
-
-```bash
-uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --inference-physics --out runs/timed
-uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --inference-physics --cells runs/timed/turns.json --out runs/replayed
-```
-
-Use identical scene, drive and episode settings. Add `--replay-teacher` only
-for privileged teacher turns. Timed replay reads `code` and integer `wait_steps`
-from each completed turn. The report includes total wait steps. The ledger
-also counts waits on failed requests, which have no completed cell to replay.
-The script controller has no model latency.
 
 ### Single-bottle restocking with Python cells
 
 The [real-robot readiness review](../../knowledge/hei_real_execution_review.md)
 traces the current student interface, the hardware gaps and the evidence from the archived aisle runs.
 
-Run from the workspace root in the HEI environment. Use fresh output directories.
-[Single-bottle restocking](restock.py) uses local Qwen3.8-27B-AWQ-INT4 (W4A16),
-3 GiB KV cache, MTP-3 and thinking off by default. Start the
-[loopback service](../so_arm/QWEN_MTP.md#closed-loop-planner-and-visual-verifier) first.
-Restart any older FP8 service before using the updated HEI client. Use
-`--port` to change port 5599. A model error ends the run with diagnostic files.
-The runner never switches to Astra or a script on failure.
+Run from the workspace root in the HEI environment. [Online restocking](restock.py)
+uses local Qwen3.8-27B-AWQ-INT4 (W4A16), 3 GiB KV cache, MTP-3 and thinking
+off by default. Start the [loopback model](../so_arm/QWEN_MTP.md#closed-loop-planner-and-visual-verifier)
+and [SAM 3.1 service](#visual-stock-and-sam-31) first. Their default ports are
+5599 and 5598, configurable with `--port` and `--segment-port`. Prepare the
+[Nav2 image, map template and independent RGB-D survey](navigation/README.md#补货接线和回放).
+Use your own matching survey files in place of the example paths and a fresh
+output directory for each run.
 
 ```bash
-uv run --no-project python -m examples.hei_rebot.restock --out runs/cola
-uv run --no-project python -m examples.hei_rebot.restock --history runs/cola --out runs/cola-next
+uv run --no-project python -m examples.hei_rebot.restock \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
+  --optical-backend mujoco --out runs/cola
 ```
+
+Online runs require both files. The JSON template must have `"initial": null`.
+The runner enables `wheels` and `bus` and matches a stationary front RGB-D
+exposure against the independent survey at tick zero. It records the fix in
+`measured-map.json` and diagnostics in `localization.json`. In this
+experiment the MuJoCo sensor adapter selects the requested camera before
+updating the rendering scene. This keeps the floor rendering independent
+of the previous lens without an extra exposure or a physics step. The
+ordinary simulator and externally supplied cameras are unchanged. A declined fix
+ends the run before model inference or movement. Every episode measures its
+own start. A model error ends the run and preserves the available evidence.
+This entry point does not invoke a teacher or export training samples.
+
+In `sensors.operation_frame="map"`, all world positions and deltas in the
+tools refer to the surveyed map, including `world_xyz`, pad poses, arm
+orientations, grasp candidates and `move_base`. Positive yaw runs
+counterclockwise from map +X. The model reads the current chassis pose,
+static samples and measured shelf geometry in `sensors.navigation`. It
+decides whether to use `navigate`, which accepts an absolute chassis pose.
+Reaching a station has no effect on the order acceptance criteria.
+`nearest_visible_obstacle_from_base_m` is the minimum horizontal distance
+from the base origin to an unmasked depth return within the obstacle height
+and depth bands. It uses the full front exposure. For this single distance,
+an interior pixel is excluded if all eight neighbors have valid, unmasked
+depth more than 30 mm farther away. Smaller jumps, missing neighbors and
+image edges keep their original readings. This can miss an isolated one-pixel
+object. It leaves the raw depth, shelf occupancy and Nav2's subsampled cloud
+unchanged. This distance does not measure footprint clearance or hidden surfaces.
+
+If a **later** motion loses the fix, the model may request an in-place turn
+with `robo.move_base(dyaw=...)`. No automatic turn is issued. A new stationary
+front RGB-D exposure must match the survey to restore map coordinates. A local
+visual change in `tracking.visual_start_body` may show slip, but cannot restore
+global position. Unavailable measurements stay null. See the [navigation
+contract](navigation/README.md#失去定位后如何恢复).
 
 For online reasoning, launch the MTP service with `--thinking` (the AWQ default context is 12,288)
 and pass `--thinking` to `examples.hei_rebot.restock`. The service runs low-effort
@@ -989,31 +1294,50 @@ sources, an optional `focus` crop, the [work order](restocking/order.py),
 the 18 measured and target motor channels, control ticks and a bounded
 summary of the previous cell's receipts. The model chooses the actions, parameters,
 retries and when to finish. Simulator object poses, contacts, support and scoring
-details stay out of the student input.
+details stay out of the student input. Building the request again preserves
+the focus crop until the next program executes. A failed multi-camera
+capture discards partial frames before the next attempt.
 
-Qwen and `--teacher-sft` share the same [episode context](restocking/context.py).
-Each request includes the previous cell's detailed `prior` and an `episode_context` object.
+The front camera transform, displayed motor channels and RGB-D grasp calculation
+use the same encoder sample for that exposure. A new `image(camera="front")`
+takes a fresh sample even if the clock has not advanced. A mismatched image and
+motor tick invalidates the observation. Each Cartesian command uses a fresh
+motion-start sample for both inverse kinematics and the tracking receipt.
+The endpoint is measured separately. An expired encoder sample cannot
+supply the arm pose for IK, a CAD reach estimate or the front camera transform
+during base motion. If motor feedback expires during a drive, the receipt
+retains the executed steps and any available wheel measurement.
+
+Each request includes the previous cell's detailed `prior` and an
+[`episode_context` object](restocking/context.py).
 
 | Field | Meaning |
 |---|---|
-| `recent` | Last six executed cells, oldest first. After leading comments, each keeps up to 100 code characters or up to 512 around the latest grasp query to retain the assigned name. Errors and the last three calls have separate summaries of up to 160 characters each, except for grasp results which keep complete coordinate vectors. Motion summaries compare requested and measured changes. A successful pixel query retains the camera, pixel, tick and visible surface in world metres. |
+| `recent` | Last six executed cells, oldest first. After leading comments, each keeps up to 100 code characters or up to 512 for a cell with grasp proposals. Longer cells show only the last confirmed proposal assignment. An ambiguous name is reported as unknown. Errors and the last three calls have separate summaries of up to 160 characters each, except for grasp results which keep complete coordinate vectors. Motion summaries compare requested and measured changes. A successful pixel query retains the camera, pixel, tick and visible surface in world metres. During a repeated observation after a close, only a standalone crop with the same camera and box inside the unchanged window may lose its code echo. Other views, assignments and raw receipts remain intact. |
 | `planogram` | Starts as `null`. A successful `get_planogram()` query makes the public region available until the episode ends. |
-| `unchanged_observations` | Consecutive transitions with matching RGB in all three views and identical measured motors and targets. Starts at zero. Ticks, frame IDs and optional focus crops are excluded. |
+| `unchanged_observations` | Consecutive transitions with matching RGB in all three views, identical motor targets and motor measurements equal to within one unit of floating-point roundoff at 1.0 (2.22e−16 in each channel's native units). Each comparison uses the first observation of the streak. Raw readings retain full precision. Starts at zero. Ticks, frame IDs and optional focus crops are excluded. |
 | `turns_without_motion_call` | Consecutive cells without a recorded arm, gripper, base or lift command. A failed motion receipt also resets this count. |
 | `exploration` | Current turn, number of searches, the six most recent distinct viewpoints with observation counts, and up to six past search findings with camera, turn, frame and available geometry. |
 | `model_notes` | Leading `# hypothesis: ...` and `# pending: ...` comments supplied by the model. Each field retains its latest value up to 120 characters. |
 | `last_reach_mm` | World XYZ request, measured pad displacement and difference between two observations for a single successful translational `move_pose` or `move_delta`. Includes mount movement and inference delay. Multiple motions, unavailable calibration or no translation request give `null`. |
 | `since_close_mm` | Per hand, gap after the first closing cell, current gap and net pad displacement in world XYZ (mm). Repeated close commands keep the original measurement until reopening. No calibrated baseline means no entry. Neither a gap nor hand travel confirms object motion. |
 
-If a hand being tracked since closure reads exactly 0 mm at encoder precision,
-or a single arm translation ends with zero measured and target gaps on that hand,
-the user message ends with a text block after the three views and any focus crop.
-It explains the nominal space between the pads and includes the most recent
-single proposal width when available. Positive or unknown gaps do not trigger
-the note. A translation alone creates no closure history. The observation
-never asserts an object identity or a grasp outcome.
-No action is generated or disabled by this measurement. Astra receives the
-same text with its image list. SFT export checks and preserves the exact note.
+When a brief open and an immediate reclose both report the same opening,
+a reading on the closing tick cannot settle whether the jaws opened. The next
+fresh measured gap is checked against the pre-open value. Evidence of widening
+retires the previous closure baseline. A new close then starts a new measurement.
+
+A hand tracked since closure may have a positive rack reading but no nominal
+space between the two pads. The HEI URDF places the racks at ±19.8 mm.
+The original finger meshes extend 19.827532 mm inward, so nominal clearance
+is total rack travel minus 0.055 mm, clamped to zero. At zero clearance a
+text block follows the images, preserves the encoder reading and includes
+the matched or single proposal width when available. The same diagnostic
+applies after a single arm translation with the hand commanded closed.
+Unknown readings never count as zero. An approach compares nominal clearance
+with the selected proposal width. A translation alone creates no closure
+history. These estimates do not identify the object or confirm contact.
+No action is generated or disabled by this measurement.
 
 After a successful Cell whose only calls were `robo.state()`, a short note
 after the images points to the latest readings in `robot`. This read changes
@@ -1023,21 +1347,27 @@ failed Cells do not receive this reminder. The finger-gap note takes priority.
 Each view is compared with the first exposure of the current streak. Different
 PNG encodings of the same pixels match. In each view at most 0.2% of pixels may
 change, by at most two levels per RGB channel. At 640×480 that allows 614
-changed pixels. A larger difference in any view or any change in measured
-motors or targets starts a new streak at zero. This handles sparse rendering
+changed pixels. A larger RGB difference, a measured channel changing by
+more than 2.22e−16 (one unit of roundoff at 1.0), or any motor target
+change starts a new streak at zero. This handles sparse rendering
 noise without accumulating slow drift. The count describes the three base
 views only. A new crop or depth sample can still supply new information.
 
 A single successful front `find_object` for the order SKU can show the
 horizontal distance from each possible carton fit to both arm mounts, in mm.
 The inputs are the estimated bottle axis and the current `sensors.arm_fk`.
-The 613 mm span is a nominal upper bound for a vertical top grasp. It cannot
+The 543 mm span is a nominal upper bound for a vertical top grasp. It cannot
 confirm reachability, SKU or support. A single front `show` immediately after
 the search can also show distances for candidate pixels inside that crop and
 its native pixel dimensions. The capture tick must still match the current
 motor tick. A later crop, a wrist crop, a missing mount estimate or a recorded
 closure omits the distance note. The model chooses any subsequent command.
-Both policy and teacher see the same note, which is rebuilt during SFT export.
+For a recent front carton estimate outside both vertical reach bounds, the
+observation can give signed XY offsets to the two mounts in the map frame.
+They refer to a past fit and expire after six turns. The chassis and lift
+change the view differently. When the lift's encoder and target are both
+within the 1 mm driver tolerance of an end stop, the residual is not shown
+as a usable millimetre of camera travel.
 
 After a successful front `show` (optionally followed by `image` calls), the
 message can instead flag a changed viewpoint. It compares the measured XY,
@@ -1046,17 +1376,23 @@ the current view. Both poses must be known, with no active closure record.
 The message gives the requested box and full image size. It asks what in the
 new image could update the product identity and 3D location. It does not
 track the region, issue a search or reuse the old range. The policy can
-still choose the same crop. SFT checks this message against the saved
-measurements and calls, just like the range note.
+still choose the same crop.
 
 When the preceding measurements do not already supply a note, repeated front
 queries can add one fact after the images. The last successful cell must
 repeat a front crop with the same pixel bounds or return the same ordered
-list of candidates for the requested SKU. Only trailing image reads can
-accompany the query. The comparison is limited to the last six cells within
-the matching observation streak, before a gripper closure. The note reports
-the previous crop or the number of candidates and usable 3D fits. It does
-not select a command or block a repeated query. SFT recomputes the same note.
+list of candidates for the requested SKU. Image reads can accompany this
+query. A repeated search is compared with the most recent front search
+for the same SKU, even when that search followed a recapture. An empty or
+changed result prevents matching an older fit. Crops and unlocated results
+use at most six cells within the matching observation streak. Located
+positions can match across those six cells only at the same capture tick.
+An active closure record suppresses repeated object-search notes. The note reports
+the previous crop or the number of candidates and usable 3D fits. In the
+sensor experiment a repeated crop also explains which observations could
+supply new depth or RGB. Repeated successful fits from the current exposure
+show their pixel, estimated bottom and support hint. Old fits remain historical.
+The model remains free to repeat its request.
 
 After a Cell containing `move_base`, the same final text position can show
 up to three base requests and measured outcomes from the last six Cells.
@@ -1075,40 +1411,117 @@ above those possible supports with the ordered package height. A measurement
 can be on a wall or shelf. An earlier fit can refer to another item. No new
 bottom is inferred from an arbitrary pixel. A zero-gap note takes precedence.
 
-The counters describe observations and commands. Small image changes, including
-sensor noise, reset the first counter. Neither counter triggers motion or stops
-the episode. All fields reset for a new run, including runs with `--history`.
+The counters describe observations and commands. Neither counter triggers motion
+or stops the episode. All fields reset for a new run.
 
 `sensors.cameras` gives full-frame width, height and horizontal/vertical
 `fov_deg` for each image. Unknown calibration yields `null`. Crop endpoints
-are exclusive. `sensors.base_from_start_m_rad` integrates the three measured
-world velocity channels at each step, including optional inference waits.
-The initial position and heading are zero in this relative frame. The agent
-groups viewpoints by 5 cm base and lift bins and 15° heading bins, retaining
-counts for up to 64 bins. Wrist articulation can change a view in the same bin.
+are exclusive. Four wheel speed readings yield body-frame translation and
+yaw rates through the HEI drive matrix. These form the three velocity
+channels in `robot.measured`. The [odometer](navigation/_encoders.py) samples
+at 30 Hz, including during inference waits. The latest sample tick appears
+in `sensors.wheel_sample_tick`. `sensors.base_from_start_m_rad` reports the
+change in map X, Y and yaw from the initial fix. The agent groups map poses
+by 5 cm base and lift bins and 15° heading bins, retaining counts for up to
+64 bins. Wrist articulation can change a view in the same bin.
+
+Both ends of a fine adjustment can fall between two wheel readings. The
+immediate receipt uses the available wheel speed. Once the next reading
+arrives, the odometer resolves the start of each such adjustment and applies
+the relative camera motions in order. An independent map fix replaces the
+pending chain. This changes future pose estimates only. The raw wheel
+integral, previous receipts and sent commands remain available as recorded.
 
 For calibrated depth, `floor_view` gives the camera height in metres, its
 normalized horizontal direction `forward_xy` in world axes, and `bottom_ray_m`,
 the horizontal distance to the bottom centre ray's intersection with Z=0
-ignoring obstacles. `low_surface_m` is the fifth percentile of observed world
+ignoring obstacles. With off-centre intrinsics that ray can lie to one side of
+`forward_xy`. Its range applies only to that ray. `low_surface_m` is the fifth percentile of observed world
 heights from sampled live depth. These values can be null. Each recent view
 retains that last measured percentile and, when available, `last_search`
 (turn, camera, SKU, counts and support hints, including empty searches).
-Searches on a recapture after motion are never attached to the pre-motion view.
+View bins count revisits. A search is carried forward only at the recorded XY,
+heading and lift reading. A later recapture can be located using a matching
+sensor tick on the next observation. With no such sample, keep the finding
+unlocalized and suppress a conflicting old search summary.
+The 5 cm bins group robot viewpoints only. Within one exposure, same-SKU
+candidates remain separate. Repeating a query on the same camera exposure
+counts each search, but only the last complete list for that SKU, including
+an empty list, updates the six-entry history. Across exposures, a fit replaces at most the
+nearest prior fit within 10 mm from the same camera, query and support hint.
+The six-entry history provides past estimates and does not establish identity.
 `unseen_bearings_deg` samples eight headings outside recorded horizontal fields
-of view at the same position and lift. Angles are relative to the initial
-heading. A covered bearing can still have occluded floor or a near blind spot.
+of view at the same position and lift. Each retained bucket keeps the
+union of its observed bearings, even when a revisit at a slightly different
+angle replaces its displayed view. Search results stay at their measured
+poses. Headings use map +X as zero. Coverage uses the calibrated front
+optical direction when available, with half the reported horizontal field
+on either side. This is an approximation for off-centre optics. A vertical
+optical axis has no map heading and yields an unknown bearing list.
+`yaw_deg` stays the measured chassis yaw. A covered bearing can still have
+occluded floor or a near blind spot.
 
 `move_base` and `set_lift` return `tracking` with `requested`, `measured` and
 `error` (request minus measurement) for each command, including in multi-call cells.
-The base uses world XY in metres and yaw in radians. A gap in velocity samples
-makes odometry unavailable. Lift changes use the encoder in mm relative to its
-reading just before the command. A `moved` receipt alone cannot establish travel.
+The base uses map XY in metres and yaw in radians. The front RGB-D exposures
+before and after `move_base` measure motion independently of the wheels.
+Translations lasting at least 0.4 s also acquire one intermediate exposure,
+or two if the simultaneous turn reaches 45°. Only missing endpoint matches
+can trigger a sequence of shorter matches. Each link and the composition must
+pass bidirectional and depth checks. The audit record includes
+`rgbd.intermediate_ticks` and `rgbd.segments`. `tracking.wheel` is the wheel
+estimate at exposure time, `tracking.visual` is the accepted RGB-D increment
+or null, and `tracking.source` names the estimate used. `visual_reason`
+records a refused match. The latest decision is in `sensors.last_fine_motion`.
+Endpoint images measure yaw modulo one revolution. When the continuous
+wheel path implies a different winding, `yaw_cycles_from_wheels` reports the
+signed full turns added to the principal visual angle in `tracking.measured`.
+Missing coverage leaves a marked wheel estimate. Contradictory geometry
+invalidates the map pose. No corrections occur during an active Nav2 action.
+A gap in encoder samples makes odometry unavailable. Lift changes use the
+encoder in mm relative to its reading just before the command.
+
+Every three-camera request uses the motor tick of that observation. A
+failed batch invalidates all three cached frames. A crop from an older
+exposure during inference carries its own `frame_id` and `capture_tick`.
+Compare depth and pad positions only at a shared tick. In particular,
+`since_close_mm` is cumulative and cannot measure a bottle's current
+clearance. See the [turn 65 measurements](http://127.0.0.1:5191/hei-loaded/feedback.html).
+
+Read `executed_steps` even for an `execution_failed` motion. An encoder
+timestamp mismatch at either end of an arm, lift or gripper command or a
+post-motion read error preserves the receipt ID. Missing deltas are null.
+The execution clock determines the age of a crop independently of the
+encoder sample. If RGB-D capture or registration fails, the fine-motion receipt
+keeps any available wheel estimate and identifies the failure. A local
+camera or camera-to-base registration error during Nav2 execution still
+requests retirement of the active goal. If a local sensor fails or the
+transport cannot be created before the first Nav2 exchange, there is no
+goal to cancel. A measured stop then returns the
+base for a model-chosen retry. A missing reply after sending a goal does not
+qualify for this exception. Inspect the separate stop confirmation
+before interpreting the outcome. A failed motion assigned to a variable replaces
+its previous value with the failure receipt before the cell stops. The recent
+history includes any executed steps on that failure.
+
+A closing command records `close_sample` with its exact tick, gap in mm
+and nominal pad position in the map. A later lift in the same cell contributes
+to `since_close_mm`. Reasserting closure keeps the first sample until a
+measured reopening. If a short open takes effect during reclosure, the
+direct encoder gap at closure takes precedence over rounded motion deltas.
+When an opening command has run but the final motor sample is missing,
+the old closure baseline is invalidated. An unexecuted request preserves it.
+Neither this signal nor a `moved` receipt establishes object contact.
+When a lift target reaches the driver limit, residual encoder error alone does
+not imply another increment of available travel.
 After turning, forward motion of `d` metres uses `d * forward_xy` in the world frame
 when a calibrated horizontal direction is available. For a vertical top grasp on
 level ground the HEI link lengths bound the horizontal distance from `mount_xyz`
-to the pad centre to at most 0.613 m. The bound combines the fixed axial
-offset at wrist joint 5 with the preceding link before summing lengths.
+to at most 0.543 m. For a downward tool the terminal roll axis is nearly
+vertical. Joint 5 cannot increase the vertical projection of the preceding
+link's X axis. The [URDF test](../../tests/examples/test_hei_restock_observation_on_cpu.py)
+bounds the horizontal terms for both arms, including the IK position and
+orientation tolerances, and rounds up to a millimetre.
 It does not apply to inclined grasps or guarantee a solution. The package
 checks `passed/total` do not evaluate arm reach or guarantee a grasp. The model
 chooses the arm and issues all commands.
@@ -1120,21 +1533,48 @@ in the model's assigned variable for both moves.
 Omitting `quaternion_xyzw` preserves the previous wrist orientation. A nonzero
 finger gap near the proposed width after closing is ambiguous. The policy may
 compare images across a small lift to check whether the selected item moves.
-When the last query before closing returned exactly one grasp, `since_close_mm`
-retains its turn, SKU when supplied, intended contact midpoint and nominal width
-as `proposal_before_close`. A proposal
-might refer to a different item. Later queries never rewrite this reference.
+At closure a unique match to the commanded `xyz`, `quaternion_xyzw` and arm
+retains the candidate index, approach, nominal width and intended contact
+midpoint. Moving to `pre_xyz` alone cannot establish this match. With a CAD
+bottom estimate, the observation can also compare the current pad height
+minus its nominal offset with the measured shelf. The resulting bottom
+height assumes an upright grasp with no slip. It is a hypothesis. Later
+queries do not rewrite the reference for a closed hand. Lift feedback compares
+encoder travel, pad displacement and the gap with the proposed local width.
+The conditional bottle height and shelf distance require positive nominal
+clearance in the matched hand. When no recorded hand has positive clearance,
+the agent still reports measured lift and pad travel but omits the release question.
+
+After a planogram request and a grip with positive nominal clearance, the agent can
+compare the measured mount and pad to a common surveyed shelf front. A mount
+more than 739 mm outside that plane cannot put the pad on that edge. This
+is a whole-chain upper bound before joint limits. Being closer gives no
+guarantee of IK, clearance, contact or support. The model chooses its stance.
+
+For translations of at least 20 mm, the recent drive summary compares
+signed progress along each requested map direction from verified front
+RGB-D and from the wheels. If progress is below 10% of the requested
+length, it shows the signed values and the total displacement magnitude
+even after closing a hand. Sideways travel does not count as forward
+progress. The latest single-motion distance reminder still uses the
+displacement magnitude. Consecutive equivalent drive code
+can be omitted from the short reminder while all receipts and original code
+remain in the run log. No action or retry is triggered by the comparison.
 
 When the arm requests an upward move directly from the recorded closing pose,
 the next observation can compare measured pad rise and catalog bottle height.
-This requires a positive measured rise and a nonzero finger gap. The comparison
+This requires a positive measured rise and positive nominal pad clearance. The comparison
 asks the model to assess clearance during turns and check for slip. It supplies
-no object pose or contact state. A zero-gap measurement takes precedence.
-For a stationary pixel query with an active closing record and nonzero gap,
+no object pose or contact state. Zero nominal clearance takes precedence.
+For a stationary pixel query with an active closing record and positive clearance,
 the note reports the distance from the measured surface to each such hand's
-pad centre. Pixels can land on the gripper, the item or the shelf. No contact
-or placement label is supplied. The student exporter reconstructs the note
-from the same public inputs.
+pad centre. The distance and tilt summary uses only the exposure tick shared
+with the current encoder readings. For an empty hand, comparisons using
+earlier pixels identify their camera, frame and tick, including a single
+query followed by a recapture. Searches
+on separate cameras after a wait can share a measured pose if all exposure
+ticks agree. An earlier frame never inherits a later pose. Pixels can land on
+the gripper, the item or the shelf. No contact or placement label is supplied.
 
 With no recorded closure, the note can compare a measured pixel with low
 fits from the same SKU query in this episode. It gives each fit's turn,
@@ -1143,8 +1583,9 @@ estimated upright axis. Compare this with half the catalog maximum diameter.
 A different item, a moved package or a poor fit can all explain a large offset.
 Use the live images to check the hypothesis. No candidate is selected by distance.
 
-Simulation velocity readings are idealized. Real hardware needs calibrated wheel
-velocity and independent heading with synchronized timestamps.
+Wheel odometry can drift when the robot slips or is blocked. Verify travel
+against fresh views. Hardware needs calibrated, synchronized wheel, lift,
+arm and RGB-D measurements.
 
 `move_pose`, `move_delta` and `home` report the selected arm's six motor channels
 followed by the gripper, all in radians. `set_gripper` reports only that finger
@@ -1158,9 +1599,25 @@ and gripper commands. An arm-only motion may be out of reach at one carriage
 height. The model can change that height and remeasure before deciding what
 to do next. Compare lift encoder travel with pad travel in the world frame.
 
+If the local IK solve fails for a requested pose, the error reports the
+trial's translation and rotation residuals (mm, degrees) and active joint
+bounds. These are solver diagnostics from the measured start and calibrated
+arm geometry. They do not measure executed motion or prove a pose impossible.
+That failed request sends no movement. Earlier commands in the same cell
+may already have run.
+
 `sensors.gripper_gap_mm` converts both hands' measured and target angles into
-nominal opening estimates (0–72 mm) using the two racks and 8 mm pinion radius.
+total rack travel (0–72 mm) using the two racks and 8 mm pinion radius.
+The original readings stay at 0.01 mm precision even when the estimated
+nominal clearance is zero.
 Out-of-range inputs yield `null`. Finger flex and contact are not measured here.
+A brief open request may end before an encoder change. When the hand was
+commanded to widen but the measured gap did not increase, the previous close
+reference survives. A subsequent wider observation or a wider reading at
+either end of the next close resets that reference. This comparison uses public motor
+readings only. The baseline includes the rounding uncertainty of the recorded
+motor angle so a stationary rack cannot clear the reference at a rounding boundary.
+This comparison neither confirms a grasp nor retries a command.
 
 With calibrated front pose, `sensors.arm_fk` combines the HEI URDF and motor
 readings to estimate `mount_xyz`, finger pad centre `pad_xyz` in world metres
@@ -1178,9 +1635,10 @@ or above 40 cm gives `elevated`. Other cases give `unknown`. These heuristic
 labels can be wrong on low shelves and raised cartons. Always compare the
 image, carton walls and label. No hint selects or rejects a candidate.
 
-The 15 student tools are `state`, `image`, `show`, `find_object`, `pixel_to_world`, `get_planogram`, `propose_grasps`,
-`recall`, `move_base`, `set_lift`, `move_pose`, `move_delta`, `home`, `set_gripper` and
-`finish`. [Grasp proposals](#read-only-grasp-proposals) accept a current front
+The sensor experiment exposes `state`, `image`, `show`, `find_object`, `pixel_to_world`,
+`get_planogram`, `propose_grasps`, `navigate`, `move_base`, `set_lift`, `move_pose`,
+`move_delta`, `home`, `set_gripper` and `finish`. A `recall` query has no attached
+trajectory and returns `None`. [Grasp proposals](#read-only-grasp-proposals) accept a current front
 frame and box or a known SKU and bottom centre. The model chooses the motion. A cell can issue multiple
 commands. New views arrive on the next turn.
 
@@ -1197,15 +1655,38 @@ on a larger bottle or a point on the side wall can mislead the estimate.
 by grasp proposals. A 59 mm bottle body may stop the fingers well before
 the 32 mm opening proposed for its neck. The gap alone cannot identify a bottle.
 
+During the approach, the feedback compares the measured opening with
+the width of the uniquely matched candidate. A nonzero gap can still
+be narrower than the proposed span. The comparison uses the current
+encoder reading, keeps the intended `contact_xyz` separate from the
+commanded pad pose and never opens or closes a hand.
+
 Use `print(robo.get_planogram())` to inspect the planned region. The query takes
 no arguments. A standalone `print(robo.method(...))` executes one registered call
-once. Restocking records its text in `turns.json` under `feedback.stdout`. The
+once. Restocking records its text in `turns.json` under `feedback.stdout`.
+If a later tool raises a device error or the cell is interrupted, the log
+retains the validated calls, prior prints and inference time for this cell.
+The runner propagates the failure. A nonfinite return cannot enter the
+list of completed calls. The
 next turn receives the usual structured receipt in `prior` without a second
 copy of the text. A single literal such as `print("moving")` only writes to
 stdout. It cannot confirm motion. You can print several values together,
 such as `print("estimated bottom", bottom_est)`. A tool call must be the sole
-argument when printed directly. For a cell with no tool calls, `prior` includes up to
-512 characters of printed text.
+argument when printed directly. The cell allows 4,096 characters of computed
+text. Direct tool echoes do not consume that allowance. Even when queries or
+motions share the cell, `prior` includes up to 512 characters of non-duplicate
+printed text, with the latest structured receipt kept last when no error
+followed it. If an earlier receipt was dropped for space, its printed
+measurement remains eligible for that budget. Oversize saved grasp records
+can use compact JSON with all original coordinates. Remaining overflow
+is marked `[output truncated]` at a line boundary to keep numbers intact.
+When a saved visual candidate is printed in a later cell,
+the printed model copy omits the query SKU. The saved value and raw output
+are unchanged. A candidate pixel stays inside the SAM outline. If the box
+centre falls outside a concave shape, the tool chooses an interior pixel.
+With calibrated depth it also avoids missing-depth pixels when a valid
+sample exists in that outline. This pixel does not indicate the object's
+3D centre.
 
 Cell arithmetic supports `+`, `-`, `*` and `/`. Use `dx*dx + dy*dy` when
 comparing squared distances. Imports, functions such as `math.sqrt`,
@@ -1232,15 +1713,15 @@ when the carton or shelf edges are out of view. A price label alone cannot ident
 
 ### Spatial queries in student cells
 
-Qwen, `--teacher-sft` and visual `--cells` replays use the same default camera setup.
-All three views supply RGB. Only `front` supplies aligned simulated depth and an ideal
-camera pose. No DA3 inference or automatic depth completion runs. A visual run's
-`report.json` records `depth_sources` as
-`{"front":"sim_rgbd","left_wrist":"none","right_wrist":"none"}`.
-Each Qwen and `--teacher-sft` request includes the sources of the captured
-views in the top-level `depth_sources` field, starting with the first turn.
-The model receives RGB images and can query measurements through the two tools.
-SFT export checks every request against the run report and each spatial receipt.
+All three views supply RGB. Only `front` supplies aligned metric depth.
+For the simulated sensor experiment the front pose is estimated from the
+initial RGB-D fix, wheel motion, lift encoder and public HEI URDF. The
+runner does not read the simulator camera pose for localization, run DA3
+or complete depth. Online requests expose the sensor modalities as
+`{"front":"rgbd","left_wrist":"none","right_wrist":"none"}`. The raw
+source in `report.json` identifies rendered depth as `sim_rgbd`. A depth
+channel on either wrist is rejected in this experiment.
+The model receives RGB images and queries measurements through the two tools.
 
 Use wrist images to inspect the label and gripper alignment. Each wrist
 `find_object` candidate keeps its 2D box and returns `center_xyz=None`,
@@ -1250,13 +1731,17 @@ Use wrist images to inspect the label and gripper alignment. Each wrist
 front image. Pixel coordinates are specific to each view.
 
 A saved Cell replay with camera queries captures
-the same three views before any recorded inference wait. Motion-only replays
-can run without rendering. Both tools read the latest exposure
+the same three views before any recorded inference wait. Sensor replays
+require rendering even for motion-only cells. Both tools read the latest exposure
 of the specified camera. Their receipts include `frame_id`, `capture_tick`
 and `depth_source`.
 An inference delay preserves the original exposure. A motion expires it.
 Wait for the next request or call `robo.image(camera=...)` to refresh. Pass the
 optional `frame_id` to either tool or `show` to require that exact exposure.
+For a depth pixel, height comparisons use the receipt from that exposure
+and eligible earlier fits. A later recapture cannot supply an earlier
+support estimate, even if exploration merges nearby fits. Pixels from
+different exposures are compared separately.
 
 - `find_object` sends RGB and a product description directly to [SAM 3.1](#visual-stock-and-sam-31)
   on `POST /v1/objects`. The prompt for `Coke375` is `Coca-Cola 375ml bottle`.
@@ -1282,6 +1767,10 @@ optional `frame_id` to either tool or `show` to require that exact exposure.
   objects and miss visible merchandise. Service errors end the Cell explicitly.
   An upright [package fit](perception/bottle.py) uses cap and wall points,
   returning world `bottom_xyz` and `center_xyz` or `None` with a reason.
+  The cap height band excludes the influence of a single high outlier
+  even on masks with fewer than 101 depth samples. Wall points within 5 mm
+  of the public package profile must support both the required vertical span
+  and the curvature. A good geometric fit does not establish SKU identity.
   If only a cap-shaped patch is measured, `cap_patch_xyz` gives its centre
   in world metres. The candidate stays `unlocated` and the axis, bottom and
   fit residual stay unset. For an upright item verified in RGB, the model can
@@ -1295,89 +1784,76 @@ optional `frame_id` to either tool or `show` to require that exact exposure.
   calibration. A label can have the height of a nearby cap. Compare the
   slope and the current image before inferring a cap or a shelf surface.
   The angle cannot identify a product or confirm free space.
-  `camera_xyz` points right, down, forward. `world_xyz` points forward,
-  left, up. Both use metres. A surface point alone cannot certify a vacancy.
+  `camera_xyz` points right, down, forward. `world_xyz` uses the map
+  axes with Z up. Both use metres. A surface point alone cannot certify a vacancy.
   Missing depth leaves both positions unset. Without a world pose only the
   camera point is available. The neighbourhood median absolute deviation
   `depth_mad_mm` and 80th percentile `fit_residual_mm` describe consistency.
   `uncertainty_mm` stays null until calibrated against independent measurements.
 
-To supply aligned real or predicted metric depth, pass `capture(camera)` to
-`Agent(..., capture=capture)` or `restock.run(..., capture=capture)`.
-Return a [Frame](perception/spatial.py) with one exposure's uint8 RGB, robot
-tick, floating-point optical Z in metres, rectified pinhole matrix `K` (pixel
-centres at i+0.5), and the camera-to-world homogeneous transform. Set
-`source="rgbd"` or `"predicted"` explicitly. Keep the source fixed per camera.
-Provide `world_from_camera=None` when uncalibrated. Relative depth needs metric
-scale before use. The adapter never selects another depth source on failure.
-This entry point does not start a hardware driver or online depth estimator.
+Create the [RGB-D survey](navigation/README.md) from a separate acquisition.
+Register reference images using measured motion or optical registration. Keep the floor,
+shelves and camera references in the same frame. The archive binds the measured decks
+as well as the static grid. Recordings with unbound decks or poses inferred from simulator
+world velocities are for offline diagnostics only.
 
-Choose one controller per run. The two explicit Astra modes send observations
-to GPT-6.3-Astra medium via Codex CLI. A slow teacher request waits for the
-same CLI process, keeping the observation fixed. There is no 120-second cutoff.
-A manual interruption stops the child process. Incomplete replies cannot drive
-the robot.
-The teacher is asked to keep comments specific to the task because its code
-enters later observations. Raw replies and executed code remain unedited.
-The CLI may finish a WebSocket request over HTTPS. Its transport warning
-remains in `events.jsonl`. The collector still requires a completed turn with
-one agent message and rejects tool activity or unrelated error events.
+For a custom sensor feed, pass `capture(camera)` to
+`restock.run(..., sensor_survey=archive, navigation_config=template, capture=capture)`
+on a simulation station with `wheels` and `bus`. Return a synchronized
+[Frame](perception/spatial.py) with uint8 RGB, tick and rectified pinhole
+matrix `K` (pixel centres at i+0.5). Use `world_from_camera=None` for all
+views. For the front, supply floating-point optical Z in metres with
+`source="rgbd"` or `"sim_rgbd"`. Both wrists are RGB-only. The sensor
+experiment rejects predicted depth and supplied world poses. This entry
+point does not start a hardware driver.
 
-- `--teacher-sft` uses the Qwen interface. Only physically successful episodes with
-  a matching success claim can export `sft.jsonl`. Each row pairs the original
-  request with the teacher's Python code. Failed cells are excluded. Export rejects
-  old coordinate orders, requests missing `depth_sources`, and mismatched prompts,
-  planograms or placement evidence. It rebuilds episode context from recorded
-  views, motor channels and preceding turns, including failed attempts, and rejects
-  missing or inconsistent context. It never infers missing sources from the current rig.
-  Archived runs also write `teacher-notes.jsonl` for review, including failed and
-  interrupted orders. Each executed turn pairs the complete leading `# hypothesis:`
-  and `# pending:` notes with the returned code, ARI receipts, response path and
-  reported reasoning token count. Missing fields stay null. The count measures
-  token usage and does not supply internal reasoning text. The notes file does
-  not affect the policy input, order score or eligibility for SFT.
-- `--teacher-data` uses privileged diagnostics and 16 tools, including
-  `tune_segment` and `execute_segment` for named motions. Its designated-point
-  task omits the student's region query. Privileged trajectories are excluded from student export.
-- `--cells file.json` executes a JSON list of saved Python strings offline with
-  student tools. Add `--replay-teacher` for privileged cells.
-- `--script` runs a deterministic diagnostic controller with host verification
-  and retry logic. Only this controller uses numeric corrections from `--memory`.
+#### Inference timing and offline replay
 
-#### Query a previous run
+By default the simulator pauses during inference. With `--inference-physics`,
+the runner advances physics by the measured policy latency before applying
+each returned cell. The chassis receives zero velocity while arm, gripper and
+lift targets persist. Contacts and independent scoring continue. The cell
+still sees the original exposures. Rendering and framework overhead are
+excluded. The ledger records waits even for failed requests.
 
-`--history RUN_DIR` makes one archived run available to Qwen and both Astra modes.
-The [reader](restocking/history.py) uses `report.json`, `events.json` and `trace.csv`
-and checks `episode.json` when present.
-The model can query it or ignore it. This cell looks for the latest executed
-`insert` for the same SKU and then checks the current motor state.
+With the sensor survey enabled, each nonzero `inference_wait` record in
+`ledger.json` includes the encoder gap on both hands in
+`summary.before.gap_mm` and `summary.after.gap_mm`, their sample ticks,
+`gap_delta_mm` (after minus before) and the physical `duration_s`. A missing
+or stale sample has an `unavailable` reason. Invalid angles and unknown
+deltas are null. Before admitting an order, compare available readings in
+both ledgers with one another and with request or `state` encoders at the
+same tick. Check the physical duration and gap change for every recorded
+wait. These readings are independent of the requested aperture.
+They do not establish contact or item identity. The log does not alter the
+cell, its camera exposure, or any motion. See the [matched delay trials](../../../_assets/runs/hei-carry-20261227/assess/teacher.md#单次等待会改变交接结果).
 
-```python
-h = robo.recall(segment="insert")
-if h is not None:
-    first = h["keyframes"][0]
-current = robo.state()
+```bash
+uv run --no-project python -m examples.hei_rebot.restock \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
+  --optical-backend mujoco --episode-seed 0 --inference-physics --out runs/timed
+uv run --no-project python -m examples.hei_rebot.restock \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
+  --optical-backend mujoco --episode-seed 0 --inference-physics \
+  --cells runs/timed/turns.json --navigation-replay runs/timed/navigation.jsonl \
+  --out runs/replayed
 ```
 
-The query matches the exact `stage` in `events.json`. For example, use
-`robo.recall(segment="move_arm", arm="left")` for a recorded left-arm movement.
-The optional `arm` selects a side. The recorded stage for `move_pose`, `move_delta`
-and `home` is `move_arm`. Current traces record only left-arm measurements.
-An archive containing only raw movements has no `insert` event.
-
-A hit identifies the MuJoCo source, run, SKU, segment, measured arm,
-`episode_success`, `receipt_id`, `start_step`, `end_step` and `sample_rows` (inclusive,
-zero-based data rows in `trace.csv`). Up to five `keyframes` give the row, `time_s`,
-`base_delta_m_rad` (world X, Y and yaw relative to the first sample), `lift_m`,
-six joint angles in `q_rad` and the gripper rack opening in `opening_m`. An
-interrupted run can supply evidence of movement without establishing success.
-
-Omitting `--history`, a missing match, no measured movement, fewer than two
-samples or missing readings for the selected arm yield Python `None` and JSON
-`null`. The cell continues. A malformed archive raises an error. The next turn
-retains the query receipt.
-The lookup advances no time, creates no plan and supplies no default parameters.
-The model must issue a separate motion command to move the robot.
+- Timed replay reads `code` and nonnegative integer `wait_steps` from each
+  completed turn. Without `--inference-physics`, `--cells` expects a JSON array
+  of code strings. Use the same scene, drive, rendering, survey and seed.
+  `--navigation-replay` applies and checks the recorded controls without
+  starting ROS. Omitting it replans any navigation requests. Saved cells
+  bypass Qwen, but a `find_object` call still requires SAM 3.1.
+- `--replay-teacher` only runs saved privileged cells with `--cells`.
+  `--script` runs deterministic diagnostics. Neither uses the sensor
+  experiment or navigation. Prior trajectory archives (`--history`), named
+  demonstrations (`--demo`) and script corrections (`--memory`, `--develop`)
+  are restricted to offline work. Offline `recall` requires movement of the
+  recorded device (base, lift, arm joints or jaw opening) during its own
+  receipt. Drift of another device does not count. Keyframes preserve the
+  first and last samples and include a measured excursion if the uniform
+  samples alone would appear stationary.
 
 #### Reproduce a task draw
 
@@ -1385,7 +1861,7 @@ The default task requests Coke375 in the [mixed supermarket aisle](http://127.0.
 (`supermarket`, `retail_pet=True`, scene seed 0). The embedded pick clip and older 520 g
 trials use different scenes. Their outcomes do not establish success in this aisle.
 
-Each episode samples starting chassis X (−300 to −50 mm) and Y (−75 to 275 mm)
+In the simulator scene frame, each episode samples starting chassis X (−300 to −50 mm) and Y (−75 to 275 mm)
 on a 1 mm grid with zero yaw. The student's plan independently samples the left or
 right half of the middle shelf. Draws can repeat. The carton layout stays fixed.
 Either carton Coke375 is eligible. The model chooses the actual item and vacancy.
@@ -1396,10 +1872,14 @@ The runner writes `episode.json` before the first decision and copies it to
 `report.json` under `episode`. Reuse its `seed` with `--episode-seed` to reproduce
 the task draw in the same scene. The top-level `report.json` seed is the scene seed.
 An explicit `--slot-y-mm` overrides only the designated-point diagnostic. It does
-not select a student region. Replaying the draw does not fix model output.
+not select a student region. The sampled object and chassis coordinates stay
+in the diagnostic archive. The model localizes in the measured map. Replaying
+the draw does not fix model output.
 
 ```bash
-uv run --no-project python -m examples.hei_rebot.restock --episode-seed 732142759 --out runs/cola-repeat
+uv run --no-project python -m examples.hei_rebot.restock \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
+  --optical-backend mujoco --episode-seed 732142759 --out runs/cola-repeat
 ```
 
 Set `--sku` to a RetailMJCF product key or `random`. Reuse the selected SKU
@@ -1410,57 +1890,21 @@ Coke375 trial with only two carton bottles and the local fixture hit the upper
 shelf at 0.92 m. At 1.20 m the same motion passed all five physical checks.
 This isolated test measures clearance in that fixture.
 
-Restock uses actuator commands after reset. The planar traction limits of 25 N
-per axis and 4 Nm yaw torque are estimates. A contact can stop the chassis short.
-The next relative movement starts at the measured pose. After position feedback,
-the simulator limits the chassis command in the measured body frame. The four
-implied wheel targets stay within 9 rad/s and 8 rad/s² across segment changes.
-Repeated controller evaluations at the same physics time share one acceleration
-budget. A common scale on the velocity change keeps the planar twist realizable.
-The HEI host clips each wheel separately. This simulation uses ideal planar
-traction and does not model individual wheel slip or the host packet cadence.
-The control archive
-includes `base_velocity` and `base_force`, and the trace contains measured poses.
-
-#### Privileged reference and diagnostic runs
-
-A privileged Astra cell can choose a single named reference and its parameters
-independently of any history query. For example, after checking alignment at the
-shelf entrance it can request an insertion.
-
-```python
-# The bottle appears aligned at the shelf entrance.
-p = robo.tune_segment(segment="insert", reference="script", speed_scale=1.0, offset_xyz=[0, 0, 0])
-if p["status"] == "ready":
-    r = robo.execute_segment(plan_id=p["plan_id"])
-```
-
-A new plan or motion invalidates the old plan. The privileged teacher can compare
-`object_mm` and `slot_mm` in `robo.state()["restock"]` and choose a revised total
-offset in metres. A registered `--demo` supplies an optional `reference="demo"`.
-The offline controller selected by `--script` uses detailed host receipts and
-fixed retry logic for comparison. See the [walkthrough](../../knowledge/hei_task_loop.md).
-
-The privileged teacher can change the suggested order or repeat completed
-segments and adjust alignment based on the latest measurements. `completed`
-lists each successful segment once except for `release`. A new miss removes
-that name. `retries_used` counts executed corrections without imposing a retry cap.
-Raw base, lift, arm and gripper calls do not inherit a task stage. For example,
-`robo.set_gripper(arm="left", gripper=-1)` opens the gripper without a withdrawal.
-The framework records fixture overlap, contact loss and support without blocking
-motion or stopping the episode on those grounds. Underlying actuator and IK
-limits still apply. See the [rule inventory](../../knowledge/hei_sim2real_rules.md).
-
-`clear_carton`, `align`, `insert` and `lower` are the four transferable intervals.
-Offsets are in metres, XY for carriage and Z for lift, up to 30 mm per axis.
-Nominal speed scale is 1. The named `release` reference includes opening,
-withdrawal and a 2.5 s observation.
+The [sensor rig](navigation/_mapped.py) transforms requested map deltas
+into a sequence of body velocity commands. The [drive](restocking/drive.py)
+limits speed and acceleration in wheel space to 9 rad/s and 8 rad/s².
+A common scale on velocity changes keeps the planar twist realizable.
+The host clips each wheel separately. The simulation uses a delayed motor
+bus and [four driven wheels](restocking/wheels.py) with estimated slip and
+traction. The robot may travel less than requested. There is no absolute
+position servo in the sensor experiment. Physical traces, contact and force
+logs are for independent diagnostics only.
 
 #### Online execution and scoring
 
 Restock has no episode-wide cell or physics-step cap. Repeated observations or
-rejected plans may keep requesting the model until interrupted. This also applies
-to explicit teacher collection. Interrupting while waiting for the model saves
+failed motions may keep requesting the model until interrupted.
+Interrupting while waiting for the model saves
 completed actions and re-raises the interrupt. The last request may have no reply.
 Individual cells and STT resampling remain bounded. The simulation advances
 by 2 ms per physical step by default.
@@ -1509,8 +1953,7 @@ The model can keep acting after release. `finish` ends the episode even when
 the model claims success too early. The [student evaluator](evaluation/order.py)
 checks the last 0.5 s, including any integrated inference waits. Both the order
 and designated-point evaluators require 250, 500 or 1,000 consecutive samples at
-2, 1 or 0.5 ms respectively. Order SFT export checks the sample count using
-the fixed physics timestep derived from `elapsed_s / steps` in the report.
+2, 1 or 0.5 ms respectively.
 Every step requires exactly one carton item supported directly by the middle
 shelf. The same matching bottle must remain upright (cosine > 0.98), clear of both
 hands' pads and below 0.01 m/s and 0.10 rad/s. Its bottom centre must remain in
@@ -1519,6 +1962,13 @@ footprint must avoid initially occupied spaces, approximated by shelf-aligned
 collision boxes. This approximation can be conservative at the edges.
 
 Student reports use `scoring="order"`, `order`, `planogram`, and `order_score`.
+`order_score.placement_success` covers the target alone. The full order also
+requires `checks.neighbors_restored`. Inspect `order_score.neighbors` for
+`clean`, `contact_only`, `restored`, `unresolved` or `incomplete` and per-item
+events. The last two fail. After a touch or shift, the same item must be
+upright, within 10 mm of its initial center, supported, settled and free of
+robot and transfer contact for 0.5 s. A failed order can also list unassigned
+matching carton items. The model sees only public visual and motor evidence.
 `order_score.matched_object` identifies a verified placement. `order_window.json`
 records the supported carton items at each step and the measurements when one
 matching item has support. This evidence stays out of student requests. The original
@@ -1529,9 +1979,21 @@ and the original five checks, including distance under 35 mm from the selected p
 Compare `claim`, `physical_success` and `claim_matches_physics` in `report.json`.
 Overall success requires a success claim and a physical pass. The online log
 `requests.jsonl` contains images and prompts. Qwen replies are recorded before
-parsing in `responses.jsonl`, and teacher responses live under `astra/`.
+parsing in `responses.jsonl`. `report.json` records `sensor_experiment` and
+`navigation`. Inspect `navigation.jsonl` for base commands, timing and stop
+measurements. The `nav2.log` file captures the native nodes when started.
+
+A malformed, empty or truncated Qwen code reply gets one new request before
+execution. No partial answer runs. A second bad reply, a transport error or
+a service configuration error ends the online call. With `--inference-physics`,
+a successful retry stores `attempt_wait_steps` alongside the total `wait_steps`.
+Replay the timed `turns.json` to reproduce each exposure and wait.
 
 #### Script control and numeric corrections
+
+The offline `--script` controller uses named motion segments and host
+verification. `--demo` can supply a registered trajectory. These diagnostics
+use a designated bottle and slot, separate from the model’s order.
 
 To exercise numeric memory with a controlled 18 mm shelf-depth calibration error,
 use the explicit script control with two distinct development slots, then freeze
@@ -1546,6 +2008,18 @@ uv run --no-project python -m examples.hei_rebot.restock --script --episode-seed
 ```
 
 #### Inspect a run
+
+In `events.json`, `measurements.object` identifies the designated diagnostic
+bottle. A different box item may satisfy the order. For an arm or gripper
+action, `opening_m` is the specified hand's single rack travel. The logged
+`opening_arm` identifies the scalar channel (left for base and lift).
+`measurements.hands.left` and `.right` each give the full nominal gap
+`gap_m` and the longest run of zero pad contacts with that reference bottle
+during the action. Navigation records both runs in `max_zero_pad_steps_by_arm`.
+These contact counters cannot establish that a particular bottle was dropped.
+When the simulated bus is enabled, `command_bus.sampled` counts packets
+captured during a primitive and `applied_by_end` indicates whether any had
+reached the driver by its end. Both stay in the host log.
 
 Exit status 1 denotes an unsuccessful episode. Check `report.json` for the
 physical verdict, `events.json` for stage evidence, `ledger.json` and `turns.json`
@@ -1622,12 +2096,14 @@ the separately rendered pick experiment in the offline tour when the MP4 is avai
 ### Optional restocking simulation experiments
 
 Keep the same scene seed, episode seed, controller and drive for comparisons.
-Repeat `--simulate` to combine effects. Student RGB defaults to CUDA Mitsuba with OptiX. These
+The sensor experiment always enables `wheels` and `bus`. Repeat `--simulate` to
+combine additional effects. Student RGB defaults to CUDA Mitsuba with OptiX. These
 are simulation estimates. No option enables grasp assistance or changes policy permissions.
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --scene-seed 0 \
-  --simulate wheels --simulate bus --simulate depth --simulate bottles --simulate randomize \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
+  --optical-backend mujoco --simulate depth --simulate bottles --simulate randomize \
   --out runs/hei-perturbed
 ```
 
@@ -1642,6 +2118,12 @@ uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --scen
   tick. Local feedback still runs every tick. `command_sent_s` records the send
   time of the applied packet, with -1 for initial hold. This operates separately
   from `--inference-physics`. It does not simulate packet loss or a watchdog.
+  The `hei-sdk-v2` simulation profiles arm position references, uses encoder
+  feedback for lift velocity and limits individual wheel commands with `wheels`.
+  In `controls.npz`, `drive_trace[t]` holds four rows for host target, received
+  target, drive reference and post-step measurement. Each row has six left
+  and six right joints (rad), then lift (m). `lift_motor_rad_s` records the
+  motor velocity command. These diagnostics are private to the simulator.
 - `depth` applies a 0.15–5 m range, 1 mm quantization, range-dependent noise
   and missing returns at PET/liquid surfaces, bright highlights and depth
   edges. Material masks remain internal. Front depth uses MuJoCo optical Z,
@@ -1650,9 +2132,10 @@ uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --scen
   center of mass, inertia and contact compliance. Two passive slides move
   15% of liquid mass laterally. The visual fill mesh stays fixed. Flexible
   contact does not model permanent crushing. Shelf displays keep rigid contents.
-- `randomize` varies product body mass and inertia together by ±5%, sliding
-  friction by ±20%, camera mounts by ±3 mm and ±1° per axis, lighting channels
-  by ±20% and label texture channels by ±8%. Projection uses updated calibration.
+- `randomize` varies product body mass and inertia together by ±5%,
+  camera mounts by ±3 mm and ±1° per axis, lighting channels
+  by ±20% and label texture channels by ±8%. The sensor rig still uses nominal
+  URDF mounts. Perturbations can cause localization to fail or drift.
 - Student RGB uses 640 × 480 CUDA path tracing at 8 spp with OptiX by default,
   including when other physics or depth options are selected. Install both
   packages below and select an available GPU. Use `--optical-backend mujoco`
@@ -1662,7 +2145,8 @@ uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --scen
 
 ```bash
 uv pip install mitsuba==3.9.1 meshoptimizer==0.2.30a0
-CUDA_VISIBLE_DEVICES=1 uv run --no-project python -m examples.hei_rebot.restock \
+uv run --no-project python -m examples.hei_rebot.restock \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
   --episode-seed 0 --simulate depth \
   --optical-spp 8 --out runs/hei-cuda
 ```
@@ -1677,7 +2161,6 @@ visual detail only. Original assets, MuJoCo depth and contact geometry are uncha
 The CUDA and scalar images can differ, especially on fine labels. GPU startup
 includes mesh preparation and potential shader compilation. Benchmark several
 distinct simulation ticks and report the initial observation separately.
-Privileged teacher snapshots and scripted controls retain their original paths.
 
 Episode metadata records enabled features and seed. For replay, pass the same
 flags, drive and seeds. For measured DM4310 transfer, provide JSON with
@@ -1689,7 +2172,9 @@ and current is limited by both the firmware setting and the last measurement.
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.robot.calibration readings.json --out measured.json
-uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --drive measured.json --out runs/hei-curve
+uv run --no-project python -m examples.hei_rebot.restock \
+  --sensor-survey surveys/aisle.npz --navigation-config surveys/aisle.json \
+  --optical-backend mujoco --episode-seed 0 --drive measured.json --out runs/hei-curve
 ```
 
 ### Offline Mitsuba 3 supermarket snapshots
