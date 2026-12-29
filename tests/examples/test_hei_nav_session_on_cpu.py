@@ -1431,6 +1431,53 @@ def test_survey_heading_rotates_displacement_and_sam_fit_excludes_ideal_pose(tmp
     session.close()
 
 
+def test_product_finds_its_surveyed_level_without_model_history(tmp_path):
+    from examples.hei_rebot.navigation.maps import Shelf, ShelfMap
+    from examples.hei_rebot.perception.spatial import Frame
+
+    rig, _, session = setup(tmp_path, initial=(2.0, 0, 0))
+    with closing(session):
+        decks = [Shelf("east", i, (2.60, 0.5, z), -np.pi / 2, 1.0, 0.30, 0.35) for i, z in enumerate((0.30, 0.65), 1)]
+        session.shelves = ShelfMap(session.grid.name, session.grid.revision, decks)
+        # Project a cap and a visible side wall into the front depth frame. Only the
+        # segmentation outline goes into candidates(). The session must infer XYZ.
+        x, y = np.mgrid[-14:15:1, -14:15:1]
+        disk = x**2 + y**2 <= 14**2
+        cap = np.column_stack((x[disk], y[disk], np.full(disk.sum(), 210.5)))
+        a, z = np.meshgrid(np.linspace(-1.4, 1.4, 45), np.linspace(38, 145, 64))
+        side = np.stack((-27.5 * np.cos(a), 27.5 * np.sin(a), z), axis=-1).reshape(-1, 3)
+        position = (2.725, 0.025, 0.65)
+        pose, *_ = rig.geometry(None, None)
+        points = (np.vstack((cap, side)) / 1000 + position - pose[:3, 3] - [2, 0, 0]) @ pose[:3, :3]
+        k = np.array([[460, 0, 320], [0, 460, 240], [0, 0, 1]])
+        u, v = ((points @ k.T)[:, :2] / points[:, 2:]).astype(int).T
+        depth = np.zeros((480, 640), np.float32)
+        depth[v, u] = points[:, 2]
+        frame = Frame(np.zeros((*depth.shape, 3), np.uint8), 0, depth, k, source="rgbd")
+        x0, y0, x1, y1 = map(int, (u.min(), v.min(), u.max() + 1, v.max() + 1))
+        region = dict(
+            box_xyxy=[x0, y0, x1, y1],
+            pixel_xy=[int(u[0]), int(v[0])],
+            polygon_xy=[[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        )
+        session.observe(frame, {"ticks": 0}, frame_id=11)
+        session.candidates(10, "Coke375", [region])
+        assert not any(s["products"] for s in session.shelves.summary()["shelves"])
+        session.candidates(11, "Coke375", [region])
+        low, middle = session.shelves.summary()["shelves"]
+        assert low["products"] == [] and middle["level"] == 2
+        (product,) = middle["products"]
+        assert product["sku"] == "Coke375"
+        np.testing.assert_allclose(product["bottom_xyz"], position, atol=0.002)
+        np.testing.assert_allclose(product["local_xyz"], [0.475, 0.125, 0.0], atol=0.002)
+        session.record({})
+        rig.tick += 1
+        rig.pose[2] = np.pi
+        away = session.observe(rig.capture(), {"ticks": 1}, frame_id=12)["shelf_map"]["shelves"][1]
+        assert not away["products"]
+        assert away["history"][0]["products"] == [product]
+
+
 def test_session_can_reconnect_only_under_a_fresh_goal(tmp_path):
     rig, ros, session = setup(tmp_path, mode="disconnect")
     target = dict(x=0.08, y=0, yaw=0)

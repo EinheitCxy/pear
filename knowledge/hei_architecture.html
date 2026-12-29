@@ -1307,6 +1307,21 @@ if options is not None and options["count"] &gt; 0:
 </details>
 <details id="memory" class="fold sub">
 <summary><h3><small>06</small>记忆怎样支持决策</h3></summary>
+<h3>让地图记住商品的位置</h3>
+<p><strong>下次要找零度可乐，即使换了一个全新的 Qwen 会话，也应该能查到上次在哪一层看见它。</strong> 当前支持一张订单内的分层记忆。跨订单查询仍是下一步设计。</p>
+<div class="table" tabindex="0"><table>
+<thead><tr><th>东侧货架第二层</th><th>由谁处理</th></tr></thead>
+<tbody>
+<tr><td>标记货架</td><td>测绘登记每层前左角、朝向、宽深和高度。每层各有一张俯视格网。</td></tr>
+<tr><td>看见可乐</td><td>Qwen 请求查找 <code>Coke375</code>。前相机分割轮廓，系统用同帧 RGB-D 和定位结果估出瓶底。查询词只提供候选身份。</td></tr>
+<tr><td>写入位置</td><td><a href="../examples/hei_rebot/navigation/session.py">导航会话</a>核对帧号，<a href="../examples/hei_rebot/navigation/maps.py">ShelfMap</a>核对层高、范围和占用，写入层板局部坐标和观测时间。</td></tr>
+<tr><td>再次到访（建议）</td><td>模型从地图取回相关货位和时间，选择复看位置。Nav2 规划到架前的路径，到站后复扫。</td></tr>
+</tbody></table></div>
+<p><strong>两张图各管一件事。</strong> 底盘在二维地图中通行。PEAR 在同一坐标系内叠放多张带高度的货架图，形成分层 2.5D 记忆。商品名和库存线索不会改写 Nav2 的通行代价。</p>
+<details><summary>查看双层写入测试、实际归档和跨订单设计</summary>
+<p><a href="../tests/examples/test_hei_nav_session_on_cpu.py">双层测试</a>用合成深度和给定轮廓，瓶底落在第二层，从前左角向右约 47.5 cm、向里约 12.5 cm。错帧没有写入，转身后只保留历史。9 份旧归档中的 340 条请求有 334 条带层板地图，尚未录到层板内商品，不能据此估计门店库存准确率。</p>
+<p>建议以门店、地图版本、货架、层号和局部位置组织观察，保存 SKU 候选、时间、定位质量和来源帧。重定位后重新绑定货架，布局改变后隔离旧版本。历史线索、遮挡未知和已核实为空分别处理。先验证清空对话后能找回货位、同款多瓶不重记、移走一瓶后复扫能修正。</p>
+</details>
 <p><strong>零售记忆要有不同的有效期。</strong> 同一张图里，包装尺寸可能跨店复用，货架朝向只适用于本次布置，而一个空位可能在下一位顾客经过时消失。建议分别按包装版本、店内布局版本和观测时刻保存。客户原图、可跨店使用的几何参数与训练样本分别核对使用权限。</p>
 <h3>当前保留的信息</h3>
 <div class="table" tabindex="0"><table>
