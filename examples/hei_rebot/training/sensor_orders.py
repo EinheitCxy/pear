@@ -315,6 +315,7 @@ class _View(Args):
 
 class _Product(Args):
     sku: str
+    match: Literal["spec_match", "variant_only"] | None = None
     bottom_xyz: XYZ
     local_xyz: XYZ
     uncertainty_mm: float | None

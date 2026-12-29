@@ -38,7 +38,7 @@ def carton_span(exploration, hands, sku):
         return ""
     lines.append(
         f"The nominal horizontal limit for a top grasp is {VERTICAL_GRASP_SPAN_MM} mm. "
-        "Check identity and remeasure after motion. The larger absolute component tells you which map axis "
+        "Refresh the target after motion. The larger absolute component tells you which map axis "
         "contributes more to the distance. Which measured change would reduce it? Leave room for the base."
     )
     return " ".join(lines)

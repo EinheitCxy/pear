@@ -265,6 +265,7 @@ class _Point(_Exposure):
 
 class _Candidate(Args):
     sku: str
+    match: Literal["spec_match", "variant_only"] | None = None
     box_xyxy: list[int] = Field(min_length=4, max_length=4)
     pixel_xy: list[int] = Field(min_length=2, max_length=2)
     center_xyz: XYZ | None
@@ -432,6 +433,8 @@ def _check_measurement(call, report, frames, *, sensor_map=False):
             raise ValueError("Unexpected object candidates")
         for obj in result.objects:
             located = obj.status == "estimated"
+            if "match" in obj.model_fields_set and (not obj.match or result.count != 1):
+                raise ValueError("Expected a single local SKU selection")
             if "cap_patch_xyz" in obj.model_fields_set and (
                 obj.cap_patch_xyz is None
                 or obj.reason != "insufficient_geometry"

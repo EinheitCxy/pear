@@ -111,6 +111,30 @@ def test_navigation_prompt_arithmetic_executes_in_a_cell_with_signed_coordinates
     assert result["call_results"][0]["result"]["target"] == pytest.approx([*expected, -1.57])
 
 
+def test_planogram_does_not_select_or_override_the_policy_navigation_goal():
+    from examples.hei_rebot.navigation.maps import Shelf, ShelfMap
+
+    survey = ShelfMap("store", "v1", [Shelf("central", "middle", (0, 1, 0.8), 0, 1, 0.3, 0.3)]).summary()
+    spans = {key: [[0.5, 1.2]] for key in ("left", "whole", "right")}
+    survey["shelves"][0]["static_standoff_m"] = spans
+    sim = Inputs()
+    nav = Navigation(sim)
+    nav.observe = lambda *args, **kwargs: dict(frame="map", pose=[0, 0, 0], static_envelope_m=0.45, shelf_map=survey)
+    agent = Agent(sim, navigation=nav)
+    agent.execute("p=robo.get_planogram()")
+    prompt, payload = observe(agent)
+    assert "Choose the chassis goal x, y and yaw" in prompt
+    assert payload["episode_context"]["planogram"]["shelf"] == "central"
+    assert payload["sensors"]["navigation"]["shelf_map"] == survey
+    assert "navigation_goal" not in payload["episode_context"]
+    assert sim.ticks == 42
+    for x, y, yaw in [(0.15, -0.2, 0.0), (-0.08, 0.31, -0.6)]:
+        result = agent.execute(f"robo.navigate(x={x}, y={y}, yaw={yaw})")
+        assert result["exception"] is None
+        assert result["call_results"][0]["result"]["target"] == [x, y, yaw]
+    assert sim.ticks == 42 + 2 * nav.steps
+
+
 @pytest.mark.parametrize(
     "status,reason,stopped,has_note",
     [

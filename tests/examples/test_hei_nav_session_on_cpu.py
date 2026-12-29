@@ -1431,8 +1431,13 @@ def test_survey_heading_rotates_displacement_and_sam_fit_excludes_ideal_pose(tmp
     session.close()
 
 
-def test_product_finds_its_surveyed_level_without_model_history(tmp_path):
+@pytest.mark.parametrize("classified", [False, True])
+@pytest.mark.usefixtures("sku_packages")
+def test_product_finds_its_surveyed_level_without_model_history(tmp_path, classified):
+    from examples.hei_rebot.ari.views import Views
     from examples.hei_rebot.navigation.maps import Shelf, ShelfMap
+    from examples.hei_rebot.navigation.memory import retrieve_memory
+    from examples.hei_rebot.perception.client import ObjectClient
     from examples.hei_rebot.perception.spatial import Frame
 
     rig, _, session = setup(tmp_path, initial=(2.0, 0, 0))
@@ -1463,7 +1468,23 @@ def test_product_finds_its_surveyed_level_without_model_history(tmp_path):
         session.observe(frame, {"ticks": 0}, frame_id=11)
         session.candidates(10, "Coke375", [region])
         assert not any(s["products"] for s in session.shelves.summary()["shelves"])
-        session.candidates(11, "Coke375", [region])
+        if classified:
+            # The mainland visual label agrees on Zero, not volume.
+            # Only depth can support a tentative fit against the requested shape.
+            label = dict(domain="beverage", sku_id="900003", sku_name="可口可乐零度瓶装500毫升", confidence=0.94)
+            detector = ObjectClient(classifier=lambda *_: [label])
+            detector._request = lambda rgb, prompt, **kwargs: dict(prompt=prompt, outlines=[region["polygon_xy"]])
+            views = Views(None, capture=lambda _: frame, segment=detector, front_candidates=session.candidates)
+            views.frame_id = 10
+            views.image()
+            result = views.find_object("Coke375")
+            assert result["objects"][0]["match"] == "variant_only"
+            (record,) = retrieve_memory(session.shelves.summary(), sku="900003")["current"]
+            assert record["binding"]["status"] == "variant_only"
+            assert record["binding"]["asset_sku"] is None
+            assert record["classification"] == label and record["view"]["frame_id"] == 11
+        else:
+            session.candidates(11, "Coke375", [region])
         low, middle = session.shelves.summary()["shelves"]
         assert low["products"] == [] and middle["level"] == 2
         (product,) = middle["products"]
@@ -1475,7 +1496,11 @@ def test_product_finds_its_surveyed_level_without_model_history(tmp_path):
         rig.pose[2] = np.pi
         away = session.observe(rig.capture(), {"ticks": 1}, frame_id=12)["shelf_map"]["shelves"][1]
         assert not away["products"]
-        assert away["history"][0]["products"] == [product]
+        if classified:
+            assert "classification" not in json.dumps(away)
+            assert away["history"][0]["products"][0]["match"] == "variant_only"
+        else:
+            assert away["history"][0]["products"] == [product]
 
 
 def test_session_can_reconnect_only_under_a_fresh_goal(tmp_path):
@@ -1493,3 +1518,56 @@ def test_session_can_reconnect_only_under_a_fresh_goal(tmp_path):
     assert second["status"] == "reached"
     assert new_ros.frames[0]["goal_id"] != ros.frames[0]["goal_id"]
     new_session.close()
+
+
+@pytest.mark.usefixtures("sku_packages")
+def test_sku_sightings_outside_top_three_remain_searchable_without_a_cad_fit(tmp_path):
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.navigation.maps import Shelf, ShelfMap
+    from examples.hei_rebot.navigation.memory import retrieve_memory
+    from examples.hei_rebot.perception.client import ObjectClient
+    from examples.hei_rebot.perception.spatial import Frame
+
+    rig, _, session = setup(tmp_path)
+    with closing(session):
+        pose = np.array([[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0.8], [0, 0, 0, 1]], float)
+        rig.geometry = lambda frame, robot: (pose, None, None, 0.43)
+        session.shelves = ShelfMap("aisle", "1", [Shelf("east", 1, (0.7, 0.5, 0.65), -np.pi / 2, 1.0, 0.3, 0.35)])
+        depth = np.full((60, 100), 0.8)
+        depth[:, 80:] = np.nan
+        frame = Frame(
+            np.zeros((60, 100, 3), np.uint8), 0, depth, [[200, 0, 50], [0, 200, 30], [0, 0, 1]], source="rgbd"
+        )
+        session.observe(frame, {"ticks": 0}, frame_id=1)
+        zero = dict(domain="beverage", sku_id="900003", sku_name="可口可乐零度瓶装500毫升", confidence=0.96)
+        original = dict(zero, sku_id="900004", sku_name="可口可乐瓶装600毫升")
+        other = dict(zero, sku_id="123456789", sku_name="其他牌子绿茶")
+        detector = ObjectClient(classifier=lambda *_: [zero, zero, zero, original, other])
+
+        def segment(rgb, prompt, **kwargs):
+            assert prompt == "bottle"
+            return dict(
+                prompt=prompt, outlines=[[[i, 10], [i + 14, 10], [i + 14, 39], [i, 39]] for i in range(0, 100, 20)]
+            )
+
+        detector._request = segment
+        views = Views(None, capture=lambda _: frame, segment=detector, front_candidates=session.candidates)
+        views.image()
+        for _ in range(2):
+            result = views.find_object("Coke375")
+            assert result["count"] == 1 and "classification" not in json.dumps(result)
+        snapshot = session.shelves.summary()
+        assert not snapshot["shelves"][0]["products"]
+        assert len(retrieve_memory(snapshot, sku="900003")["current"]) == 3
+        (hit,) = retrieve_memory(snapshot, sku="900004", shelf="east")["current"]
+        assert hit["bottom_xyz"] is None and hit["surface_xyz"][0] == pytest.approx(0.8)
+        assert hit["classification"] == original and hit["box_xyxy"] == [60, 10, 75, 40]
+        (unknown,) = retrieve_memory(snapshot, sku="123456789")["current"]
+        assert unknown["surface_xyz"] is None and unknown["shelf"] is None
+        assert not retrieve_memory(snapshot, sku="Coke375")["current"]
+        for_policy = session.observe(frame, {"ticks": 0}, frame_id=2)
+        assert "sightings" not in for_policy["shelf_map"] and "sku_id" not in json.dumps(for_policy)
+        previous = retrieve_memory(session.shelves.summary(), sku="900004")
+        assert not previous["current"] and previous["history"] == [hit]
+        session.shelves.reset()
+        assert not retrieve_memory(session.shelves.summary(), sku="900004")["history"]

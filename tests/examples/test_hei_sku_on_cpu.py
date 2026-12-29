@@ -93,6 +93,52 @@ def sam(request, timeout):
     return BytesIO(json.dumps(dict(prompt=prompt, outlines=outlines)).encode())
 
 
+def test_find_object_uses_classification_for_map_and_keeps_rgb_hints(monkeypatch):
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import sku
+
+    monkeypatch.setattr(client, "urlopen", sam)
+    monkeypatch.setattr(sku, "urlopen", lambda *a, **kw: response([ORANGE, ZERO]))
+    writes = []
+    views = Views(
+        lambda _: FRAME,
+        segment=client.ObjectClient(classifier=sku.SkuClassifier("beverage")),
+        front_candidates=lambda frame, query, regions: writes.append((query, [r["box_xyxy"] for r in regions])),
+    )
+    hints = views.find_object("Coke375")
+    assert hints["hint_only"] and hints["count"] == 1
+    assert hints["objects"][0]["box_xyxy"] == BOXES[0]
+    assert hints["objects"][0]["match"] == "variant_only"
+    assert "classification" not in json.dumps(hints)
+    # The orange bottle can be mapped under its own profile, never under the search term.
+    assert writes == [("Coke375", [BOXES[0]]), ("REN2304-00381", [BOXES[1]])]
+    writes.clear()
+    result = views.find_object("REN2304-00381")
+    assert result["objects"][0]["box_xyxy"] == BOXES[1]
+    assert result["objects"][0]["match"] == "spec_match"
+    assert writes == [(None, [BOXES[0]]), ("REN2304-00381", [BOXES[1]])]
+    writes.clear()
+    monkeypatch.setattr(sku, "urlopen", lambda *a, **kw: response([ORANGE, "900010^其他_负样本"], scores=(0.99, 0.51)))
+    unknown = views.find_object("REN2304-00381")["objects"]
+    assert not unknown
+    assert not writes
+
+
+def test_bad_sku_service_does_not_write_query_as_a_detection(monkeypatch):
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import sku
+
+    monkeypatch.setattr(client, "urlopen", sam)
+    monkeypatch.setattr(sku, "urlopen", lambda *a, **kw: BytesIO(b"not bson"))
+    views = Views(
+        lambda _: FRAME,
+        segment=client.ObjectClient(classifier=sku.SkuClassifier("beverage")),
+        front_candidates=lambda *_: pytest.fail("misleading shelf write"),
+    )
+    with pytest.raises(ValueError, match="SKU"):
+        views.find_object("Coke375")
+
+
 def test_inventory_returns_only_image_hints_for_both_domains(monkeypatch):
     from examples.hei_rebot.ari import Views, decode
     from examples.hei_rebot.perception import sku
@@ -160,6 +206,46 @@ def test_scan_maps_sam_boxes_back_to_original_food_photo_without_padding(monkeyp
     ]
 
 
+def test_sft_rejects_extra_private_fields_in_classification(monkeypatch):
+    pytest.importorskip("hei_robot_mujoco_physics_scene")
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import sku
+    from examples.hei_rebot.restocking.samples import _check_measurement
+
+    monkeypatch.setattr(client, "urlopen", sam)
+    monkeypatch.setattr(sku, "urlopen", lambda *a, **kw: response([ORANGE, ZERO]))
+    views = Views(lambda _: FRAME, segment=client.ObjectClient(classifier=sku.SkuClassifier("beverage")))
+    result = views.find_object("Coke375")
+    call = dict(tool="find_object", arguments=dict(query="Coke375"), result=result)
+    report = dict(steps=0, depth_sources=dict(front="none"))
+    _check_measurement(call, report, dict(front=(1, 0)))
+    obj = result["objects"][0]
+    obj["match"] = "unmapped"
+    with pytest.raises(ValueError):
+        _check_measurement(call, report, dict(front=(1, 0)))
+    obj["match"] = "variant_only"
+    obj["classification"] = dict(object_id=21)
+    with pytest.raises(ValueError):
+        _check_measurement(call, report, dict(front=(1, 0)))
+
+
+def test_unrelated_or_conflicting_class_never_becomes_a_shelf_sku(monkeypatch):
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import sku
+
+    monkeypatch.setattr(client, "urlopen", sam)
+    monkeypatch.setattr(sku, "urlopen", lambda *a, **kw: response(["900001^不同包装", "900011^Non-beverage - food"]))
+    writes = []
+    views = Views(
+        lambda _: FRAME,
+        segment=client.ObjectClient(classifier=sku.SkuClassifier("beverage")),
+        front_candidates=lambda frame_id, asset, regions: writes.append((asset, len(regions))),
+    )
+    result = views.find_object("REN2304-00381")
+    assert result["count"] == 0 and not result["objects"]
+    assert writes == [(None, 1)]
+
+
 @pytest.mark.parametrize(
     "label, query, status, asset",
     [
@@ -182,6 +268,49 @@ def test_master_and_asset_identity_must_agree(label, query, status, asset):
     assert (binding["asset_sku"], binding["status"]) == (asset, status)
     other_domain = sku._prediction("snack", ORANGE, 0.98)
     assert sku.package_binding(other_domain, query)["asset_sku"] is None
+
+
+def test_zero_and_original_are_ranked_separately_without_claiming_volume(monkeypatch):
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import sku
+
+    monkeypatch.setattr(client, "urlopen", sam)
+    monkeypatch.setattr(sku, "urlopen", lambda *a, **kw: response([ZERO, "900004^可口可乐瓶装600毫升"]))
+    views = Views(lambda _: FRAME, segment=client.ObjectClient(classifier=sku.SkuClassifier("beverage")))
+    for query, box in [("Coke375", BOXES[1]), ("REN2303-00395", BOXES[0])]:
+        (first,) = views.find_object(query)["objects"]
+        assert first["box_xyxy"] == box and first["bottom_xyz"] is None
+        assert first["match"] == "variant_only" and "classification" not in first
+
+
+def test_matching_box_can_survive_three_distractors_in_the_student_request(monkeypatch):
+    from examples.hei_rebot.ari.views import Views
+    from examples.hei_rebot.perception import sku
+    from examples.hei_rebot.perception.spatial import Frame
+    from examples.hei_rebot.restocking.context import EpisodeContext
+    from examples.hei_rebot.restocking.decision import Decisions
+
+    def proposals(request, timeout):
+        prompt = json.loads(request.data)["prompt"]
+        outlines = [[[x, 1], [x + 3, 1], [x + 3, 14], [x, 14]] for x in (0, 5, 10, 15)]
+        return BytesIO(json.dumps(dict(prompt=prompt, outlines=outlines)).encode())
+
+    monkeypatch.setattr(client, "urlopen", proposals)
+    labels = [sku._prediction("beverage", name, 0.96) for name in [ZERO, ZERO, ZERO, ORANGE]]
+    z = np.ones((16, 20))
+    frame = Frame(FRAME, 0, z, [[50, 0, 10], [0, 50, 8], [0, 0, 1]], np.eye(4), "rgbd")
+    views = Views(None, capture=lambda _: frame, segment=client.ObjectClient(classifier=lambda *_: labels))
+    result = views.find_object("REN2304-00381")
+    assert result["count"] == 1 and result["objects"][0]["pixel_xy"][0] >= 15
+    call = dict(tool="find_object", arguments=dict(query=result["query"]), result=result)
+    turn = dict(code="x = robo.find_object(query='REN2304-00381')", feedback=dict(call_results=[call], exception=None))
+    prior = Decisions.prior([turn])
+    assert prior[0]["result"]["objects"][0]["match"] == "spec_match"
+    assert not any(key in json.dumps(prior) for key in ("sku_id", "classification", "confidence", "binding"))
+    context = EpisodeContext()
+    context.record(turn)
+    first = next(iter(context.findings.values()))
+    assert first["match"] == "spec_match" and "classification" not in first
 
 
 def test_builder_checks_package_metadata_before_exporting_ids():

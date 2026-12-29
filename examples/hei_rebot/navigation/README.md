@@ -4,7 +4,7 @@
 
 ## 模型如何使用
 
-在线补货只开放[显式传感器实验](#补货接线和回放)。Qwen 根据 `sensors.navigation` 决定是否导航、选哪一站和何时精调。参数必须具名，单位为 m 和 rad，目标是 `map` 系中的底盘中心 `base_footprint`。商品、指尖、层板坐标都不能直接当成底盘目标。下例中的数字仅适用于测试场从原点开始的第一段。
+在线补货只开放[显式传感器实验](#补货接线和回放)。外部模块负责定位、建图和计算净空范围。Qwen 读取 `sensors.navigation`，决定是否导航、停在哪里、朝向何处和何时精调。具体的 `x`、`y` 和 `yaw` 由 Qwen 写入 `robo.navigate`，Nav2 规划路线，MPPI Omni 计算局部运动。参数必须具名，单位为 m 和 rad，目标是 `map` 系中的底盘中心 `base_footprint`。商品、指尖、层板坐标都不能直接当成底盘目标。下例中的数字仅适用于测试场从原点开始的第一段。
 
 ```python
 n = robo.navigate(x=0.4, y=0.0, yaw=0.0)
@@ -21,7 +21,7 @@ print(n)
 
 - **L1 静态地图**使用测绘版轴对齐 trinary PGM/YAML。PEAR 冻结图名、版本、分辨率、原点和栅格。保留测绘原点和配置原值，按 ROS OccupancyGrid 实际传输的 float32 分辨率查格。ROS Map Server、StaticLayer、NavFn 与 InflationLayer 执行全局规划。模型收到周围 11×11 个地图采样点 `static_samples.rows`，向上为地图 +Y。采样距离约 0.2 m。若附近有点采样漏掉的地物，额外提供同尺寸的 `area_rows`。每格汇总其周围不重叠的原始栅格，5 cm 图上为 4×4 格。任一占用为 `#`，否则含未知或越界为 `?`，全部已知空闲才为 `.`。两种视图都不能证明整条路径畅通。
 - **L2 实时障碍**使用前置相机光轴深度和 URDF、升降及手臂编码器。导航中前置深度以 10 Hz 仿真节拍独立采集，控制侧每个 30 Hz 周期读取关节编码器，更新相机坐标变换和两张地图使用的机器人轮廓。没有新深度的周期只更新几何，不重发旧点云。光学坐标 PointCloud2 分为标障点与清除射线，地面只参与清除。VoxelLayer 覆盖 16×0.10 m，`combination_method=2` 保留静态未知格。两腕继续只提供 RGB。用同一拍实测关节把前置点投回两臂、腕相机和指爪的 URDF 可视表面。表面采样和体素舍入共同决定小于 6 mm 的邻域。命中时标障与清除同时去掉该返回。控制中只计算点云按 4 像素间距实际使用的射线。观察和 L3 仍用全图。自遮罩与轮廓不包含任意在手商品。贴近金属的外物、标定漂移和姿态不同步需要单独验证。
-- **L3 操作语义**使用独立给定的货架层板锚点、当前深度和模型查询时 SAM 3.1 返回的候选轮廓。用地图外参重新拟合候选，不读取商品、货位或出生位置真值。每层的 `free` 与 `occupied` 为货架局部矩形 `[x0,y0,x1,y1]`，单位 m。内部格边界按输出保留六位小数，属于右侧或更靠里的格子，区间为 `[x0,x1) × [y0,y1)`。深度点和商品底点共用边界，保留测量原值。沿宽度向右为 X，向里为 Y。局部 XY 先按 yaw 旋转，再加上 origin。空位要求整格在视野内，检查九个采样点和格内投影。只在有局部波动时对地图高度做双边滤波，上下层边界各留 5 mm 测量容差。缺测、遮挡和自遮罩保留未知，历史单独存放。语义层不写入避障层。
+- **L3 操作语义**使用独立给定的货架层板锚点、当前深度、SAM 3.1 返回的轮廓和国内饮料分类结果。用地图外参重新拟合候选，不读取商品、货位或出生位置真值。每层的 `free` 与 `occupied` 为货架局部矩形 `[x0,y0,x1,y1]`，单位 m。内部格边界按输出保留六位小数，属于右侧或更靠里的格子，区间为 `[x0,x1) × [y0,y1)`。深度点和商品底点共用边界，保留测量原值。沿宽度向右为 X，向里为 Y。局部 XY 先按 yaw 旋转，再加上 origin。空位要求整格在视野内，检查九个采样点和格内投影。只在有局部波动时对地图高度做双边滤波，上下层边界各留 5 mm 测量容差。缺测、遮挡和自遮罩保留未知，历史单独存放。语义层不写入避障层。
 
 一个 Episode 首次导航时启动一个无网络、无设备挂载的容器。后续目标复用同一套生命周期节点。模型等待期间没有活跃的导航目标。控制器使用 20 Hz 的 MPPI Omni，速度平滑器和 HEI 采样为 30 Hz。PEAR 只写三个底盘通道，保留 15 个上次位置目标。合成平移上限 0.30 m/s，角速度上限 π/6 rad/s。MPPI 以 HEI 单轴最大轮加速度推算 0.889 m/s² 和 1.396 rad/s² 的预测范围，在局部路径长度小于等于 1.8 m 时考虑目标朝向。速度平滑器沿用 0.30、0.30 m/s² 和 0.40 rad/s² 的名义限幅。30 Hz 在 2 ms 物理时钟上交替占 16 或 17 步，最终合成轮指令由现有 BaseDrive 在每一物理步限速、限加速度。原始与平滑后的时间戳都要有效，每次下发都检查上游命令的墙钟年龄，仿真暂停也不续期。原始指令在仿真时钟上最多保留 150 ms。以物理步终点的绝对时刻核对有效期。240 Hz 台架中从第 0 步发出的指令恰好覆盖 36 步。截止时间落在两次 30 Hz 采样之间时，仅执行剩余有效物理步，余下步改发零速度。驱动按原加速度限制执行。每个物理步沿用 `observed_step` 驱动里程计及独立订单评分。
 
@@ -44,6 +44,31 @@ print(n)
 等待期间 `awaiting_footprint` 为真，按仿真时钟继续采集反馈并发送零速度。提交前两秒仍没有确认则返回 `failed / footprint_unconfirmed`，不产生 ROS action ID 或规划结果。行动中形状改变会清空暂存速度，收到两张图的新确认和新的控制器指令后才继续同一 action，沿用原超时。控制权在终态和停车均确认后交还。
 
 L3 在读不到连续里程时立即清空。同一相机多张图共享时间戳时，延后写入的检测需要匹配最新帧号。此时没有帧号的检测只能随原图一起提交，中间切换相机也一样。每次拟合只更新同层、同 SKU、距离小于 1 cm 的最近一条历史，从同一帧重复查询不会增加观测次数。
+
+## 独立查询本单的货架记忆
+
+[retrieve_memory](memory.py) 只查本单的 L3 快照。给 `sku` 查在哪里见过这件商品，给 `shelf` 查这个货架上见过什么。两个条件可以合用。它没有注册为 `robo` 工具，不启动相机、模型或常驻任务，也不写盘。
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+from examples.hei_rebot.navigation.memory import retrieve_memory
+
+snapshot = shelves.summary(stamp=now)
+zero = retrieve_memory(snapshot, sku=zero_sku_id)
+regular = retrieve_memory(snapshot, sku=regular_sku_id)
+cola = retrieve_memory(snapshot, sku="Coke375")
+east = retrieve_memory(snapshot, shelf="east")
+
+with ThreadPoolExecutor(max_workers=1) as worker:
+    pending = worker.submit(retrieve_memory, snapshot, sku="Coke375", shelf="east")
+    result = pending.result()
+```
+
+- `zero_sku_id` 和 `regular_sku_id` 使用本地商品表中的字符串 ID。主线程在当前帧的候选写入结束后取快照，再交给后台查询。复盘时可直接传入单条 `navigation.jsonl` 的 `observation` 事件中的 `data`。查询不触发新观测。
+- `shelves` 是本单的 `ShelfMap`，`now` 与拍摄时间使用同一时钟。按国内 ID 检索时，返回该 ID 的货架拟合和未拟合观测。按 CAD 编号检索时，只返回该几何档案的拟合记录。查看 `binding.status` 区分规格一致和仅口味一致。
+- 有效深度支持瓶底拟合、且层板对应格有占用证据时，保留 `bottom_xyz`、层板局部坐标 `local_xyz` 和来源帧 `view`。其余有效分类保存在 `sightings`，按国内 ID 保留最近一次曝光的各个不同框。深度只支持表面时返回 `surface_xyz`，无深度时为 `None`。只有表面点唯一落入一层，才能按该货架检索。观测数不能用作库存数。
+- 给 Qwen 的 `planner_view` 仅保留货架几何、拟合轨迹和匹配等级。公司分类 ID、置信度和未拟合清单留在本地。查询仅限本单，没有跨订单持久化或消失判定。
+- `current` 是取快照时的当帧，`history` 按观测时间从新到旧排列。两组都是定位线索，未命中也不能推断库存为零。
 
 ## 在本机复现
 
@@ -75,7 +100,7 @@ PEAR_HEI_NAV2_TEST_OUT="$results/drive" uv run --no-project python -m pytest -q 
 
 ## 补货接线和回放
 
-从工作区根目录运行，先准备同一场地、同一版本的地图、层板测量和独立前置 RGB-D 测绘库。按[补货说明](../README.md#single-bottle-restocking-with-python-cells)启动本地 Qwen 和 SAM 3.1，准备好上面的 Nav2 镜像。以下路径是示例，`--out` 使用新目录。
+从工作区根目录运行，先准备同一场地、同一版本的地图、层板测量和独立前置 RGB-D 测绘库。按[补货说明](../README.md#single-bottle-restocking-with-python-cells)启动本地 Qwen、SAM 3.1 和[国内饮料分类服务](../README.md#food-and-beverage-classification)，准备好上面的 Nav2 镜像。以下路径是示例，`--out` 使用新目录。
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.restock \
@@ -104,7 +129,7 @@ uv run --no-project python -m examples.hei_rebot.restock \
 - 前置 RGB-D 曝光可能落在两次 30 Hz 轮速采样之间。实时读数先按最近速度短时外推。若视觉已核验并修正这次曝光，下一次轮速到达后按同一梯形积分模型，只在修正位姿上叠加曝光之后的弧段。精调开始的曝光另行记录。若动作跨过下一次采样，先在同一条实测弧线上分别校准动作起点和地图锚点，再计算本次轮速位移。定位丢失的原地转向同样只计动作开始后的轮速变化。原始轮速积分单独保留。非零速度指令执行中若丢轮速，当前批次到失效时结束，按实际步数回放。没有停车测量时 `stopped` 为未知。
 - `tracking.wheel` 是累计轮速积分，`tracking.visual` 的角度是视觉首尾姿态差的主值。连续角取最接近轮速变化的等价角。需补整圈时，回执和 `sensors.last_fine_motion` 的 `yaw_cycles_from_wheels` 给出有符号圈数，不能把它当成相机独立测出的圈数。轮速累计偏差超过半圈时可能选错。导航过程内不跳变位姿。
 - `static_standoff_m` 以测绘图为依据，分别给出左半、整段与右半前沿中点沿外法线的已知净空区间，单位为米。以本次关节读数推算当前机器人轮廓，包住加过边距的局部和全局轮廓。栅格中的障碍和未知区域均计入，端点朝区间内取整至厘米。这里不包含手持商品和动态障碍，也不保证行驶路线、机械臂可达或空位可用。没有确认区间时返回空列表。模型决定是否采用与选择何处停车。
-- 传感器回放沿用原始无起点模板、测绘库、`--episode-seed` 和渲染配置。使用 `--cells` 指向 JSON 代码字符串数组。原运行若启用 `--inference-physics`，应保留该参数并以原 `turns.json` 作为 `--cells` 输入。旧受控场地的离线复播可只给 `--navigation-config`、原种子和 `--cells`，无需在线模型。脚本和特权复盘不接入导航。
+- 传感器回放沿用原始无起点模板、测绘库、`--episode-seed` 和渲染配置。原回合启用分类器时，启动同一服务并显式传入 `--sku-port 5597`。使用 `--cells` 指向 JSON 代码字符串数组。原运行若启用 `--inference-physics`，应保留该参数并以原 `turns.json` 作为 `--cells` 输入。旧受控场地的离线复播可只给 `--navigation-config`、原种子和 `--cells`，无需在线模型。脚本和特权复盘不接入导航。
 - **按记录回放**需要同一配置、种子、物理设置及 Cell。另加 `--navigation-replay <原目录>/navigation.jsonl`。不启动 ROS，逐段应用记录的速度和物理步数，复核时钟、目标、地图版本、动作身份、各步位姿与速度、停车窗口、终态回执和 `move_base` 微调。停车后只读一次终态位姿，用同一回执核对、记录和返回。若两次控制间失去定位，在线和回放均清空相应的货架观测。文件截断或回执不一致会中止回放，不能继续下发运动。仅使用 `--cells` 与地图配置会重新规划，MPPI 有随机采样。
 - 每条 `observation` 分别核对微调回执 `adjustments` 和重新计算的货架观测 `data`。即使本轮未移动，视图、空闲区、占用区、商品和历史记录也要一致。缺失或不同的观测会中止回放，并报告对应 tick。该检查只覆盖导航日志里的货架观测，完整模型请求由训练入口另行核对。
 - 可执行回放要求首行是 `session`，写明 `inference_base="zero_velocity"`、`velocity_source="paired_smoother_input"`，绑定起始 tick、步长、地图初始定位、三值栅格和完整层板标定。速度回执必须带 `raw_id` 和 `raw_velocity`，同一编号必须来自相同动作、时间与原始速度。首条动作前就核对，地图或层板不同会报错。缺少这些记录的旧数据仅可查阅。报告以 `map_verification=grid_and_shelves` 标明已核对。

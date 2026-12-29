@@ -10,7 +10,7 @@
 
 **2026-12-28 同权限接管。** [Astra 6.3 Medium](../../_assets/runs/hei-carry-20261227/assess/teacher.md)接管三个 Qwen 断点，分别通过正向交接、反向交接、掉瓶再抓完成整单并独立复放。第一单教师 28 轮用于 SFT。另两单 23、47 条有效样本独立评测，未训练。第 52 轮失败导航没有作为标签，掉瓶再抓按轮次单独索引。未完成的整单只作复盘。常驻 Qwen 仍用原权重，学生运行不会自动切换教师。[受控与自主结果](hei_restock_results.md#loaded-navigation)
 
-**当前模型可做什么。** 当 Qwen 判断商品直立、SKU 和瓶底估计可信时，显式侧抓查询会在同一接触中心列出可达的斜向姿态。模型可按实测关节检查两臂可达性，自主决定是否交接。导航停稳后，用新图检查夹爪、瓶身和空位，再从当前关节重新评估。没有自动接管、自动松手或根据评分续做。工作区[逐轮 Qwen 回放](../../_assets/runs/hei-carry-20261227/qwen.html)与[受控抓放回放](../../_assets/runs/hei-carry-20261227/index.html)分别展示两类试验。
+**当前模型可做什么。** 本地服务选出目标后，若 Qwen 判断商品直立且瓶底估计可信，显式侧抓查询会在同一接触中心列出可达的斜向姿态。模型可按实测关节检查两臂可达性，自主决定是否交接。导航停稳后，用新图检查夹爪、瓶身和空位，再从当前关节重新评估。没有自动接管、自动松手或根据评分续做。工作区[逐轮 Qwen 回放](../../_assets/runs/hei-carry-20261227/qwen.html)与[受控抓放回放](../../_assets/runs/hei-carry-20261227/index.html)分别展示两类试验。
 
 **历史诊断。** [持瓶导航回放](../../_assets/runs/hei-carry-20261227/historical.html)使用旧世界速度积分测绘库，6 单有 4 单放稳，2 单在抓取前没能确认位置。Qwen 选站，程序执行找瓶、抓取、交接、精调、放手和撤臂。[独立订单](../../_assets/runs/hei-carry-20261227/assess/autonomy.md)则由模型逐轮选择动作。图中的接触、受力和末窗只用于复盘。
 
@@ -18,7 +18,7 @@
 
 **默认场景为 [Coke375 卖场过道](http://127.0.0.1:5187/coke375-tour.html#aisle)。** RestockStation 使用 `supermarket`、`retail_pet=True`、场景种子 0。Coke375 的 398 g 为估计质量。旧版成绩不能证明当前学生在这个场景的端到端表现或真机能力。
 
-**每回合随机底盘起点和中层前排左右区，模型自选同款商品及区内空位。** 底盘 X 在 −300 至 −50 mm、Y 在 −75 至 275 mm 间采样，初始朝向固定。面对货架，以货架中线划分左右，前排指前半深度。随机抽样可以重复。箱内排列固定，两瓶 Coke375 都合格。用 `--sku random` 还可随机抽 SKU。
+**每回合随机底盘起点和中层前排左右区，本地感知按订单筛选商品，模型选择区内空位和动作参数。** 底盘 X 在 −300 至 −50 mm、Y 在 −75 至 275 mm 间采样，初始朝向固定。面对货架，以货架中线划分左右，前排指前半深度。随机抽样可以重复。箱内排列固定，两瓶 Coke375 都合格。用 `--sku random` 还可随机抽 SKU。
 
 第一轮请求前写入 `episode.json`。用 `--episode-seed` 指定其中的 `seed`，保持 SKU、场景种子和上层板高度相同，可复现任务初态和左右分区。该文件供场景复现和独立评测，不能把种子、指定瓶或坐标送入模型和控制器。`--slot-y-mm` 只改变对照点，学生工单和成绩不依赖它。
 
@@ -45,7 +45,7 @@
 
 先按 [HEI 环境](../examples/hei_rebot/README.md#reproduce)配置工作区，启动[本机推理服务](../examples/so_arm/QWEN_MTP.md)。运行器在 `127.0.0.1:5599` 检查模型名、W4A16 配置、3 GiB KV Cache、至少 24,576 token 的上下文、MTP-3 和 thinking 模式。健康检查和推理共用串行队列，客户端的单次请求超时均为 120 秒，开启 thinking 时均为 600 秒。默认关闭 thinking。开启时服务端增加 `--thinking --max-model-len 24576`，补货端同时加 `--thinking`。本地 Qwen 使用 low 档，推理与最终答案共用 5,120 个输出 token。其中为最终 JSON 至少保留 512 个 token。推理到达 4,607 个 token 时，服务补上结束分隔符并记 thinking_end=budget，模型自行结束时记 thinking_end=model。代码始终由模型生成，未完成的代码不执行。只执行完整 JSON 里的代码，日志记录推理 token 数和最终答复。可用 `--port` 指定本机其他端口。每次使用新的输出目录。
 
-先启动 [SAM 3.1 服务](../examples/hei_rebot/sam31_api.py)，并按[导航说明](../examples/hei_rebot/navigation/README.md)准备本机 Nav2、同一场地的测绘地图配置和独立采集的 RGB-D 参考库。以下示例中的 `SURVEY_NPZ` 与 `MAP_JSON` 分别指向参考库和配置，配置中的 `initial` 必须为 `null`。
+先启动 [SAM 3.1 服务](../examples/hei_rebot/sam31_api.py)和[国内饮料分类服务](../examples/hei_rebot/README.md#food-and-beverage-classification)，并按[导航说明](../examples/hei_rebot/navigation/README.md)准备本机 Nav2、同一场地的测绘地图配置和独立采集的 RGB-D 参考库。以下示例中的 `SURVEY_NPZ` 与 `MAP_JSON` 分别指向参考库和配置，配置中的 `initial` 必须为 `null`。
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.restock \
@@ -59,8 +59,8 @@ uv run --no-project python -m examples.hei_rebot.restock \
 
 1. **读取工单和现场。** [Agent.request](../examples/hei_rebot/agent.py)向本地 Qwen3.8-27B-AWQ-INT4 提供前视、左腕、右腕三张 RGB，可选的 `focus` 局部图，[工单](../examples/hei_rebot/restocking/order.py)、18 通道实测值与目标值、时钟和上轮回执。工单示例为从地面纸箱补 1 瓶 Coke375，品名为 Coca-Cola Zero Cola 375ml。`package_height_m` 来自公开商品目录，这款瓶高 0.2105 米，可与直立瓶盖相对支撑面的高度对照。`max_diameter_mm` 来自同款公开 CAD 轮廓，最大直径约 59 毫米。提案中的 32 毫米仅对应一个抓取部位，用它判断瓶身是否夹住容易出错。学生看不到箱内行列、目标世界 XY、实例编号、接触或评分。
 2. **查询陈列计划。** `print(robo.get_planogram())` 无需参数，打印时只调用一次。也可用 `plan = robo.get_planogram()` 保存结果，再用 `print(plan)` 或 `print(plan["side"])` 查看。打印文本存入 `turns.json` 的 `feedback.stdout`。首次查到的中央货架、中层、前半深度和左右区信息会留在本回合的 `episode_context.planogram` 中，查询前为 `null`。具体空位由模型结合当前图像与地图判断。
-3. **找商品和量位置。** `robo.find_object(query="Coke375", camera="front")` 由本地 SAM 3.1 按商品描述直接分割，轮廓按模型分数排列。前置深度能拟合到疑似箱内商品时，ARI 将首个低位拟合排在最前，其他候选沿用 SAM 顺序，最多提供三个候选。补货程序的 `--segment-port` 选择视觉服务，默认 5598。模型通过 RGB 核对标签、容量和来源。前置深度与直立包装几何吻合时，能得到瓶底中心 `bottom_xyz` 和中心 `center_xyz`。缺少证据时保留候选框，坐标为 `None`。模型选定货架像素后，可用 `robo.pixel_to_world(camera="front", pixel_xy=[356,218])` 测量可见表面的地图坐标，单位为米。像素来自完整前视原图，原点在左上角。空位仍由模型判断。
-4. **选择动作。** [在线循环](../examples/hei_rebot/restocking/online.py)每轮请求一个 Python Cell。抓取几何以 `propose_grasps` 的原始输出为准。模型根据当前观测选择查询方式、候选和手臂，自行选站。`navigate(x=..., y=..., yaw=...)` 接收底盘中心在地图中的绝对位姿。精调与抓放可调用 `move_base`、`set_lift`、`move_delta`、`move_pose`、`home` 和 `set_gripper`，决定动作顺序和重试。
+3. **找商品和量位置。** Qwen 用 `robo.find_object(query="Coke375", camera="front")` 请求订单目标。SAM 3.1 在本地 5598 端口查找瓶子，国内分类服务在 5597 端口区分原味、零度等商品。PEAR 依据主数据和位置选择至多一个匹配目标。无匹配时返回空列表，其他有效观测仍可在本单的[空间记忆](../examples/hei_rebot/navigation/README.md#独立查询本单的货架记忆)中查到。前置深度与直立包装几何吻合时，能得到瓶底中心 `bottom_xyz` 和中心 `center_xyz`。缺少证据时保留候选框，坐标为 `None`。模型选定货架像素后，可用 `robo.pixel_to_world(camera="front", pixel_xy=[356,218])` 测量可见表面的地图坐标，单位为米。像素来自完整前视原图，原点在左上角。空位仍由模型判断。
+4. **选择动作。** [在线循环](../examples/hei_rebot/restocking/online.py)每轮请求一个 Python Cell。抓取几何以 `propose_grasps` 的原始输出为准。外部定位与地图模块提供货架几何和净空。Qwen 选择抓取提案和手臂，决定停车点与朝向，在 `robo.navigate(x=..., y=..., yaw=...)` 中给出底盘中心的绝对位姿。Nav2 和 MPPI Omni 负责路线、沿途避障和底盘控制。精调与抓放可调用 `move_base`、`set_lift`、`move_delta`、`move_pose`、`home` 和 `set_gripper`，决定动作顺序和重试。
 5. **检查回执。** 一个 Cell 可以连续运动。[Bridge](../examples/hei_rebot/backend.py)在物理步推进后清除旧图，下一轮更新三视图。`prior` 保留上一个 Cell 的详细回执。[episode_context](../examples/hei_rebot/restocking/context.py) 的 `recent` 按时间顺序展示最近 6 轮的代码和反馈摘要，包含失败尝试。电机目标值完全相同、各路实测值的绝对差不超过 2.22×10⁻¹⁶（各通道原单位），且三路 RGB 与本段首帧近似相同的连续次数记为 `unchanged_observations`，连续未调用运动工具的轮数记为 `turns_without_motion_call`。计数供模型自主判断是否换视角，不触发动作。每路允许至多 0.2% 的像素变化，每通道最多相差 2 个色阶。任一路超出容差即从零重计。局部裁剪不参与比较，换框或新测深仍可能提供新证据。若没有优先级更高的测量提示，在同一段连续观测的最近 6 轮内重复前置裁剪框，或同款查询返回完全一致的候选，图后会显示已看过的区域或候选数、三维拟合数。只比较成功查询，允许其后附带取图。存在合爪记录时不加这条说明。如果上一轮执行成功且调用的工具只有 `robo.state()`，图后会提醒模型 `robot` 已有当前读数。零指距提示优先。模型自己决定下一步。用 `turns.json`、`ledger.json` 与 `events.json` 核对调用和实际运动。
 6. **声明结果。** 松爪后可以继续观察和纠正。`finish` 登记声明并结束任务。`report.json` 的 `claim` 是模型声明，`physical_success` 是独立验收，`claim_matches_physics` 记录两者是否一致。只有声明成功且物理验收通过，`success` 才为真。Qwen 的请求与原始回复分别保存在 `requests.jsonl` 和 `responses.jsonl`。
 
@@ -105,7 +105,7 @@ Qwen 使用只读工具 [`robo.propose_grasps`](../examples/hei_rebot/README.md#
 - 上一轮没有运动调用且成功测量了像素对应的地图坐标时，若有闭爪记录且实测开口非零，提示测点到对应指垫中心的距离和表面高度。若无闭爪记录且已有同一 SKU 查询中的疑似地面纸箱拟合，图片后可显示最近三个测点相对于各个假设支撑面的高度。例如点高 322.9 mm，若支撑面高 8.4 mm，该点就比支撑面高 314.5 mm，已超过订单包装高度 210.5 mm。测点可能在瓶身、货架或其他物体上，支撑面也可能有误。框架不会用任意表面减去订单瓶高来推算新的抓取底点。
 - 如果上一轮只成功调用一次前置 `find_object` 查询订单 SKU，框架可以在图后列出各个疑似地面箱源候选瓶轴到左右臂安装座的水平距离。紧接着只调用一次前置 `show` 时，还会显示原生裁剪尺寸，并只列像素中心落在框内的候选。两者都要求采集和当前电机读数处于同一物理步，有安装座估计且无当前闭爪记录。再次裁剪时不沿用这个测量。543 mm 仅为竖直顶抓的名义上界，不能据此确定 SKU、可达性、方向或位移。模型自选动作。
 - 当画面与关节几乎不变、最近六个 Cell 内又出现相同裁剪时，反馈会说明重复裁剪不能增加深度样本。如果同一画面上重复查询得到相同结果，还会把当下有效的拟合按索引列出来，标明像素、瓶底估计和支撑区域线索。模型可以再次查询。转动后旧像素不再对应当前目标，过期瓶底不当作当前测量。
-- 上一轮成功调用前置 `show` 且之后只有可选的 `image` 时，比较最近一次前置订单候选和当前视图的里程计 XY、朝向和升降读数。两次记录齐全、读数有变化、没有当前闭爪记录时，在图后列出裁剪框与整图尺寸，提醒像素框不会跟踪商品，并请模型根据新画面判断怎样更新商品身份和位置。模型仍自行选择动作，可以重复裁剪。框架不自动重查，也不沿用旧距离。
+- 上一轮成功调用前置 `show` 且之后只有可选的 `image` 时，比较最近一次前置订单候选和当前视图的里程计 XY、朝向和升降读数。两次记录齐全、读数有变化、没有当前闭爪记录时，在图后列出裁剪框与整图尺寸，提醒像素框不会跟踪商品，并提示可重新调用 `find_object` 刷新目标和位置。模型仍自行选择动作，可以重复裁剪。框架不自动重查，也不沿用旧距离。
 - `sensors.arm_fk` 用 HEI URDF、前置相机标定和六个关节读数估算每只手的安装座位置 `mount_xyz`、指垫中心 `pad_xyz`（地图系，米）和指向指尖的单位向量 `approach_axis`。在同一当前安装座下，用目标关节角推算的中心减去用实测角推算的中心，得到 `target_error_mm`（地图系 XYZ，毫米）。底盘、升降、手指形变和外参误差未计入该差值。缺少前置位姿标定时 `arm_fk` 为 `null`。独立评分仍使用实际物理结果。
 - `episode_context.last_reach_mm` 比较相邻观测中同一只手的指垫中心。上一段代码只有一次运动、且为已执行的带平移目标的 `move_pose` 或 `move_delta` 时，列出请求、实测和偏差，单位为毫米。绝对目标按目标减上次观测位置计算。这个量包含观测间安装座移动和推理等待期间的漂移。多次动作、缺少标定、求解失败或仅旋转时为 `null`，此时仍可查单条动作的电机回执。
 - `sensors.base_from_start_m_rad` 是从本回合起点累计的地图位移与偏航变化，包含启用推理等待后的运动。[里程计](../examples/hei_rebot/navigation/_encoders.py)以 30 Hz 采样四轮转速。精调前后的前置 RGB-D 双向配准通过复核时，用视觉位移修正轮速里程。查看 `sensors.last_fine_motion` 核对测量来源。时钟断续或缺测会使里程估计无效，不补入仿真速度。真机需要额外验证时间同步和航向误差。
@@ -124,7 +124,7 @@ Qwen 使用只读工具 [`robo.propose_grasps`](../examples/hei_rebot/README.md#
 
 精调前后用前置 RGB-D 和轮速分别测量。持续至少 0.4 秒的平移额外曝光一次，同时转向达到 45° 时取两个中间帧。首尾缺少双向匹配时，逐段核验正反向与深度重投影，再核验合成位移。首尾深度冲突或正反向矛盾使地图定位失效。证据不足时只报告轮速估计和原因。首尾相机只能测量一个主值角，累计圈数由轮速估计，非零时在 `yaw_cycles_from_wheels` 标明。[同轨迹复测](../../_assets/runs/hei-carry-20261227/assess/turns.md)
 
-双腕 RGB 供模型检查标签和夹爪对准情况。腕部 `find_object` 保留二维候选框，每个候选的 `center_xyz` 和 `bottom_xyz` 都为 `None`，原因为 `no_depth`。腕部 `pixel_to_world` 返回 `status="unlocated"`、`reason="no_depth"`，`camera_xyz` 和 `world_xyz` 都为 `None`。若需三维坐标，在前视图重新找商品或选像素，不能把腕部像素直接套到前视图。
+双腕 RGB 供模型检查目标朝向和夹爪对准情况。腕部 `find_object` 保留二维候选框，每个候选的 `center_xyz` 和 `bottom_xyz` 都为 `None`，原因为 `no_depth`。腕部 `pixel_to_world` 返回 `status="unlocated"`、`reason="no_depth"`，`camera_xyz` 和 `world_xyz` 都为 `None`。若需三维坐标，在前视图重新找商品或选像素，不能把腕部像素直接套到前视图。
 
 两种查询都读取模型看到的相机快照。模型通过回执获得测量值，不能直接查询商品实例和目标点。推理等待期间查询的是拍照时刻的结果，检查 `capture_tick` 与当前时钟的差值。运动后重新观察，也可用 `image` 主动重拍，再传入对应的 `frame_id`。
 
@@ -132,7 +132,7 @@ Qwen 使用只读工具 [`robo.propose_grasps`](../examples/hei_rebot/README.md#
 
 视觉服务默认在 `cuda:0` 加载 `_assets/models/sam3.1_multiplex.pt`，可用 `--sam31-weights` 指定路径。加上 `--warmup` 后，服务用一张合成图运行 SAM 3.1 预热，然后打印权重路径、设备和 `SAM 3.1 ready`。当前主机将 Qwen 固定在物理 GPU 1，SAM 3.1 使用物理 GPU 2。进程内的 `cuda:0` 指可见的第一张卡。按[已验证环境](../../_assets/runs/hei-carry-20261227/README.md#sam31)启动时使用 `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=2 uv run --no-project python -m examples.hei_rebot.sam31_api --port 5598 --warmup`。
 
-`Coke375` 使用文本 `Coca-Cola 375ml bottle`，其余 SKU 使用公开商品名。前置 RGB-D 请求最多 32 个轮廓，按 SAM 3.1 自身评分降序去重。框架在本地测量几何，将第一个可能位于地面纸箱中的候选放在首位，其余沿用 SAM 顺序。双腕仅使用 RGB。三个视角每次各返回最多三项。客户端向 `/v1/objects` 发送模型名、当前图像、商品描述和数量上限，返回提示词及轮廓。
+在线模式使用通用提示词 `bottle` 访问 `/v1/objects`，单次最多取 32 个轮廓。分类器只看同帧原图和框。PEAR 在本地将国内 ID 和品名与[商品表](../examples/hei_rebot/configs/sku_packages.csv)核对，优先选疑似地面箱来源，其次看瓶底拟合和规格一致性，同分沿用 SAM 顺序。模型看到的 `match` 为 `spec_match` 或 `variant_only`，后者保留口味线索，容量仍待核实。回放分类回合时显式指定 `--sku-port 5597`。
 
 同回合先前搜过相同 SKU 并看到低位拟合，最近一次查询却只看到高位拟合或局部瓶盖时，图像后可展示条件性的高度比较。用瓶盖顶高减去历史低位拟合底高，检查候选若在同一支撑面上会有多高。模型需要核对支撑面、瓶盖与商品，不能用订货瓶高反推出来的瓶底去证明商品规格。没有对应查询历史就不做这项对照。
 

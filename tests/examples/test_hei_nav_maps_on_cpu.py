@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from examples.hei_rebot.navigation.maps import Shelf, ShelfMap, StaticMap, depth_clouds
+from examples.hei_rebot.navigation.memory import retrieve_memory
 from examples.hei_rebot.navigation.trial import controlled_map
 from examples.hei_rebot.perception.spatial import Frame
 
@@ -587,6 +588,87 @@ def test_self_mask_and_no_depth_do_not_admit_product_hints():
     assert low["history"] == low["products"] == low["occupied"] == low["free"] == []
     with pytest.raises(ValueError):
         memory.record(detections, stamp=1.0, camera="wrist")
+
+
+def test_retrieve_memory_finds_each_bottle_by_sku_or_shelf_without_modifying_the_snapshot():
+    memory = shelf_memory()
+    fits = [
+        dict(sku="Coke375", bottom_xyz=[0.25, 0.125, 0.9]),
+        dict(sku="Coke375", bottom_xyz=[0.125, 0.125, 0.9]),
+        dict(sku="Coke375", bottom_xyz=[0.375, 0.125, 0.9]),
+        dict(sku="spring", bottom_xyz=[0.10, 0.05, 0.9]),
+    ]
+    memory.observe(rgbd(np.full((60, 120), 0.9)), downward(z=1.9), stamp=1.0, frame_id=4, detections=fits)
+    memory.record(fits, stamp=1.0, frame_id=4)
+    snapshot = memory.summary(stamp=1.0)
+    result = retrieve_memory(snapshot, sku="Coke375", shelf="left")
+    assert result["map"] == {"name": "store", "revision": "day1"}
+    assert result["hint_only"] and not result["history"]
+    near, edge, far = sorted(result["current"], key=lambda p: p["bottom_xyz"])
+    assert far["shelf"] == "left" and far["level"] == "high"
+    assert near["bottom_xyz"] == [0.125, 0.125, 0.9]
+    np.testing.assert_allclose(near["local_xyz"], [0.125, 0.275, 0])
+    assert edge["view"]["frame_id"] == 4 and edge["observations"] == 1
+    assert retrieve_memory(snapshot, shelf="right")["current"] == []
+    assert len(retrieve_memory(snapshot, sku="Coke375")["current"]) == 3
+    assert len(retrieve_memory(snapshot, shelf="left")["current"]) == 4
+    near["bottom_xyz"][0] = 10
+    edge["view"]["frame_id"] = 5
+    assert snapshot == memory.summary(stamp=1.0)
+
+
+def test_retrieve_memory_keeps_older_exposures_separate_and_does_not_survive_map_reset():
+    memory = shelf_memory()
+    depth = np.full((60, 120), 0.9)
+    for tick, x in enumerate((0.2, 1.2), 1):
+        fit = dict(sku="spring", bottom_xyz=[x, 0.05, 0.5])
+        memory.observe(rgbd(depth, tick=tick), downward(x=x), stamp=float(tick), frame_id=tick, detections=[fit])
+    snapshot = memory.summary(stamp=2.0)
+    result = retrieve_memory(snapshot, sku="spring")
+    assert [(p["shelf"], p["view"]["stamp"]) for p in result["current"]] == [("right", 2.0)]
+    assert [(p["shelf"], p["view"]["stamp"]) for p in result["history"]] == [("left", 1.0)]
+    assert retrieve_memory(snapshot, shelf="right")["history"] == []
+    past = retrieve_memory(memory.summary(stamp=3.0), shelf="right")
+    assert not past["current"] and past["history"][0]["view"]["frame_id"] == 2
+    memory.reset()
+    empty = retrieve_memory(memory.summary(stamp=3.0), sku="spring")
+    assert empty["current"] == empty["history"] == []
+
+
+@pytest.mark.parametrize("filters", [dict(shelf=""), dict(sku=123), dict(sku=" ")])
+def test_retrieve_memory_rejects_invalid_filters_even_on_an_empty_map(filters):
+    with pytest.raises(ValueError):
+        retrieve_memory(shelf_memory().summary(stamp=0.0), **filters)
+
+
+@pytest.mark.usefixtures("sku_packages")
+def test_company_sku_search_keeps_measured_identity_and_does_not_merge_other_ids():
+    shelves = shelf_memory()
+    cn = dict(domain="beverage", sku_id="900001", sku_name="芬达零卡橙味瓶装500毫升", confidence=0.96)
+    other = dict(cn, sku_id="900002", sku_name="常规包装芬达零卡橙味塑料瓶500ml")
+    fit = dict(sku="REN2304-00381", bottom_xyz=[0.2, 0.05, 0.5], fit_residual_mm=1.2)
+    for tick, label in enumerate((cn, cn, other), 1):
+        shelves.observe(rgbd(np.full((60, 120), 0.9), tick=tick), downward(), stamp=float(tick), frame_id=tick)
+        shelves.record([dict(fit, classification=label)], stamp=float(tick), frame_id=tick)
+        snapshot = shelves.summary()
+        (by_id,) = retrieve_memory(snapshot, sku=label["sku_id"], shelf="left")["current"]
+        assert by_id["observations"] == (2 if tick == 2 else 1)
+        assert by_id["classification"] == label
+        assert by_id["sku"] == "REN2304-00381"
+        assert retrieve_memory(snapshot, sku="REN2304-00381")["current"] == [by_id]
+        by_id["classification"]["sku_id"] = "other"
+        assert snapshot["shelves"][0]["products"][0]["classification"] == label
+    old = retrieve_memory(snapshot, sku="900001")
+    assert old["current"] == [] and old["history"][0]["view"]["frame_id"] == 2
+
+
+@pytest.mark.usefixtures("sku_packages")
+def test_mismatched_classification_cannot_enter_a_measured_shelf():
+    shelves = shelf_memory()
+    shelves.observe(rgbd(np.full((60, 120), 0.9)), downward(), stamp=1.0, frame_id=1)
+    label = dict(domain="beverage", sku_id="900004", sku_name="可口可乐瓶装600毫升", confidence=0.99)
+    shelves.record([dict(sku="Coke375", bottom_xyz=[0.2, 0.05, 0.5], classification=label)], stamp=1.0, frame_id=1)
+    assert not retrieve_memory(shelves.summary())["current"]
 
 
 def test_oblique_front_view_recovers_the_support_plane():

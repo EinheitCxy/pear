@@ -10,6 +10,7 @@ import numpy as np
 import yaml
 from PIL import Image
 
+from ..perception.sku import FIT_CANDIDATES, package_binding
 from ..perception.spatial import Frame
 
 
@@ -457,7 +458,16 @@ class _Level:
             fit_residual_mm=detection.get("fit_residual_mm"),
             observations=1,
         )
-        self._fits[(product["sku"], *product["bottom_xyz"])] = ij, product
+        if "classification" in detection:
+            product["classification"] = detection["classification"].copy()
+            product["binding"] = detection["binding"].copy()
+        self._fits[(_product_key(product), *product["bottom_xyz"])] = ij, product
+        return True
+
+    def contains_surface(self, point):
+        delta = np.asarray(point) - self.shelf.origin
+        x, y = delta[:2] @ self.axes
+        return 0 <= x < self.shelf.width and 0 <= y < self.shelf.depth and 0 <= delta[2] < self.shelf.height
 
     def fuse(self):
         # Queries at one exposure can arrive together or separately. Reassociate the
@@ -469,7 +479,7 @@ class _Level:
         for key in self._fits:
             for p, (_, products) in enumerate(self._prior):
                 for i, (_, previous) in enumerate(products):
-                    if key[0] == previous["sku"] and (gap := math.dist(key[1:], previous["bottom_xyz"])) < 0.01:
+                    if key[0] == _product_key(previous) and (gap := math.dist(key[1:], previous["bottom_xyz"])) < 0.01:
                         matches.append((gap, key, p, i))
         selected = {}
         consumed = set()
@@ -520,6 +530,11 @@ class _Level:
         )
 
 
+def _product_key(product):
+    # Separate company IDs can share a CAD profile without sharing an observation history.
+    return product["sku"], product.get("classification", {}).get("sku_id", "")
+
+
 class ShelfMap:
     """Per-map, per-episode measured evidence. Reset after a localization discontinuity."""
 
@@ -532,11 +547,13 @@ class ShelfMap:
         self._view = None
         self._frames_at_stamp = {}
         self._needs_frame_id = False
+        self._sightings = {}
 
     def reset(self):
         self._view = None
         self._frames_at_stamp.clear()
         self._needs_frame_id = False
+        self._sightings.clear()
         for level in self._levels:
             level.reset()
 
@@ -604,19 +621,67 @@ class ShelfMap:
     def _record_current(self, detections):
         for detection in detections:
             bottom = np.asarray(detection.get("bottom_xyz"), float)
-            if bottom.shape != (3,) or not np.isfinite(bottom).all() or not detection.get("sku"):
-                continue
-            for level in self._levels:
-                level.record(detection, bottom)
+            fitted = False
+            eligible = bottom.shape == (3,) and np.isfinite(bottom).all() and bool(detection.get("sku"))
+            if eligible and "classification" in detection:
+                binding = package_binding(detection["classification"], detection["sku"])
+                eligible = binding["status"] in FIT_CANDIDATES and detection.get("fit_residual_mm") is not None
+                detection = dict(detection, binding=binding)
+            if eligible:
+                for level in self._levels:
+                    if level.record(detection, bottom):
+                        fitted = True
+            if detection.get("classification") and "box_xyxy" in detection:
+                self._remember_sighting(detection, fitted)
         for level in self._levels:
             level.fuse()
+
+    def _remember_sighting(self, detection, fitted):
+        # Keep the last exposure of each company SKU, with every distinct box.
+        # A later query of the same pixels cannot downgrade a measured shelf fit.
+        label = detection["classification"]
+        key = label["domain"], label["sku_id"]
+        if key not in self._sightings or self._sightings[key][0] != self._view:
+            self._sightings[key] = self._view, {}
+        _, boxes = self._sightings[key]
+        box = tuple(detection["box_xyxy"])
+        if fitted:
+            boxes[box] = None
+        elif box not in boxes:
+            point = detection.get("surface_xyz")
+            levels = [level.shelf for level in self._levels if point is not None and level.contains_surface(point)]
+            shelf = levels[0] if len(levels) == 1 else None
+            boxes[box] = dict(
+                view=self._view,
+                classification=label.copy(),
+                box_xyxy=list(box),
+                surface_xyz=point,
+                shelf=shelf.name if shelf else None,
+                level=shelf.level if shelf else None,
+            )
+
+    def planner_view(self, *, stamp):
+        """Expose geometry and the local match level, without the classifier inventory."""
+        snapshot = self.summary(stamp=stamp)
+        snapshot.pop("sightings", None)
+        for shelf in snapshot["shelves"]:
+            for patch in [shelf, *shelf["history"]]:
+                for item in patch["products"]:
+                    if "classification" in item:
+                        del item["classification"]
+                        item["match"] = item.pop("binding")["status"]
+        return snapshot
 
     def summary(self, *, stamp=None):
         """Free and occupied rectangles are local [x0,y0,x1,y1] metres. History is never current."""
         fresh = self._view is not None and (stamp is None or stamp == self._view["stamp"])
-        return dict(
+        result = dict(
             name=self.name,
             revision=self.revision,
             view=dict(self._view) if fresh else None,
             shelves=[level.summary(fresh) for level in self._levels],
         )
+        sightings = [row for _, boxes in self._sightings.values() for row in boxes.values() if row]
+        if sightings:
+            result["sightings"] = deepcopy(sightings)
+        return result

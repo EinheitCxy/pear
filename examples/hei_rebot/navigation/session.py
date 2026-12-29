@@ -228,7 +228,7 @@ class NavigationSession:
             depth=frame.source,
             footprint_radius_m=radius,
             nearest_visible_obstacle_from_base_m=None if nearest is None else round(float(nearest), 3),
-            shelf_map=self.shelves.summary(stamp=self.now),
+            shelf_map=self.shelves.planner_view(stamp=self.now),
         )
         if getattr(self.drive, "sensors", None) is not None:
             _static_clearance(result, self.grid, self.drive.local_outline)
@@ -242,7 +242,13 @@ class NavigationSession:
         calibrated = replace(frame, world_from_camera=transform)
         if mask is not None:
             calibrated.depth_m[mask] = np.nan
-        detections = [calibrated.locate_bottle(region, sku) for region in regions]
+        detections = []
+        for region in regions:
+            detection = calibrated.locate_bottle(region, sku) if sku is not None else dict(region)
+            if region.get("classification"):
+                detection["classification"] = region["classification"]
+                detection["surface_xyz"] = calibrated.point(detection["pixel_xy"])["world_xyz"]
+            detections.append(detection)
         self.shelves.record(detections, stamp=stamp, frame_id=frame_id)
 
     def record(self, feedback):

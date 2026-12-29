@@ -10,6 +10,7 @@ import numpy as np
 
 from .agent import Agent
 from .perception.client import ObjectClient
+from .perception.sku import SkuClassifier
 from .restocking import RestockStation
 from .restocking.motion import STAGES
 from .restocking.online import advance_wait, interact, model_policy, replay_sensors
@@ -110,6 +111,7 @@ def run(
     replay_teacher=False,
     port=5599,
     segment_port=5598,
+    sku_port=None,
     thinking=False,
     inference_physics=False,
     capture=None,
@@ -122,6 +124,8 @@ def run(
     if not script and (memory is not None or develop):
         raise ValueError("Numeric memory requires an explicit offline script")
     online = cells is None and not script
+    if online and sku_port is None:
+        sku_port = 5597
     if online and sensor_survey is None:
         raise ValueError("Online restocking requires --sensor-survey and --navigation-config")
     if sensor_survey is not None:
@@ -161,7 +165,10 @@ def run(
         else:
             sim.start_decisions()
         privileged = script or replay_teacher
-        segment = None if privileged else ObjectClient(port=segment_port)
+        segment = None
+        if not privileged:
+            classifier = SkuClassifier("beverage", port=sku_port) if sku_port is not None else None
+            segment = ObjectClient(port=segment_port, classifier=classifier)
         if sensor_survey is not None:
             from .navigation._mapped import sensor_navigation
 
@@ -252,6 +259,8 @@ def run(
         )
         if navigation:
             report["navigation"] = navigation.session.report()
+        if not privileged and sku_port is not None:
+            report["sku_classifier"] = dict(domain="beverage", port=sku_port)
         if sensor_survey is not None:
             report["sensor_experiment"] = dict(
                 operation_frame="map",
@@ -324,6 +333,11 @@ def main():
     )
     parser.add_argument("--port", type=int, default=5599, help="Local Qwen MTP-3 port")
     parser.add_argument("--segment-port", type=int, default=5598, help="Local bottle detection service port")
+    parser.add_argument(
+        "--sku-port",
+        type=int,
+        help="Local beverage SKU service. Online default 5597. Set the same port for classified replays.",
+    )
     parser.add_argument("--thinking", action="store_true", help="Use a local Qwen MTP service started with --thinking")
     mode.add_argument("--cells", type=Path, help="JSON list of bounded Python cells")
     parser.add_argument("--replay-teacher", action="store_true", help="Use teacher observations and tools with --cells")
@@ -411,6 +425,7 @@ def main():
         replay_teacher=args.replay_teacher,
         port=args.port,
         segment_port=args.segment_port,
+        sku_port=args.sku_port,
         thinking=args.thinking,
         inference_physics=args.inference_physics,
         navigation_config=args.navigation_config,

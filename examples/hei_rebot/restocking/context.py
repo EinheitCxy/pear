@@ -154,7 +154,7 @@ def _candidate_range(payload, history):
         )
     lines.append(
         f"Nominal maximum horizontal span for a vertical top grasp is {VERTICAL_GRASP_SPAN_MM} mm before joint limits. "
-        "Check identity and orientation in RGB."
+        "Check target orientation and approach clearance in RGB."
     )
     if references and len(calls) == 1:
         lines.append(
@@ -198,7 +198,7 @@ def _crop_after_motion(payload, history):
         text=(
             f"Front crop {crop['box_xyxy']} in this {camera['width']}x{camera['height']} image. "
             "The camera pose has changed since the stored search. Old pixel coordinates do not track objects. "
-            "What evidence in the current full view could update the product's identity and 3D location?"
+            "A fresh find_object can update the target and its measured position."
         ),
     )
 
@@ -1789,6 +1789,8 @@ class EpisodeContext:
             located=sum(o["bottom_xyz"] is not None for o in result["objects"]),
             hints=dict(Counter(o["support_hint"] for o in result["objects"])),
         )
+        if result["objects"] and "match" in result["objects"][0]:
+            search["match"] = result["objects"][0]["match"]
         view = None
         if result["capture_tick"] != self.tick:
             self._late_searches.append((result["capture_tick"], result["frame_id"], search))
@@ -1808,7 +1810,7 @@ class EpisodeContext:
                 bottom_xyz=[round(x, 4) for x in xyz] if xyz is not None else None,
                 seen_from=view,
             )
-            for field in ("cap_patch_xyz", "reason", "visible_z_m", "box_xyxy"):
+            for field in ("cap_patch_xyz", "reason", "visible_z_m", "box_xyxy", "match"):
                 if field in obj:
                     item[field] = deepcopy(obj[field])
             self._remember_finding(item, index)

@@ -19,7 +19,7 @@ yaw_rad and obstacles as [xmin,ymin,zmin,xmax,ymax,zmax] boxes. It does not find
 passed/total tests the grasp on the package only. For a vertical top grasp on level ground the
 nominal horizontal mount-to-pad distance is at most {VERTICAL_GRASP_SPAN_MM / 1000:g} m even before joint limits. Compare
 each mount_xyz with the candidate in world XY. The lift changes height, not horizontal span.
-A shorter distance does not guarantee IK. You can choose a different viewpoint or matching item.
+A shorter distance does not guarantee IK. You can change viewpoint and request a fresh target.
 Use the original propose_grasps output as the source of truth for grasp geometry.
 Request a proposal for the current target before grasping. Save the tool return in a
 separate statement before indexing it. Read the actual variable name in recent code and
@@ -42,14 +42,14 @@ recent keeps each candidate index, contact_xyz and width_mm (width_m times 1000)
 proposal also retains xyz, quaternion_xyzw and pre_xyz. proposal_before_close identifies
 a uniquely commanded grasp by index, or records the sole proposal without an index.
 It describes intended geometry, not measured contacts.
-Verify the label, jaw alignment and gap with a small test lift. Compare gap_then with gap_now
+Verify jaw alignment and gap with a small test lift. Compare gap_then with gap_now
 and the wrist view during transport. A shrinking gap or a shifting bottle can signal slip
 even while the fingers remain apart. A similar width alone can also be an obstruction."""
 
 DEPTH_GRASP_PROMPT = """Choose one of the two calls below for the CURRENT target. Here h is a current front
-find_object result and obj is the match you selected, for example obj = h["objects"][0].
+find_object result and obj is the selected target, for example obj = h["objects"][0].
 Known upright item with a reliable bottom_xyz in world metres: use the CAD call.
-h's query is the requested SKU, not proof of a match. Check the item in RGB before using the SKU.
+h's query is the requested SKU. Use measured geometry to check the approach and clearance.
 result = robo.propose_grasps(sku=h["query"], bottom_xyz=obj["bottom_xyz"], top_k=3)
 Tilted, fallen, unknown, or no reliable upright fit: use the front RGB-D call.
 result = robo.propose_grasps(frame_id=h["frame_id"], box_xyxy=obj["box_xyxy"], top_k=3)
@@ -95,24 +95,24 @@ These are absolute bearings {bearing_frame}. dyaw is an incremental rotation in 
 Two half-turns return to the same heading. Coverage cannot rule out occlusion or a low blind spot.
 Recheck geometry after motion. Shelf products are not the source.
 New front and wrist RGB images arrive after each cell. Fulfil the order with any one matching
-item from the floor carton. Check the label and size. Move to look again if the carton is out of view.
+item from the floor carton. Move to look again if the carton is out of view.
 robo.get_planogram() reads the requested shelf, level, depth and side. Left and right are relative
 to the centre of the shelf as you face it, independent of the camera crop. Choose a vacant spot
 in that region from current images. Price tags do not identify products. Do not displace other items.
-robo.find_object(query="<exact SKU>",camera="front") returns count and objects (0 to 3 RGB
-hints). Check box_xyxy in RGB. A hint may be wrong. Choose the item yourself. For upright packages,
-center_xyz and bottom_xyz are estimates in world metres or None. Check bottom_xyz before using it.
-SAM 3.1 proposes visible regions from the requested product description. Its order reflects
-text relevance, not a verified SKU. A similar brand or a different size may score higher.
-Use the cap, label, package height and surrounding box in RGB and depth to identify the item.
+Use robo.find_object(query="<order SKU>",camera="front") to refresh the target.
+Local SAM 3.1 and the SKU service identify and select the target. Use the resulting position for motion.
+If count is zero, change the viewpoint or rescan. Otherwise use objects[0]. A match of
+spec_match agrees on variant and nominal size. variant_only leaves size uncertain.
+Use the measured position, source and surrounding clearances to decide the next motion.
+For upright packages, center_xyz and bottom_xyz are estimates in world metres or None.
 An adjacent item has a different position. Revisit earlier evidence.
 If a partial bottle has cap_patch_xyz, it is the measured centre of a cap-shaped upper
-surface in world metres. It can be another product. Confirm the actual cap and label in RGB.
+surface in world metres. It can be another product. Check that the cap belongs to the selected box in RGB.
 Only if it is the upright item, a bottom estimate uses the same X,Y and cap Z minus
 task.package_height_m. This is a hypothesis when the side wall fit is missing.
-support_hint uses height above the floor only. One possible_floor_carton fit is shown first
-when available. A low shelf or a different SKU can match the geometry. Confirm
-the box walls and the item in RGB. visible_z_m is the visible region's 10th–90th percentile,
+support_hint uses height above the floor only. The selector prefers possible_floor_carton.
+A low shelf can match the geometry. Confirm
+the carton walls and target position in RGB. visible_z_m is the visible region's 10th–90th percentile,
 not a bottle bottom. "elevated" describes visible pixels. "unknown" means insufficient evidence.
 robo.pixel_to_world(camera="front",pixel_xy=[u,v]) measures the visible surface on the full image,
 origin top left. world_xyz is in metres or None. A surface point does not certify an empty space.
@@ -187,6 +187,8 @@ map +X right, +Y up, spacing step_m. # occupied, ? unknown, . sampled free. It o
 obstacles and may miss narrow objects. It does not certify a route or arm clearance.
 area_rows, when present, also checks whole tiles around the samples for thin obstacles. # means occupied somewhere in that tile, ? includes unsurveyed space.
 shelf_map rectangles use local [x0,y0,x1,y1] metres from the front left corner origin.
+Shelf products are local depth fits. A variant_only match leaves the size unverified.
+Use history to choose a view to revisit. Confirm occupancy now before placing beside a product.
 right_xy and inward_xy are the local X and Y unit vectors in map axes. Shelf yaw points along the width.
 front_midpoint_xy is the centre of the whole front edge. d is the perpendicular aisle standoff.
 Use signed numbers. Put the full arithmetic directly in the call, including factors 0, 1 and -1.
@@ -199,9 +201,10 @@ Use one line with literal numbers only, no assignments, names or imports:
 robo.navigate(x=mx - d*(nx), y=my - d*(ny), yaw=a)
 Replace mx,my with the chosen point, nx,ny with inward_xy and a with inward_yaw.
 To face into the shelf, copy the numeric inward_yaw directly. Do not import math or compute angles.
-If assigning, assign one variable per line. No tuple unpacking or sensors variable. Products are SAM hints.
+If assigning, assign one variable per line. No tuple unpacking or sensors variable.
 robo.navigate(x=...,y=...,yaw=...) requests one absolute chassis centre pose on that map in metres and radians.
-Choose a stance using current evidence. Never use a product location as the chassis goal.
+Choose the chassis goal x, y and yaw using current evidence. Nav2 plans the route and avoids obstacles.
+Never use a product location as the chassis goal.
 static_standoff_m gives conservative [min,max] intervals for the robot envelope along each front normal.
 Read left, right or whole for the relevant part. Empty means no confirmed interval.
 Use move_base for relative deltas and navigate for absolute map poses.

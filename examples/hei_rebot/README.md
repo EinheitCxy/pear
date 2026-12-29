@@ -1282,9 +1282,9 @@ traces the current student interface, the hardware gaps and the evidence from th
 
 Run from the workspace root in the HEI environment. [Online restocking](restock.py)
 uses local Qwen3.8-27B-AWQ-INT4 (W4A16), 3 GiB KV cache, MTP-3 and thinking
-off by default. Start the [loopback model](../so_arm/QWEN_MTP.md#closed-loop-planner-and-visual-verifier)
-and [SAM 3.1 service](#visual-stock-and-sam-31) first. Their default ports are
-5599 and 5598, configurable with `--port` and `--segment-port`. Prepare the
+off by default. Start the [loopback model](../so_arm/QWEN_MTP.md#closed-loop-planner-and-visual-verifier),
+[SAM 3.1 service](#visual-stock-and-sam-31) and [mainland beverage classifier](#food-and-beverage-classification).
+Their ports default to 5599, 5598 and 5597 (`--port`, `--segment-port`, `--sku-port`). Prepare the
 [Nav2 image, map template and independent RGB-D survey](navigation/README.md#补货接线和回放).
 Use your own matching survey files in place of the example paths and a fresh
 output directory for each run.
@@ -1434,7 +1434,7 @@ message can instead flag a changed viewpoint. It compares the measured XY,
 heading and lift of the latest stored front finding for the ordered SKU to
 the current view. Both poses must be known, with no active closure record.
 The message gives the requested box and full image size. It asks what in the
-new image could update the product identity and 3D location. It does not
+new image could refresh the target and its 3D location. It does not
 track the region, issue a search or reuse the old range. The policy can
 still choose the same crop.
 
@@ -1692,8 +1692,8 @@ inside the RGB candidate, at least 32 valid points). With floor Z at zero,
 a fitted bottom from −2 to 4 cm suggests `possible_floor_carton`, at least
 7 cm suggests `likely_shelf`. Without a fit, a visible lower percentile at
 or above 40 cm gives `elevated`. Other cases give `unknown`. These heuristic
-labels can be wrong on low shelves and raised cartons. Always compare the
-image, carton walls and label. No hint selects or rejects a candidate.
+labels can be wrong on low shelves and raised cartons. Local ranking prefers
+a possible carton fit. Check the surrounding carton walls before moving.
 
 The sensor experiment exposes `state`, `image`, `show`, `find_object`, `pixel_to_world`,
 `get_planogram`, `propose_grasps`, `navigate`, `move_base`, `set_lift`, `move_pose`,
@@ -1803,28 +1803,22 @@ and eligible earlier fits. A later recapture cannot supply an earlier
 support estimate, even if exploration merges nearby fits. Pixels from
 different exposures are compared separately.
 
-- `find_object` sends RGB and a product description directly to [SAM 3.1](#visual-stock-and-sam-31)
-  on `POST /v1/objects`. The prompt for `Coke375` is `Coca-Cola 375ml bottle`.
-  Other SKUs use their public product names. The order still shows the full name and dimensions.
-  The service accepts `model`, `image`, `prompt` and optional `limit`. It returns only
-  `prompt` and `outlines`. No catalog, depth or pose is sent. The client uses
-  lossless PNG level 1 for transport and level 6 for model inputs and archives.
-  The service returns up to three distinct regions by default. Calibrated RGB-D
-  requests up to 32 masks. The client fits geometry locally within each outline
-  and uses full-frame pixel coordinates for projection. It presents the first
-  plausible floor fit first and preserves SAM order for the remaining suggestions.
-  Wrist RGB keeps the detector order. At most three suggestions reach the policy.
-  The raw candidate's `sku` repeats the geometry query. The next prompt retains
-  `query` and omits the redundant per-box field. Exploration memory keeps each
-  observation with its originating view and geometric evidence.
+- Online `find_object` asks [SAM 3.1](#visual-stock-and-sam-31) for up to 32
+  `bottle` outlines on the selected camera via `POST /v1/objects`. The domestic
+  classifier receives the same RGB exposure and all boxes in one batch. PEAR
+  compares valid predictions with the order locally. It prefers a plausible
+  carton source, then a fitted bottom, then a matching nominal size. SAM order
+  breaks ties. The policy receives zero or one candidate with its match level
+  and available geometry. It decides how to move, including all three arguments
+  of `robo.navigate(x=..., y=..., yaw=...)`. Nav2 handles routing and obstacle avoidance.
+  Other front detections remain available to local memory. The raw candidate's
+  `sku` repeats the geometry query. The next prompt omits this redundant field.
   When the latest search for the ordered SKU has no low fit, a visible
   top can be compared with earlier possible support levels from searches
   for that SKU in the same episode. The camera measured the top. A fitted
   bottom assumes the requested height. The package and support may differ
   between views. This comparison is a note to the model only.
-  The model always sees at most three suggestions and selects its own target.
-  Check the label, size and source visually. The list can include unrelated
-  objects and miss visible merchandise. Service errors end the Cell explicitly.
+  A miss can result from occlusion or classification uncertainty. Try a fresh view.
   An upright [package fit](perception/bottle.py) uses cap and wall points,
   returning world `bottom_xyz` and `center_xyz` or `None` with a reason.
   The cap height band excludes the influence of a single high outlier
@@ -1904,7 +1898,8 @@ uv run --no-project python -m examples.hei_rebot.restock \
   of code strings. Use the same scene, drive, rendering, survey and seed.
   `--navigation-replay` applies and checks the recorded controls without
   starting ROS. Omitting it replans any navigation requests. Saved cells
-  bypass Qwen, but a `find_object` call still requires SAM 3.1.
+  bypass Qwen. A `find_object` call still requires SAM 3.1. For classified
+  runs also start the same beverage service and specify its `--sku-port`.
 - `--replay-teacher` only runs saved privileged cells with `--cells`.
   `--script` runs deterministic diagnostics. Neither uses the sensor
   experiment or navigation. Prior trajectory archives (`--history`), named

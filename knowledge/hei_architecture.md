@@ -47,7 +47,7 @@
 2. **执行补货 · 怎么把瓶子送上架？** 用[前置深度相机](#sim)找抓点，再选一个手臂够得着货位的停车位置。我们还要验证，能否从腕部画面和[夹爪开度](#slip)及时发现掉瓶，让机器人停下、找到瓶子再抓一次。
 3. **验收与学习 · 怎样才算完成一单？** 拿对规格、放对位置、松手后仍站稳，才算[通过验收](#evaluation)。保留有用的观察角度，掉瓶记录用来查原因。只有整单成功的示范才进入[训练筛选](#data)。
 
-**哪些能力可以复用？** Qwen 看图选停车点，SAM 3.1 勾出商品轮廓。[Nav2](#nav2) 已在空载和受控短程持瓶仿真中负责行驶。
+**哪些能力可以复用？** SAM 3.1 勾出瓶子，国内饮料分类器区分原味和零度，PEAR 按订单筛选目标。Qwen 决定停在哪里、朝向何处、用哪只手抓。[Nav2](#nav2) 负责路线和避障。
 
 **团队自己做什么？** 识别相似包装的不同规格，判断货架上哪里放得下，处理途中掉瓶，并积累每次补货的验收和纠错记录。
 
@@ -63,7 +63,7 @@
 |---|---|---|
 | 任务决策 | [Qwen3.8-27B AWQ](https://huggingface.co/cyankiwi/Qwen3.8-27B-AWQ-INT4) | 已能根据三路图和电机反馈写程序，整单仍待验证 |
 | 教师示范与接管 | [GPT-6.3 Astra](#data) | 6 单从接单开始，另有 3 单中途接管，分开统计 |
-| 商品视觉 | [SAM 3.1](https://huggingface.co/facebook/sam3.1) | 已分割候选。零度、原味和容量仍需核对标签 |
+| 商品视觉 | [SAM 3.1](https://huggingface.co/facebook/sam3.1) ＋ [国内 SKU 分类器](../examples/hei_rebot/README.md#food-and-beverage-classification) | 实拍样例能区分原味和零度。容量需单独核实 |
 | 在线测距 | [前置 RGB-D＋双腕 RGB](#depth-choice) | 仿真可查询深度。实机需测透明瓶缺测和升降外参 |
 | 离线建图 | [DA3](#depth-choice) | 用于多视角重建试验。需校准尺度并核对权重许可 |
 | 空间记忆 | [PEAR Spatial Memory](#memory) | 三层地图分别记录固定环境、当前障碍和货架信息。空位需要复查 |
@@ -220,7 +220,7 @@
 
 [12 月 22 日的实验归档](../../_assets/runs/hei-explore-qwen-5jRiaVux-study/REPORT.md)有 29 个从头启动的回合，覆盖 21 个种子和 1,331 个有回执的 Cell。21 个回合被中断，8 个因异常结束，全部缺少终局声明，独立物理验收也没有通过。它们横跨多个代码版本和视觉配置，不能据此估计当前版本自然跑完的成功率。
 
-**当前分工。** SAM 3.1 按商品描述直接分割单帧 RGB，并用自身分数排序。本地 Qwen 根据工单、三路 RGB、可查询的前置深度、测绘地图、轮速里程、电机读数和本回合记录写短程序。框架帮它对照命令、位移与开口，机器人执行实际可达的运动，模型看下一帧再决定。独立评分器核对商品、来源、放置位置与稳定性。观察、纠偏和结束仍由模型自己选择。
+**当前分工。** SAM 3.1 和国内饮料分类器处理单帧 RGB。PEAR 在本地按订单筛选目标，外部地图提供定位和净空。Qwen 自己决定 `robo.navigate(x=..., y=..., yaw=...)` 的三个参数，Nav2 负责路径和局部避障。本地 Qwen 根据工单、三路 RGB、可查询的前置深度、测绘地图、轮速里程、电机读数和本回合记录写短程序。框架帮它对照命令、位移与开口，机器人执行实际可达的运动，模型看下一帧再决定。独立评分器核对商品、来源、放置位置与稳定性。观察、纠偏和结束仍由模型自己选择。
 
 <span id="results"></span>
 
@@ -484,23 +484,25 @@ if options is not None and options["count"] > 0:
 
 ### RGB、深度和空间候选
 
-**当前只用 SAM 3.1 生成商品候选。** [服务入口](../examples/hei_rebot/sam31_api.py)默认监听 `127.0.0.1:5598`，与 Qwen 端口独立。[检测器](../examples/hei_rebot/carton.py)使用 `_assets/models/sam3.1_multiplex.pt`，需要 CUDA，默认 `cuda:0`。`--sam31-weights` 指定权重文件。`--warmup` 在就绪前用合成帧预热检测器。每个请求独立处理当前图像与商品描述，未使用视频跟踪、历史掩码或跨帧图像特征。MolmoPoint、DA3 未接入默认链路。
+**SAM 3.1 找瓶子，国内分类器辨认商品。** [服务入口](../examples/hei_rebot/sam31_api.py)默认监听 `127.0.0.1:5598`，与 Qwen 端口独立。[检测器](../examples/hei_rebot/carton.py)使用 `_assets/models/sam3.1_multiplex.pt`，需要 CUDA，默认 `cuda:0`。`--sam31-weights` 指定权重文件。`--warmup` 在就绪前用合成帧预热检测器。每个请求独立处理当前图像与商品描述，未使用视频跟踪、历史掩码或跨帧图像特征。MolmoPoint、DA3 未接入默认链路。
 
-两个 HTTP 接口都要求 `"model": "SAM 3.1"`、内嵌 640 × 480 RGB PNG 与非空 `prompt`，当前客户端自动添加模型名。`/v1/segment` 直接按文本取通过面积过滤的首个掩膜轮廓。商超找瓶走 `/v1/objects`，SAM 3.1 按商品描述分割，用自身分数确定候选次序。
+两个 HTTP 接口都要求 `"model": "SAM 3.1"`、内嵌 640 × 480 RGB PNG 与非空 `prompt`，当前客户端自动添加模型名。`/v1/segment` 直接按文本取通过面积过滤的首个掩膜轮廓。在线找瓶走 `/v1/objects`，使用通用提示词 `bottle`。国内饮料服务独立接收原图和各框，不接收期望标签。
 
-1. **图像 → 区域。** [客户端](../examples/hei_rebot/perception/client.py)只提交模型名、RGB、商品描述和候选数量上限。Coke375 的文本是 Coca-Cola 375ml bottle，其余使用公开商品名。标定前视最多取 32 个，双腕每路最多 3 个。返回文本与去重后的区域轮廓。原始候选的 `sku` 复述搜索词，下一轮 `prior` 会去掉这个重复字段。候选顺序不能证明 SKU 身份。
+1. **图像 → 区域。** [客户端](../examples/hei_rebot/perception/client.py)每次取指定视角的最多 32 个轮廓，批量送给[国内分类器](../examples/hei_rebot/perception/sku.py)。公司 ID 和完整品名都要匹配[本地生成的商品表](../examples/hei_rebot/build_sku_packages.py)。`spec_match` 表示口味和标称容量一致，`variant_only` 只能说明口味相符。例如识别出零度，仍不能确认 375 mL。
 2. **区域 → 空间测量。** [Frame](../examples/hei_rebot/perception/spatial.py)仅在框内扫描掩膜和有效深度，投影前恢复完整像素坐标。按曝光时的光轴深度和外参计算 `p_camera = z K⁻¹ [u+0.5, v+0.5, 1]ᵀ`。光轴坐标为右、下、前，地图坐标按测绘约定，Z 轴向上，底盘朝向改变后地图轴不跟着转动，位置单位为米。`visible_z_m` 给出有效点高度的 P10–P90。
 3. **形状 → 假设。** [直立包装拟合](../examples/hei_rebot/perception/bottle.py)先检查盖状点集，再用目录标称高度与不同高度的半径核对侧壁。侧壁残差 P80 须不超过 5 mm，还需满足覆盖条件。拟合时已经假设目标 SKU，不能拿反推的瓶底再证明容量正确。只见盖状片时可能有 `cap_patch_xyz`，仍然缺少可靠瓶底。
-4. **排序 → 决策。** [Views](../examples/hei_rebot/ari/views.py)在完整拟合且底高落在 −20 到 40 mm 的候选中，将按 SAM 分数排序的首个低位拟合放在最前，其余位置沿用 SAM 顺序，最多公开三项。`possible_floor_carton` 是低位线索，低货架、错瓶和错误拟合都可能满足。模型仍需自行选择。
+4. **排序 → 决策。** [本地选择器](../examples/hei_rebot/ari/views.py)优先选疑似地面箱中的匹配商品，再看是否拟合出瓶底和规格是否一致，同分沿用 SAM 顺序。Qwen 每次查询至多得到一个目标。无匹配时可更换视角再查。其他有效分类仍保留在本单的[本地观测记录](../examples/hei_rebot/navigation/README.md#独立查询本单的货架记忆)。
+
+**瓶底坐标缺失时还能抓吗？** 直立 CAD 路径按瓶盖中心和标称高度估计瓶底，再用侧壁校验。若校验未通过，模型仍可将当前前视框和帧号交给 `propose_grasps`，从瓶身局部点云找抓点。2026 年 12 月 29 日的[静态样例](../../_assets/runs/hei-sku-crosswalk-20261229/README.md)中，Coke375 四个角度只有一个检出零度。该角度的侧壁误差 P80 约 7.05 mm，超过 5 mm 上限。局部点云仍给出左右臂各一个侧抓候选。没有执行抓取。表面点可供以后复查，不能替代瓶底判断支撑和放置高度。
 
 **用一个像素检查瓶型。** `pixel_to_world` 量到的是表面。深度邻域可拟合平面时附带 `surface_tilt_deg`，水平为 0°，垂直为 90°。在 [Ember 的四个测点](../../_assets/runs/hei-explore-qwen-5jRiaVux-study/vision/pixels.html)中，一个点高约 207 mm，看似接近订货瓶高，却离先前拟合轴约 91 mm，表面倾角约 89.9°。同一根直立小瓶的最大半径仅 29.5 mm。复查发现双指接触的是 1.5 L 大瓶。带倾角的单轮重测让模型改为再查询，能否在闭环中避免错抓还要复验。
 
 | 返回情况 | 可以判断什么 | 下一步可由模型选择 |
 |---|---|---|
-| `no_depth` | 当前相机只提供 RGB | 用腕图确认标签或夹具关系，在前置视图重新选点 |
+| `no_depth` | 当前相机只提供 RGB | 用腕图检查目标与夹具的关系，在前置视图重新选点 |
 | `invalid_depth` | 像素或候选缺有效深度 | 换到有支撑证据的邻域、换角度，保留未知 |
 | `uncalibrated_view` | 缺少相机到地图的变换 | 不把相机坐标直接当地图目标。报告缺少定位依据 |
-| `insufficient_geometry` | 证据不足以完整拟合。可能仍有 `cap_patch_xyz`，状态为 `unlocated` | 核对来源、遮挡、标签和直立假设。保留瓶底、瓶心为空 |
+| `insufficient_geometry` | 证据不足以完整拟合。可能仍有 `cap_patch_xyz`，状态为 `unlocated` | 核对来源、遮挡和直立假设。保留瓶底、瓶心为空 |
 | `estimated` | 该候选有几何估计 | 再核对商品和空间余量。拟合残差、深度离散度都无法代替绝对精度 |
 
 [抓取候选](../examples/hei_rebot/robot/grasps.py)有两种显式查询。CAD 使用已知直立瓶的瓶底估计、包装包络、夹爪开口、摩擦与可选障碍盒，`passed/total` 描述扰动测试。前置 RGB-D 按单件框内的实测点拟合瓶轴、筛查局部净空并估算两段 IK，返回推荐手臂和表面拟合残差。候选均提供预抓位、闭爪位姿、接触中点与宽度。模型从同一原始候选读取 `pre_xyz`、`xyz` 和 `quaternion_xyzw`，用 `contact_xyz` 核对两侧指垫的对中位置。斜肩可能导致向下分力，实际稳定性仍需用试提和搬运反馈检验。
@@ -960,7 +962,7 @@ if options is not None and options["count"] > 0:
                                   ↘ 证据缺失或矛盾 → 保留未确认，先对账
 ```
 
-1. **巡检。** 统一旧库存标签与商品目录。旧 `cola` 缺容量或版本时不能自动映射成 Coke375。陈列计划给期望区和业务目标，图像与未来分类器估计现场数量。仍要区分后端账面数、可见数与无法看清的后排。
+1. **巡检。** 统一旧库存标签与商品目录。旧 `cola` 缺容量或版本时不能自动映射成 Coke375。陈列计划给期望区和业务目标，用图像与分类器估计现场可见数量，仍需验证遮挡和重复计数。仍要区分后端账面数、可见数与无法看清的后排。
 2. **执行。** 一单多件可拆成共享父订单的单件工单，每次执行前后都读取新观测，记录已取、在途、已放和结果未知。若重新执行同 SKU，不能简单复用当前单件评分器。它会把已放在层板上的旧箱源也计入数量。
 3. **复扫。** 核对源箱减少、目标区增加、规格正确、商品仍在位、邻物是否受影响。多件订单应以执行前快照计算净增量。遮挡无法确认时先保留未决，禁止仅凭 `finish` 增加库存。
 4. **入账。** 以订单 ID 和单件序号作为幂等键，记录复核者、前后证据和库存版本。重发同一笔只返回已记录结果。库存版本冲突时重新对账，不能让机器人为修复数据库冲突盲目再拿一瓶。
@@ -1012,7 +1014,7 @@ uv run --no-project python ../_assets/runs/hei-architecture-1220/audit.py
 uv run --no-project python ../_assets/runs/hei-architecture-1220/projection.py
 ```
 
-**在线传感器实验。** 启动 [Qwen](../examples/so_arm/QWEN_MTP.md) 与 [SAM 3.1](../examples/hei_rebot/README.md#visual-stock-and-sam-31)。按[导航说明](../examples/hei_rebot/navigation/README.md)准备隔离的本机 Nav2 环境。将 `SURVEY_NPZ` 设为独立 RGB-D 测绘参考库路径，`MAP_JSON` 设为同场地、`initial` 为 `null` 的配置路径。每次选择新输出目录。
+**在线传感器实验。** 启动 [Qwen](../examples/so_arm/QWEN_MTP.md)、[SAM 3.1](../examples/hei_rebot/README.md#visual-stock-and-sam-31) 和[国内饮料分类服务](../examples/hei_rebot/README.md#food-and-beverage-classification)。按[导航说明](../examples/hei_rebot/navigation/README.md)准备隔离的本机 Nav2 环境。将 `SURVEY_NPZ` 设为独立 RGB-D 测绘参考库路径，`MAP_JSON` 设为同场地、`initial` 为 `null` 的配置路径。每次选择新输出目录。
 
 ```bash
 uv run --no-project python -m examples.hei_rebot.restock \

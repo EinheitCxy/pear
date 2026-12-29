@@ -329,7 +329,14 @@ def test_surveyed_navigation_accepts_only_public_map_fields():
     patch = dict(view=view, free=[], occupied=[[0, 0, 0.1, 0.1]], products=[product])
     shelf.update(history=[patch], static_standoff_m=dict(left=[[0.5, 1.3]], right=[], whole=[]))
     assert _public_navigation(dict(nav, shelf_map=grid), 500, 0.002)
+    product["match"] = "variant_only"
+    assert _public_navigation(dict(nav, shelf_map=grid), 500, 0.002)
+    assert not _public_navigation(dict(nav, shelf_map=dict(grid, sightings=[])), 500, 0.002)
+    product["classification"] = dict(sku_id="900003")
+    assert not _public_navigation(dict(nav, shelf_map=grid), 500, 0.002)
+    del product["classification"]
     for obj, key, bad in (
+        (product, "match", "inferred_by_model"),
         (shelf, "cell_m", [0.05, 0.05, 0.05]),
         (shelf, "static_standoff_m", dict(left=[[0.5, {"truth": 1}]])),
         (patch, "free", [[0, 0, 1]]),
