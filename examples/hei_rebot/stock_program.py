@@ -4,14 +4,82 @@ import json
 from copy import deepcopy
 from typing import Literal
 
+import numpy as np
 from pydantic import Field
 from pyrualean._robot import RobotBase
 
-from .ari import CAMERAS, INVENTORY, VISION, Args, Views, decode
+from .ari import CAMERAS, INVENTORY, VISION, Args, Views
 from .ari.dispatch import CellToolkit, execute_cell
+from .ari.schemas import SKU
 from .cells import Cells
-from .inventory import verify
-from .tasks.prompts import EXECUTION_PROMPT
+from .inventory import verify_moves
+from .perception.camera import _open_png
+from .scenes.scenarios import brief
+from .tasks.prompts import EXECUTION_PROMPT, SYSTEM
+
+
+class _Brief(Args):
+    task: Literal["inspect", "order"]
+    source: Literal["shelf", "stock"]
+    sku: SKU
+    plan_id: Literal["water", "beer", "fruit", "soda"]
+
+
+def validate_observation(case, body):
+    """Validate an initial observation for this case and return only the public brief and RGB."""
+    return _decode_observation(body, brief(case))
+
+
+def _decode_observation(body, expected_brief):
+    if (
+        not isinstance(body, dict)
+        or set(body) != {"messages", "max_tokens"}
+        or type(body["max_tokens"]) is not int
+        or body["max_tokens"] != 512
+        or not isinstance(body["messages"], list)
+        or len(body["messages"]) != 2
+    ):
+        raise ValueError("Expected a two-message inventory observation")
+    system, user = body["messages"]
+    if (
+        system != {"role": "system", "content": SYSTEM}
+        or not isinstance(user, dict)
+        or set(user) != {"role", "content"}
+        or user["role"] != "user"
+        or not isinstance(user["content"], list)
+        or len(user["content"]) != 7
+    ):
+        raise ValueError("Expected the inventory system prompt, public brief and three views")
+    blocks = user["content"]
+    try:
+        public = _Brief.model_validate_json(blocks[0]["text"]).model_dump()
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Invalid public brief") from exc
+    text = json.dumps(public)
+    if blocks[0] != {"type": "text", "text": text} or (expected_brief is not None and text != expected_brief):
+        raise ValueError("Mismatched public brief")
+
+    frames = {}
+    for name, label, image in zip(CAMERAS, blocks[1::2], blocks[2::2], strict=True):
+        if (
+            label != {"type": "text", "text": name}
+            or not isinstance(image, dict)
+            or set(image) != {"type", "image"}
+            or image["type"] != "image"
+            or not isinstance(image["image"], str)
+        ):
+            raise ValueError("Expected ordered inventory camera views")
+        try:
+            with _open_png(image["image"]) as frame:
+                if frame.size != (640, 480) or frame.mode != "RGB" or frame.is_animated:
+                    raise ValueError("Expected a single 640x480 RGB frame")
+                frames[name] = np.asarray(frame)
+                # PNG annotations may follow the pixel data. The HEI encoder emits bare RGB.
+                if frame.info:
+                    raise ValueError("Unexpected camera metadata")
+        except (OSError, ValueError, SyntaxError) as exc:
+            raise ValueError(f"Invalid inventory RGB image for {name}") from exc
+    return public, frames
 
 
 class _Pick(Args):
@@ -40,27 +108,17 @@ class StockProgram(RobotBase):
     STATEFUL_TOOLS = frozenset(SKILLS)
     SUMMARY_KEYS = ("holding", "finding")
 
-    def __init__(self, body=None, *, carton=None, segment=None):
-        self.body = body
+    def __init__(self, body, *, expected_brief=None, carton=None, segment=None):
+        self.body = deepcopy(body)
         self.history = []
         self.held = None
         self.moves = []
         self.finding = None
         self.visible_stock = None
         self.saw_carton = False
-        self.views = None
-        tools = SKILLS.copy()
-        if body is not None and len(body["messages"]) > 1:
-            blocks = body["messages"][1]["content"]
-            if blocks[0]["text"].lstrip().startswith("{"):
-                public = json.loads(blocks[0]["text"])
-                if public.keys() != {"task", "source", "sku", "plan_id"} or public["source"] not in ("shelf", "stock"):
-                    raise ValueError("Invalid public brief: regenerate visual stock cases")
-                if len(blocks) != 7 or tuple(b["text"] for b in blocks[1::2]) != CAMERAS:
-                    raise ValueError("Invalid inspection views")
-                frames = {name: decode(block) for name, block in zip(CAMERAS, blocks[2::2], strict=True)}
-                self.views = Views(frames.__getitem__, records=public, carton=carton, segment=segment)
-                tools.update(READS)
+        public, frames = _decode_observation(self.body, expected_brief)
+        self.views = Views(frames.__getitem__, records=public, carton=carton, segment=segment)
+        tools = SKILLS | READS
         self.cells = Cells(tuple(tools))
         super().__init__(CellToolkit(self, tools, readonly=READS, views=self.views))
 
@@ -68,9 +126,9 @@ class StockProgram(RobotBase):
         return dict(holding=self.held is not None, transfers=len(self.moves), observation="initial")
 
     def request(self):
-        if not self.history:
-            return self.body
         body = deepcopy(self.body)
+        if not self.history:
+            return body
         blocks = body["messages"][1]["content"]
         blocks[0]["text"] += "\nPrevious cells and receipts (initial images unchanged): " + json.dumps(self.history)
         calls = self.history[-1]["feedback"]["call_results"]
@@ -87,7 +145,7 @@ class StockProgram(RobotBase):
         return body
 
     def pick(self, source, tool):
-        if self.views is not None and source == "stock" and not self.saw_carton:
+        if source == "stock" and not self.saw_carton:
             raise ValueError("inspect_carton_first")
         if self.held is not None:
             raise ValueError("already_holding")
@@ -131,7 +189,9 @@ class StockProgram(RobotBase):
 
 def decide(case, body, policy, ledger=None, *, turns=MAX_TURNS, carton=None, segment=None):
     """Allow observation-only turns before a single final transfer program."""
-    program = StockProgram(body, carton=carton, segment=segment)
+    if case is None or body is None:
+        raise ValueError("Inventory policy requires an observed case")
+    program = StockProgram(body, expected_brief=brief(case), carton=carton, segment=segment)
     rows = []
     try:
         for _ in range(turns):
@@ -146,12 +206,15 @@ def decide(case, body, policy, ledger=None, *, turns=MAX_TURNS, carton=None, seg
                 or program.finding is not None
                 or program.moves
                 or program.held
-                or program.views is None
                 or calls[-1]["result"].get("status") == "execution_failed"
             ):
                 break
     finally:
         program.close(ledger)
+    return _receipt(case, program, feedback, carton), rows
+
+
+def _receipt(case, program, feedback, carton):
     failed = next(
         (c["result"]["reason"] for c in feedback["call_results"] if c["result"].get("status") == "execution_failed"),
         None,
@@ -162,15 +225,10 @@ def decide(case, body, policy, ledger=None, *, turns=MAX_TURNS, carton=None, seg
         reason = feedback["exception"]["message"] if feedback["exception"] else "missing_finish"
         receipt = dict(ok=False, reason=reason, trace=[])
     else:
-        decision = json.dumps(dict(finding=program.finding, moves=program.moves))
-        receipt = verify(case, decision)
+        receipt = verify_moves(case, program.finding, program.moves)
     if carton is not None:
         estimate = program.visible_stock if program.saw_carton else None
         receipt.update(visible_stock=estimate, decision_ok=receipt["ok"], decision_reason=receipt["reason"])
         if receipt["ok"] and (estimate is None or estimate != len(case["slots"]["stock"])):
             receipt.update(ok=False, reason="unknown_stock" if estimate is None else "wrong_stock_count")
-    return dict(finding=program.finding, feedback=feedback, **receipt), rows
-
-
-def replay(case, code, ledger=None, *, body=None):
-    return decide(case, body, lambda _: code, ledger, turns=1)[0]
+    return dict(finding=program.finding, feedback=feedback, **receipt)

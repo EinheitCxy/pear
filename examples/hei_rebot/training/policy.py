@@ -9,23 +9,32 @@ import torch
 from PIL import Image
 from torch import nn
 
+from ..agents.protocol import parse_code
+
+
+def _check_views(blocks):
+    cameras = []
+    for i, block in enumerate(blocks):
+        if block["type"] == "image":
+            label = blocks[i - 1] if i else {}
+            cameras.append(label.get("text") if label.get("type") == "text" else None)
+    if cameras[:3] != ["front", "left_wrist", "right_wrist"] or cameras[3:] not in ([], ["focus"]):
+        raise ValueError("Expected front, left_wrist and right_wrist images in that order")
+
 
 def messages_from_body(body):
     """Preserve all prompt text and camera ordering, replacing only the PNG data URLs."""
     system, user = body["messages"]
+    _check_views(user["content"])
     blocks = []
-    cameras = []
     for block in user["content"]:
         if block["type"] == "image":
             prefix, data = block["image"].split(",", 1)
             if prefix != "data:image/png;base64":
                 raise ValueError("Expected PNG camera data")
-            cameras.append(blocks[-1]["text"])
             with Image.open(BytesIO(base64.b64decode(data, validate=True)), formats=["PNG"]) as frame:
                 block = dict(block, image=frame.convert("RGB"))
         blocks.append(block)
-    if cameras[:3] != ["front", "left_wrist", "right_wrist"] or cameras[3:] not in ([], ["focus"]):
-        raise ValueError("Expected front, left_wrist and right_wrist images in that order")
     return [system, dict(user, content=blocks)]
 
 
@@ -34,6 +43,76 @@ def prepare_sft_turn(processor, model_config, body, code):
 
     target = json.dumps({"code": code}, separators=(",", ":"), ensure_ascii=False)
     return prepare_supervised_turn(processor, model_config, messages_from_body(body), target)
+
+
+def sensor_inputs(processor, body):
+    """Use exactly the schema suffix, camera order and chat template served by Qwen MTP."""
+    from ...so_arm.serve_qwen_mtp import prepare_request
+    from ..agents.protocol import CODE_SCHEMA
+
+    _, user = body["messages"]
+    _check_views(user["content"])
+    chat, images, _, _ = prepare_request(dict(body, response_schema=CODE_SCHEMA))
+    prompt = processor.tokenizer.apply_chat_template(
+        chat, tokenize=False, add_generation_prompt=True, enable_thinking=False, reasoning_effort="low"
+    )
+    return processor(text=[prompt], images=images, return_tensors="pt", add_special_tokens=False)
+
+
+def generation_eos_ids(config):
+    eos = config.eos_token_id
+    return [eos] if isinstance(eos, int) else list(eos)
+
+
+def encode_label(tokenizer, eos, budget, code):
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("Expected a nonempty code cell")
+    text = json.dumps({"code": code}, separators=(",", ":"), ensure_ascii=False)
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    if any(i in eos for i in ids):
+        raise ValueError("SFT cell contains an internal EOS token")
+    added = tokenizer.added_tokens_decoder
+    if any(i in added and added[i].special for i in ids):
+        raise ValueError("SFT cell contains a reserved control token")
+    if len(ids) + 1 > budget:
+        raise ValueError(
+            f"SFT cell exceeds the generation budget of {budget} tokens including EOS (needs {len(ids) + 1})"
+        )
+    return torch.tensor([*ids, eos[0]], dtype=torch.long)
+
+
+def label_tokens(policy, body, code):
+    return encode_label(policy.processor.tokenizer, policy.eos, min(policy.max_tokens, body["max_tokens"]), code)
+
+
+def force_prefix(inputs, targets):
+    """The final prompt position predicts target zero. The final target is never an input."""
+    inputs = dict(inputs)
+    inputs["input_ids"] = torch.cat((inputs["input_ids"], targets[None, :-1]), dim=1)
+    for key in ("attention_mask", "token_type_ids", "mm_token_type_ids"):
+        if key in inputs:
+            inputs[key] = nn.functional.pad(inputs[key], (0, len(targets) - 1), value=int(key == "attention_mask"))
+    return inputs
+
+
+def update_adapter(policy, optimizer, loss, count):
+    if not torch.isfinite(loss):
+        raise FloatingPointError("Nonfinite SFT loss")
+    optimizer.zero_grad(set_to_none=True)
+    loss.backward()
+    norm = nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
+    optimizer.step()
+    return dict(loss=loss.item(), grad_norm=norm.item(), supervised_tokens=count)
+
+
+def frozen_step(policy, optimizer, hidden, targets):
+    """Train the same pre-projection adapter from frozen decoder states, one cell at a time."""
+    if hidden.ndim != 2 or targets.ndim != 1 or len(hidden) != len(targets) or len(targets) == 0:
+        raise ValueError("Expected matching nonempty hidden and target lengths")
+    head = policy.model.get_output_embeddings()
+    logits = head(hidden.detach().to(head.weight))
+    loss = nn.functional.cross_entropy(logits.float(), targets.to(logits.device))
+    return update_adapter(policy, optimizer, loss, len(targets))
 
 
 class InvalidCompletion(ValueError):
@@ -74,8 +153,7 @@ class CodePolicy:
         self.adapter.to(self.device)
         # Keep even tied input embeddings frozen. Only the vocabulary projection receives this residual.
         head.register_forward_pre_hook(self._adapt)
-        eos = model.generation_config.eos_token_id
-        self.eos = [eos] if isinstance(eos, int) else list(eos)
+        self.eos = generation_eos_ids(model.generation_config)
 
     def _adapt(self, module, args):
         (hidden,) = args
@@ -98,12 +176,7 @@ class CodePolicy:
         optimizer.load_state_dict(state["optimizer"])
 
     def _inputs(self, body):
-        messages = messages_from_body(body)
-        images = [block["image"] for block in messages[1]["content"] if block["type"] == "image"]
-        prompt = self.processor.apply_chat_template(
-            messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
-        )
-        batch = self.processor(text=[prompt], images=images, return_tensors="pt", add_special_tokens=False)
+        batch = sensor_inputs(self.processor, body)
         return {name: value.to(self.device) for name, value in batch.items()}
 
     @torch.no_grad()
@@ -131,17 +204,12 @@ class CodePolicy:
             raise InvalidCompletion("Incomplete code cell")
         text = self.processor.tokenizer.decode(tokens[:-1].tolist(), skip_special_tokens=False)
         try:
-            obj = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise InvalidCompletion("Malformed JSON") from exc
-        if (
-            not isinstance(obj, dict)
-            or set(obj) != {"code"}
-            or not isinstance(obj["code"], str)
-            or not obj["code"].strip()
-        ):
+            code = parse_code(text)
+        except ValueError as exc:
+            raise InvalidCompletion(str(exc)) from exc
+        if not code.strip():
             raise InvalidCompletion("Expected a single code string")
-        return obj["code"]
+        return code
 
     def __call__(self, body):
         return self.sample(body, [])
@@ -152,10 +220,6 @@ class CodePolicy:
     def completion_log_probs(self, body, tokens):
         inputs = self._inputs(body)
         targets = tokens.to(self.device)
-        # Teacher force exactly the sampled prefix; the final prediction scores EOS or the truncated token.
-        inputs["input_ids"] = torch.cat((inputs["input_ids"], targets[None, :-1]), dim=1)
-        for key in ("attention_mask", "token_type_ids", "mm_token_type_ids"):
-            if key in inputs:
-                inputs[key] = nn.functional.pad(inputs[key], (0, len(targets) - 1), value=int(key == "attention_mask"))
-        logits = self.model(**inputs, use_cache=False).logits[0, -len(targets) :]
+        inputs = force_prefix(inputs, targets)
+        logits = self.model(**inputs, use_cache=False, logits_to_keep=len(targets)).logits[0, -len(targets) :]
         return -nn.functional.cross_entropy(logits.float(), targets, reduction="none")

@@ -16,7 +16,7 @@ def request(case):
     blocks = [dict(type="text", text=brief(case))]
     for name in CAMERAS:
         blocks.extend([dict(type="text", text=name), dict(type="image", image=png(np.zeros((480, 640, 3), np.uint8)))])
-    return dict(messages=[dict(role="system", content=SYSTEM), dict(role="user", content=blocks)])
+    return dict(messages=[dict(role="system", content=SYSTEM), dict(role="user", content=blocks)], max_tokens=512)
 
 
 def test_no_answer_in_public_brief_or_tool_even_with_old_records():
@@ -274,7 +274,18 @@ def test_front_depth_uses_more_regions_but_only_returns_three_suggestions(monkey
     result = views.find_object("Coke375")
     assert result["count"] == 3
     assert [o["support_hint"] for o in result["objects"]] == ["possible_floor_carton", "likely_shelf", "likely_shelf"]
-    assert [o["pixel_xy"][0] for o in result["objects"]] == [103, 3, 13]
+
+    def region_order(response):
+        order = []
+        for obj in response["objects"]:
+            u, v = obj["pixel_xy"]
+            index, x = divmod(u, 10)
+            # Each triangle spans five columns and eight rows from its own origin.
+            assert 0 <= v <= 8 and 8 * x + 5 * v <= 40
+            order.append(index)
+        return order
+
+    assert region_order(result) == [10, 0, 1]
 
     # Keep the first low fit in SAM order when several low fits exist.
     def multiple(region, sku):
@@ -285,10 +296,10 @@ def test_front_depth_uses_more_regions_but_only_returns_three_suggestions(monkey
 
     monkeypatch.setattr(calibrated, "locate_bottle", multiple)
     better = views.find_object("Coke375")
-    assert [o["pixel_xy"][0] for o in better["objects"]] == [103, 3, 13]
+    assert region_order(better) == [10, 0, 1]
     views.snapshot("right_wrist")
     wrist = views.find_object("Coke375", "right_wrist")
-    assert [o["pixel_xy"][0] for o in wrist["objects"]] == [3, 13, 23]
+    assert region_order(wrist) == [0, 1, 2]
     assert seen == [32, 32, 3]
 
 

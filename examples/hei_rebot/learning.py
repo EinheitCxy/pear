@@ -10,7 +10,14 @@ from torch import nn
 
 from pear.models.qwen3_5.mlx_trainer.objective import grpo_advantages
 
-from .training.policy import CodePolicy, InvalidCompletion, messages_from_body, prepare_sft_turn
+from .training.policy import (
+    CodePolicy,
+    InvalidCompletion,
+    label_tokens,
+    messages_from_body,
+    prepare_sft_turn,
+    update_adapter,
+)
 
 __all__ = [
     "CodePolicy",
@@ -77,42 +84,39 @@ def train_step(policy, optimizer, episode, *, group_size=4, max_group_attempts=8
 
 def sft_step(policy, optimizer, body, code):
     """Teacher-force the JSON cell and EOS, excluding all prompt and image tokens from loss."""
-    if not isinstance(code, str) or not code.strip():
-        raise ValueError("Expected a nonempty code cell")
-    text = json.dumps({"code": code}, separators=(",", ":"), ensure_ascii=False)
-    ids = policy.processor.tokenizer.encode(text, add_special_tokens=False)
-    tokens = torch.tensor([*ids, policy.eos[0]], dtype=torch.long)
-    if len(tokens) > min(policy.max_tokens, body["max_tokens"]):
-        raise ValueError("SFT cell exceeds the generation budget including EOS")
-    optimizer.zero_grad(set_to_none=True)
+    tokens = label_tokens(policy, body, code)
     loss = -policy.completion_log_probs(body, tokens).mean()
-    if not torch.isfinite(loss):
-        raise FloatingPointError("Nonfinite SFT loss")
-    loss.backward()
-    norm = nn.utils.clip_grad_norm_(policy.parameters(), 1.0, error_if_nonfinite=True)
-    optimizer.step()
-    return dict(loss=loss.item(), grad_norm=norm.item(), supervised_tokens=len(tokens))
+    return update_adapter(policy, optimizer, loss, len(tokens))
+
+
+def _training_examples(root):
+    from .stock_dataset import verified_program
+
+    for folder in sorted(root.glob("case-*")):
+        split, examples, _ = verified_program(folder)
+        if split == "train":
+            yield from examples
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Train the HEI ReBot Lift code adapter on JSONL demonstrations.")
-    parser.add_argument("--sft", type=Path, required=True)
+    from itertools import chain
+
+    parser = argparse.ArgumentParser(description="Train the HEI code adapter on verified inventory programs.")
+    parser.add_argument("--stock-root", type=Path, required=True)
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--lr", type=float, default=1e-4)
     args = parser.parse_args(argv)
+    examples = _training_examples(args.stock_root)
+    first = next(examples, None)
+    if first is None:
+        raise ValueError("No verified inventory training examples")
     policy = CodePolicy.from_pretrained(args.model, device=args.device)
     optimizer = torch.optim.AdamW(policy.parameters(), lr=args.lr)
-    steps = 0
-    with args.sft.open(encoding="utf-8") as stream:
-        for line in stream:
-            row = json.loads(line)
-            metrics = sft_step(policy, optimizer, row["body"], row["code"])
-            steps += 1
-            print(json.dumps(dict(step=steps, **metrics)), flush=True)
-    if not steps:
-        raise ValueError("No SFT samples")
+    for step, row in enumerate(chain((first,), examples), 1):
+        metrics = sft_step(policy, optimizer, row["body"], row["code"])
+        print(json.dumps(dict(step=step, **metrics)), flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     policy.save(args.out, optimizer)
 

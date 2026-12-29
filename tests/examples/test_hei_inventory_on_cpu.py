@@ -1,11 +1,10 @@
 """Decision replay for front-access store lanes."""
 
-import json
 from copy import deepcopy
 
 import pytest
 
-from examples.hei_rebot.inventory import verify
+from examples.hei_rebot.inventory import verify_moves
 
 
 @pytest.fixture
@@ -29,7 +28,7 @@ def case():
 
 
 def check(case, finding, *moves):
-    return verify(case, json.dumps({"finding": finding, "moves": moves}))
+    return verify_moves(case, finding, list(moves))
 
 
 def test_rear_restock(case):
@@ -95,21 +94,18 @@ def test_order_and_noop(case):
 
 
 @pytest.mark.parametrize(
-    "code",
+    "move,reason",
     [
-        'open("/etc/passwd")',
-        "null",
-        "{}",
-        '{"finding":"low","finding":"ok","moves":[]}',
-        '{"finding":"low","moves":[[{},1,"grip"]]}',
-        '{"finding":"low","moves":[["A","stock","suction"]]}',
-        '{"finding":"low","moves":[["order","A","suction"]]}',
-        '{"finding":"low","moves":[["A","A","suction"]]}',
-        '{"finding":"low","moves":[["A","buffer","suction","extra"]]}',
+        ([{}, 1, "grip"], "invalid_move"),
+        (["A", "buffer", "suction", "extra"], "invalid_move"),
+        (["A", "stock", "suction"], "illegal_route"),
+        (["order", "A", "suction"], "illegal_route"),
+        (["A", "A", "suction"], "illegal_route"),
     ],
 )
-def test_reject_unsafe_decisions(case, code):
-    assert not verify(case, code)["ok"]
+def test_reject_invalid_first_transfer(case, move, reason):
+    result = verify_moves(case, "low", [move] * 5)
+    assert result == dict(ok=False, reason=reason, trace=[])
 
 
 def test_equal_new_lots_and_bad_fifo(case):

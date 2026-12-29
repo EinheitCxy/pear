@@ -73,7 +73,7 @@ $('expand').hidden=!document.fullscreenEnabled;
 $('expand').onclick=()=>document.documentElement.requestFullscreen();
 document.onfullscreenchange=()=>{$('expand').textContent=document.fullscreenElement?'退出全屏':'全屏';$('expand').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()};
 if(location.protocol!=='file:'){
- for(const [url,title] of [['programs.html','代码示范'],['decisions.html','教师决策'],['physical.html','物理回放']]){
+ for(const [url,title] of [['programs.html','代码示范'],['physical.html','物理回放']]){
   fetch(url,{method:'HEAD'}).then(res=>{if(res.ok){
    const a=document.createElement('a');a.href=url;a.textContent=title;
    a.style.cssText='color:#70e6b7;margin:0 10px';$('links').append(a)

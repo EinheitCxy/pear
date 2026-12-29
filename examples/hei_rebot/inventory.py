@@ -1,31 +1,22 @@
-"""Independent verification of JSON inventory decisions, without robot motion."""
+"""Independent verification of inventory transfers, without robot motion."""
 
-import json
 from collections import deque
 
 
-def _unique(pairs):
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("duplicate_key")
-    return result
-
-
-def _replenishment_moves(items, stock, free):
+def _replenishment_moves(items, stock):
     """Shortest front-insertion schedule for new lots with a shared staging stack."""
-    # Older display items already occupy the bottom of the buffer.
+    # Old units plus the incoming ones fit in the three-slot buffer by construction.
     pending = deque([(tuple(items[i]["lot"] for i in stock), (), (), 0)])
     while pending:
-        queue, stack, placed, count = pending.popleft()
+        queue, stack, front, count = pending.popleft()
         if not queue and not stack:
             return count
         if queue:
-            if not placed or queue[0] <= placed[0]:
-                pending.append((queue[1:], stack, queue[:1] + placed, count + 1))
-            if len(stack) < free:
-                pending.append((queue[1:], queue[:1] + stack, placed, count + 1))
-        if stack and (not placed or stack[0] <= placed[0]):
-            pending.append((queue, stack[1:], stack[:1] + placed, count + 1))
+            if not front or queue[0] <= front[0]:
+                pending.append((queue[1:], stack, queue[:1], count + 1))
+            pending.append((queue[1:], queue[:1] + stack, front, count + 1))
+        if stack and (not front or stack[0] <= front[0]):
+            pending.append((queue, stack[1:], stack[:1], count + 1))
     raise ValueError("unsortable_lots")
 
 
@@ -60,35 +51,25 @@ def _goal(case, slots, items):
     incoming = slots["stock"][:missing]
     if len(incoming) < missing or any(items[i]["sku"] != sku for i in incoming):
         return "unavailable", 0
-    new_moves = _replenishment_moves(items, incoming, 3 - len(row))
+    new_moves = _replenishment_moves(items, incoming)
     finding = "low" if row else "empty"
     count = 2 * len(row) + new_moves
     del slots["stock"][:missing]
-    row.extend(sorted(incoming, key=lambda i: items[i]["lot"]))
+    # The goal identifies the incoming units. FIFO is checked on the actual row.
+    row.extend(incoming)
     return finding, count
 
 
-def verify(case, code):
-    """Replay a front-to-front list of [source, destination, tool] transfers.
-
-    Slots are copied. The trace records the successfully applied prefix on rejection.
-    Solver inputs are trusted fixture data. Teacher output is strictly JSON.
-    """
+def verify_moves(case, reported, moves):
+    """Replay on copied slots. Keep the successfully applied prefix on rejection."""
     trace = []
     try:
-        if not isinstance(code, str):
-            raise ValueError("invalid_json")
-        answer = json.loads(code, object_pairs_hook=_unique)
-        if (
-            not isinstance(answer, dict)
-            or answer.keys() != {"finding", "moves"}
-            or not isinstance(answer["moves"], list)
-        ):
+        if not isinstance(moves, list):
             raise ValueError("invalid_schema")
         slots = {k: v.copy() for k, v in case["slots"].items()}
         items = case["items"]
         lane = case["lane"]
-        original = slots[lane].copy()
+        original = case["slots"][lane]
         uids = [i for row in slots.values() for i in row]
         if len(uids) != len(set(uids)) or slots["buffer"] or not 1 <= case["capacity"] <= 3:
             raise ValueError("invalid_initial_inventory")
@@ -96,11 +77,11 @@ def verify(case, code):
             raise ValueError("initial_overflow")
         goal = {k: v.copy() for k, v in slots.items()}
         finding, minimum = _goal(case, goal, items)
-        if answer["finding"] != finding:
+        if reported != finding:
             raise ValueError("wrong_finding")
-        if len(answer["moves"]) != minimum:
+        if len(moves) != minimum:
             raise ValueError("wrong_move_count")
-        for move in answer["moves"]:
+        for move in moves:
             if not isinstance(move, list) or len(move) != 3 or not all(isinstance(x, str) for x in move):
                 raise ValueError("invalid_move")
             src, dst, tool = move
@@ -134,8 +115,6 @@ def verify(case, code):
                 goal[lane] = row
         if slots != goal:
             raise ValueError("wrong_final_inventory")
-    except (json.JSONDecodeError, RecursionError):
-        return dict(ok=False, reason="invalid_json", trace=trace)
     except ValueError as exc:
         return dict(ok=False, reason=str(exc), trace=trace)
     return dict(ok=True, reason="accepted", trace=trace)

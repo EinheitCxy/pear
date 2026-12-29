@@ -1,22 +1,22 @@
 import json
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 pytest.importorskip("hei_robot_mujoco_physics_scene")
 
 
 def test_decision_replay_and_tool_choice():
-    from examples.hei_rebot.inventory import verify
+    from examples.hei_rebot.inventory import verify_moves
     from examples.hei_rebot.stock_teacher import scenario
 
     case, scene = scenario(14)
     assert scene["lane"] == ["lager", "spring"]
-    code = json.dumps(
-        dict(finding="misplaced", moves=[["B", "buffer", "suction"], ["B", "A", "grip"], ["buffer", "B", "suction"]])
-    )
-    assert verify(case, code)["ok"]
-    assert not verify(case, code.replace("grip", "suction"))["ok"]
+    moves = [["B", "buffer", "suction"], ["B", "A", "grip"], ["buffer", "B", "suction"]]
+    assert verify_moves(case, "misplaced", moves)["ok"]
+    moves[1][2] = "suction"
+    assert verify_moves(case, "misplaced", moves)["reason"] == "wrong_tool"
 
 
 def test_stop_before_model_call(tmp_path):
@@ -40,24 +40,50 @@ robo.place(target="A")
 for i in range(2):
     robo.pick(source="buffer", tool="grip")
     robo.place(target="A")
-robo.finish(finding="low")"""
+robo.finish(finding="low",visible_stock=3)"""
 
 
-def test_code_restock_replays_only_completed_pairs(tmp_path):
-    from examples.hei_rebot.stock_program import replay
-    from examples.hei_rebot.stock_teacher import scenario
+@pytest.fixture
+def run_stock():
+    from examples.hei_rebot.ari import CAMERAS, png
+    from examples.hei_rebot.stock_program import decide
+    from examples.hei_rebot.stock_teacher import SYSTEM, brief, scenario
 
-    case, _ = scenario(2)
+    case = scenario(2)[0]
+    frame = np.zeros((480, 640, 3), np.uint8)
+    blocks = [dict(type="text", text=brief(case))]
+    for camera in CAMERAS:
+        blocks.extend([dict(type="text", text=camera), dict(type="image", image=png(frame))])
+    body = dict(messages=[dict(role="system", content=SYSTEM), dict(role="user", content=blocks)], max_tokens=512)
+
+    def run(code, ledger=None):
+        cells = iter(['robo.get_inventory(sku="spring")', code])
+        return decide(case, body, lambda _: next(cells), ledger, turns=2, carton=frame)[0]
+
+    return run
+
+
+def test_code_restock_replays_only_completed_pairs(tmp_path, run_stock):
     ledger = tmp_path / "ledger.jsonl"
-    result = replay(case, RESTOCK, ledger)
+    result = run_stock(RESTOCK, ledger)
     assert result["ok"] and result["finding"] == "low"
     assert [t["item"] for t in result["trace"]] == ["A0", "A1", "stock0", "A1", "A0"]
     calls = [json.loads(line) for line in ledger.read_text().splitlines()]
-    assert [c["tool"] for c in calls] == ["pick", "place"] * 5 + ["finish"]
+    assert [c["tool"] for c in calls] == ["get_inventory"] + ["pick", "place"] * 5 + ["finish"]
     assert result["feedback"]["call_results"][0]["result"] == {"holding": True}
-    assert result == replay(case, RESTOCK)
-    assert replay(case, RESTOCK.replace("grip", "suction"))["reason"] == "wrong_tool"
-    assert replay(case, RESTOCK.replace('"low"', '"ok"'))["reason"] == "wrong_finding"
+    assert result == run_stock(RESTOCK)
+    assert run_stock(RESTOCK.replace("grip", "suction"))["reason"] == "wrong_tool"
+    assert run_stock(RESTOCK.replace('"low"', '"ok"'))["reason"] == "wrong_finding"
+
+
+def test_cannot_execute_without_observations():
+    from examples.hei_rebot.stock_program import StockProgram, decide
+    from examples.hei_rebot.stock_teacher import scenario
+
+    with pytest.raises(ValueError, match="observed case"):
+        decide(scenario(2)[0], None, lambda _: pytest.fail("policy invoked without an observation"))
+    with pytest.raises(ValueError, match="two-message"):
+        StockProgram(None)
 
 
 @pytest.mark.parametrize(
@@ -74,44 +100,17 @@ def test_code_restock_replays_only_completed_pairs(tmp_path):
         '{"finding":"low","moves":[]}',
     ],
 )
-def test_reject_invalid_inventory_program(code):
-    from examples.hei_rebot.stock_program import replay
-    from examples.hei_rebot.stock_teacher import scenario
-
-    assert not replay(scenario(2)[0], code)["ok"]
+def test_reject_invalid_inventory_program(code, run_stock):
+    assert not run_stock(code)["ok"]
 
 
-def test_program_export_replays_code_and_keeps_failures_out_of_sft(tmp_path):
+def test_archive_without_turns_cannot_be_exported(tmp_path):
     from examples.hei_rebot.stock_dataset import export
-    from examples.hei_rebot.stock_program import replay
-    from examples.hei_rebot.stock_teacher import SYSTEM, scenario
 
-    root = tmp_path / "cases"
-    for i in (2, 12):
-        case, _ = scenario(i)
-        folder = root / f"case-{i:04d}"
-        path = folder / "astra/0001"
-        path.mkdir(parents=True)
-        receipt = replay(case, RESTOCK, folder / "ledger.jsonl")
-        split = "train" if i == 2 else "validation"
-        result = dict(index=i, split=split, code=RESTOCK, **receipt)
-        meta = dict(model="gpt-6.3-astra", reasoning_effort="medium", returncode=0, elapsed_s=2, usage={})
-        for file, doc in [
-            (folder / "case.json", case),
-            (folder / "request.json", {"messages": [{"role": "system", "content": SYSTEM}]}),
-            (folder / "quota.json", {"usedPercent": 30}),
-            (folder / "result.json", result),
-            (path / "response.txt", {"code": RESTOCK}),
-            (path / "metadata.json", meta),
-        ]:
-            file.write_text(json.dumps(doc))
+    folder = tmp_path / "cases" / "case-0002"
+    folder.mkdir(parents=True)
+    (folder / "result.json").write_text(json.dumps(dict(index=2, code=RESTOCK, ok=True)))
     out = tmp_path / "sft"
-    summary = export(root, out)
-    assert summary["accepted"] == 1 and summary["attempts"] == 2
-    assert summary["findings"] == {"low": 1}
-    assert json.loads((out / "train.jsonl").read_text())["code"] == RESTOCK
-    assert (out / "validation.jsonl").read_text() == ""
-    assert (out / "programs/case-0002.py").read_text().strip() == RESTOCK
-    (path / "response.txt").write_text(json.dumps({"code": RESTOCK + "\n"}))
-    with pytest.raises(ValueError, match="Replay mismatch"):
-        export(root, tmp_path / "bad")
+    with pytest.raises(ValueError, match="turns"):
+        export(folder.parent, out)
+    assert not (out / "train.jsonl").read_text()
