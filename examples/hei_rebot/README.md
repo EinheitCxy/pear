@@ -1154,7 +1154,8 @@ uv run --no-project --with openpyxl python -m examples.hei_rebot.build_sku_packa
 
 Run from the workspace root with the HEI environment active and SAM 3.1
 running. Use PyMongo's BSON codec. The standalone `bson` distribution
-has a different API.
+has a different API. Classified restocks check the codec before creating the
+episode directory or starting decisions. This local check never contacts the service.
 
 ```bash
 uv pip install pymongo==4.20.3

@@ -156,19 +156,19 @@ def run(
             )
         ):
             raise ValueError("Expected recorded turns with code and wait_steps")
-    out.mkdir(parents=True, exist_ok=False)
     navigation = None
     try:
-        _write(out / "episode.json", sim.episode)
-        if script:
-            sim._start_script_memory(memory, develop)
-        else:
-            sim.start_decisions()
         privileged = script or replay_teacher
         segment = None
         if not privileged:
             classifier = SkuClassifier("beverage", port=sku_port) if sku_port is not None else None
             segment = ObjectClient(port=segment_port, classifier=classifier)
+        out.mkdir(parents=True, exist_ok=False)
+        _write(out / "episode.json", sim.episode)
+        if script:
+            sim._start_script_memory(memory, develop)
+        else:
+            sim.start_decisions()
         if sensor_survey is not None:
             from .navigation._mapped import sensor_navigation
 

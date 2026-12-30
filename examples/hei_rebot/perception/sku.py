@@ -92,14 +92,18 @@ class SkuClassifier:
         port = default_port if port is None else port
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Invalid local SKU port")
+        # Check the optional codec before the first model turn, even if SAM finds no boxes.
+        try:
+            from bson import BSON
+            from bson.errors import BSONError
+        except ImportError as exc:
+            raise ImportError("SKU classification needs PyMongo. Run uv pip install pymongo==4.20.3") from exc
+        self._codec, self._codec_error = BSON, BSONError
         self.endpoint = f"http://127.0.0.1:{port}/api"
 
     def __call__(self, frame, boxes):
         if not boxes:
             return []
-        from bson import BSON
-        from bson.errors import BSONError
-
         if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
             raise ValueError("Expected uint8 RGB for SKU classification")
         h, w = frame.shape[:2]
@@ -114,12 +118,12 @@ class SkuClassifier:
         buf = BytesIO()
         Image.fromarray(frame).save(buf, "PNG", compress_level=1)
         record = json.dumps(dict(classes={}, objects=objects))
-        data = BSON.encode(dict(images=[buf.getvalue()], skus=[record]))
+        data = self._codec.encode(dict(images=[buf.getvalue()], skus=[record]))
         request = Request(self.endpoint, data, {"Content-Type": "application/octet-stream"})
         try:
             with urlopen(request, timeout=15) as response:
-                payload = BSON(response.read()).decode()
-        except (OSError, HTTPException, BSONError) as exc:
+                payload = self._codec(response.read()).decode()
+        except (OSError, HTTPException, self._codec_error) as exc:
             raise ValueError(f"SKU inference failed: {exc}") from exc
         if str(payload.get("project_id")) != self.project:
             raise ValueError("Wrong SKU classifier project")

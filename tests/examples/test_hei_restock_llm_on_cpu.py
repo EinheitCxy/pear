@@ -280,6 +280,22 @@ def test_online_restock_requires_both_sensor_inputs_before_connecting(tmp_path, 
     assert not out.exists()
 
 
+def test_missing_classifier_codec_fails_before_online_episode(tmp_path, monkeypatch):
+    import sys
+    from unittest.mock import Mock
+
+    from examples.hei_rebot.restock import run
+
+    monkeypatch.setitem(sys.modules, "bson", None)
+    out = tmp_path / "no_codec"
+    sim = Mock(trajectory_history=None, episode={})
+    sim.start_decisions.side_effect = AssertionError("started episode before checking SKU codec")
+    with pytest.raises(ImportError, match="pymongo"):
+        run(sim, out, sensor_survey="survey", navigation_config="map")
+    sim.close.assert_called_once()
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("keyword", ["teacher_data", "teacher_sft"])
 def test_removed_teacher_controllers_cannot_open_online_sessions(tmp_path, keyword):
     from examples.hei_rebot.restock import run
