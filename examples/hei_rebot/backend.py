@@ -152,21 +152,18 @@ class StudentControls:
         if frame_id is None:
             if self.sensors is None:
                 return self.arm.propose_grasps(**args)
-            from .robot.grasps import augment_cad_grasps, propose_grasps
+            from .robot.grasps import propose_grasps
             from .robot.retail_cad import envelope
 
             # Use the planner's nominal motor model, never the episode's physics settings.
             measured = self.sensors.encoders_at(self.arm.ticks)
-            return augment_cad_grasps(
-                propose_grasps(**args, catalog=envelope),
-                request=args,
-                measured=measured,
-                world_from_camera=self.sensors.extrinsics(measured),
+            return propose_grasps(
+                **args, catalog=envelope, measured=measured, world_from_camera=self.sensors.extrinsics(measured)
             )
         from .robot.grasps import observed_grasps
 
         frame, meta, measured = self.grasp_observation(frame_id)
-        return meta | observed_grasps(frame, measured=measured, **args)
+        return meta | observed_grasps(frame, measured=measured, horizontal_only=self.order["sku"] == "Coke375", **args)
 
     def __getattr__(self, name):
         if name in MOTION and name != "finish":

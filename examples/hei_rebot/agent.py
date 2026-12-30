@@ -31,6 +31,7 @@ class Agent:
             grasps="propose_grasps" in self.cells.tools,
             navigation="navigate" in self.cells.tools,
             sensor_map=student.sensors is not None,
+            sku=student.order["sku"],
         )
         self.decisions.order_score = OrderScore(sim, student.plan["side"])
 

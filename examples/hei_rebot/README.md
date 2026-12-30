@@ -186,6 +186,17 @@ See the [text-first demo](http://127.0.0.1:5191/hei-loaded/sft-demo.html),
 [student actions on held-out observations](http://127.0.0.1:5191/hei-loaded/sft-demo.html#decisions)
 and [paired wrist views](http://127.0.0.1:5191/hei-loaded/wrist.html).
 
+For Coke375, the sensor-order importer checks the entire trace before it
+exports a label. Every proposal must enter from the side at constant height.
+Every completed close, including a regrasp or handover, must have a measured
+horizontal approach axis. The angular tolerance corresponds to 2 mm of
+vertical drift over the 70 mm entry. At least one close must show positive
+nominal jaw clearance. The independent final placement check still determines
+success. A close with missing orientation stays in the archive for review.
+These checks apply to training admission only. The
+[12-order comparison](http://127.0.0.1:5191/hei-loaded/feedback.html#side12)
+uses independent episodes for evaluation, with no training or deployment.
+
 The December 28 collection contains three left-zone and three right-zone
 orders after deduplication. It retains 198 of 202 teacher responses. Nine
 need the separate 16,384-token offline setting to preserve the 512-token
@@ -226,10 +237,10 @@ The frozen, left-only, mixed 98-step and mixed 198-step models scored
 all follow a crossing. The left-zone turn 64 observation itself still
 contains intersecting parts. Use these cases for decision diagnosis only.
 
-The [horizontal grasp simulations](http://127.0.0.1:5191/hei-loaded/horizontal.html)
-are controlled branches with separate physical scoring. The cap experiment
-uses the axial center from the top CAD proposal and the approach and offset
-from the horizontal proposal. This combination is experimental. Keep all
+The earlier [horizontal grasp simulations](http://127.0.0.1:5191/hei-loaded/horizontal.html)
+were controlled branches with separate physical scoring. The first cap
+experiment combined two proposals. Current Coke375 orders compute a complete
+horizontal pose from a single CAD band or fitted RGB-D surface. Keep all
 scripted trajectories, solved contacts and scoring fields out of teacher
 labels, policy inputs and online memory.
 
@@ -763,12 +774,21 @@ call leaves that comparison unresolved. `closing_axis` is the map direction
 across the fingers.
 A solution says nothing about a collision with the other arm or a shelf.
 
-For explicit `approach="side"`, horizontal candidates stay first. Within
-`top_k`, downward approaches of 25° and 30° may follow at the same mid-body
-contact. They must pass the profile, opening, clearance and sequential IK
-checks for at least one arm at the current measured configuration. The
-model supplies the horizontal yaw. A missing arm means the solver found no
-solution from those readings. Ask again after changing the stance.
+**Coke375 orders use horizontal side grasps throughout.** This applies to both
+teachers and students, including handovers and picking up a dropped bottle.
+Omitting `approach`, choosing `auto` or requesting `side` gives horizontal
+entries only. Explicit `top` is an invalid proposal request for this SKU.
+The CAD planner evaluates the straight mid-body and cap-wall bands independently.
+Omit `yaw_rad` for headings derived from the measured front camera and arm mounts.
+Passing zero explicitly fixes the approach along map −Y. The pre-grasp and
+closing TCP are 70 mm apart at the same height. RGB-D fits use a horizontal
+direction across the observed cylinder. An empty IK list means the solver
+found no solution for that posture. Recheck after adjusting the stance.
+The policy writes each command and can still make mistakes.
+
+Other SKUs retain their existing approach options. For their explicit
+`side` requests, 25° and 30° entries may follow a horizontal candidate if
+they pass the profile, clearance and sequential IK checks.
 Use `tilt_rad` and `tcp_offset_m` to identify the angle and the distance
 along the approach axis from the TCP to the contact centre. Use the returned
 `pre_xyz`, `xyz` and `quaternion_xyzw` together. The model decides whether
@@ -809,7 +829,7 @@ for the approach and closing TCP in sequence, using the saved motor reading.
 Each candidate includes its arm. The response records the exposure, unsigned
 world `axis_xyz` and body-wall `fit_residual_mm` when a fit succeeds.
 The residual measures surface fit. It cannot predict grasp success.
-For an axial insertion, the fitted end must have a resolved face or visible
+For other orders that offer axial insertion, the fitted end must have a resolved face or visible
 depth beyond the rim. The check projects wall samples just past the rim
 into the full depth frame, including pixels outside the crop. Missing depth
 and a crop cutting through a continuing wall cannot establish the end of the
@@ -842,7 +862,7 @@ Example for a reachable, upright item with an estimated `bottom` and an open
 left hand. The example selects index 0 after a nonempty CAD result.
 
 ```python
-result = robo.propose_grasps(sku="Coke375", bottom_xyz=bottom, approach="top")
+result = robo.propose_grasps(sku="Coke375", bottom_xyz=bottom, approach="side")
 if result["count"] > 0:
     g = result["candidates"][0]
     robo.move_pose(arm="left", xyz=g["pre_xyz"], quaternion_xyzw=g["quaternion_xyzw"])
@@ -862,9 +882,9 @@ be at equal height on opposite sides, with their connecting line passing
 through the bottle axis. A rim, a sloping shoulder or an off-centre pinch
 can create torque or squeeze the bottle out. Friction must still support the weight.
 Use `pre_xyz` for approach and `xyz` for the closing TCP pose in `move_pose`.
-`width_m` is the expected diameter across the contact band. With yaw_rad=0, top points down and
-side points toward −Y. Yaw rotates about world Z. The default auto mode
-ranks both approaches and prefers lateral access in a tie. top_k is 1–3.
+`width_m` is the expected diameter across the contact band. Yaw rotates
+about world Z. For SKUs with both approaches, auto prefers lateral access
+in a tie. `top_k` is the number of candidates requested, from 1 to 3.
 Optional obstacles are up to 32 world boxes [xmin,ymin,zmin,xmax,ymax,zmax]
 excluding the target. An expanded open-jaw box sweeps the straight approach.
 Missing boxes leave clutter unchecked. Actual joint interpolation, IK, wrist
@@ -1417,13 +1437,14 @@ views only. A new crop or depth sample can still supply new information.
 A single successful front `find_object` for the order SKU can show the
 horizontal distance from each possible carton fit to both arm mounts, in mm.
 The inputs are the estimated bottle axis and the current `sensors.arm_fk`.
-The 543 mm span is a nominal upper bound for a vertical top grasp. It cannot
-confirm reachability, SKU or support. A single front `show` immediately after
+For Coke375, the nominal upper bound is 739 mm to the TCP, or 772 mm
+to the estimated bottle axis including the 32.5 mm offset and rounding up.
+These bounds cannot confirm reachability, SKU or support. A front `show` immediately after
 the search can also show distances for candidate pixels inside that crop and
 its native pixel dimensions. The capture tick must still match the current
 motor tick. A later crop, a wrist crop, a missing mount estimate or a recorded
 closure omits the distance note. The model chooses any subsequent command.
-For a recent front carton estimate outside both vertical reach bounds, the
+For a recent front carton estimate outside both applicable reach bounds, the
 observation can give signed XY offsets to the two mounts in the map frame.
 They refer to a past fit and expire after six turns. The chassis and lift
 change the view differently. When the lift's encoder and target are both
@@ -1565,8 +1586,9 @@ before interpreting the outcome. A failed motion assigned to a variable replaces
 its previous value with the failure receipt before the cell stops. The recent
 history includes any executed steps on that failure.
 
-A closing command records `close_sample` with its exact tick, gap in mm
-and nominal pad position in the map. A later lift in the same cell contributes
+A closing command records `close_sample` with its exact tick, gap in mm,
+pad position and `approach_axis` from encoder FK in the map. The last two
+fields are null when localization is unavailable. A later lift in the same cell contributes
 to `since_close_mm`. Reasserting closure keeps the first sample until a
 measured reopening. If a short open takes effect during reclosure, the
 direct encoder gap at closure takes precedence over rounded motion deltas.
@@ -1576,7 +1598,7 @@ Neither this signal nor a `moved` receipt establishes object contact.
 When a lift target reaches the driver limit, residual encoder error alone does
 not imply another increment of available travel.
 After turning, forward motion of `d` metres uses `d * forward_xy` in the world frame
-when a calibrated horizontal direction is available. For a vertical top grasp on
+when a calibrated horizontal direction is available. In the offline vertical reference on
 level ground the HEI link lengths bound the horizontal distance from `mount_xyz`
 to at most 0.543 m. For a downward tool the terminal roll axis is nearly
 vertical. Joint 5 cannot increase the vertical projection of the preceding
@@ -2130,7 +2152,7 @@ The importer shares meshes and textures by SKU, shifts geometry and inertia toge
 and keeps the package's estimated mass, contact settings and 32 hulls per bottle. The HEI solver still runs at 2 ms.
 After recalibration restart the process to refresh cached geometry.
 
-Use catalog IDs verbatim with `robo.propose_grasps(sku="Coke375", bottom_xyz=bottom, approach="top")`.
+Use catalog IDs verbatim with `robo.propose_grasps(sku="Coke375", bottom_xyz=bottom, approach="side")`.
 Supply a world-frame bottom estimate and visible obstacles. The scorer approximates the hulls with a rotational
 envelope sampled at 1 mm and rounded outward to 0.5 mm. Local slopes and noncircular sections can differ.
 Only simulation uses the full collision meshes. The separate reach probe uses known XY and a sparse fixture

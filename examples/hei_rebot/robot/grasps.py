@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 from functools import lru_cache
-from math import cos, pi, sin, sqrt
+from math import atan2, cos, pi, sin, sqrt
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -52,7 +52,7 @@ def _tilted_side(product, radius, angle):
 
 
 @lru_cache(maxsize=128)
-def candidates(product, approach, pad_limit_n=NOMINAL_FORCE, *, tilt_rad=0.0):
+def candidates(product, approach, pad_limit_n=NOMINAL_FORCE, *, tilt_rad=0.0, cap_side=False):
     """Test the outermost contacts across the pad, including edges of profile segments."""
     z, r = np.asarray(product.profile).T * np.array([[product.height], [product.radius]])
     # Deterministic stress tests for ranking only. The contact solver uses a single value.
@@ -64,6 +64,7 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE, *, tilt_rad=0.0):
         if ra != rb:
             continue
         for mode in ("top", "side") if approach == "auto" else (approach,):
+            cap = False
             if mode == "top":
                 # A cap and its narrow tamper ring can share a closing diameter. The
                 # lower accepted seat already clears the whole cap. Keep that reach
@@ -93,6 +94,11 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE, *, tilt_rad=0.0):
                 if offset >= TIP - 0.002 or height < bottom + 0.002:
                     continue
                 radius = ra
+                # A short cap wall can support centred side contacts even if the
+                # pad overhangs it. Check the whole pad against wider rings below.
+                cap = cap_side and a > product.height - 0.020 and b - a >= 0.006
+                if cap:
+                    below = above = 0.0197 - 0.315 * offset
             passed = 0
             nominal = False
             for dz in ERRORS:
@@ -102,11 +108,14 @@ def candidates(product, approach, pad_limit_n=NOMINAL_FORCE, *, tilt_rad=0.0):
                         continue
                 else:
                     lo, hi = height + dz - below, height + dz + above
-                    if lo < a or hi > b or (tilt_rad and height + dz < bottom):
+                    if cap:
+                        if not a < height + dz < b:
+                            continue
+                    elif lo < a or hi > b or (tilt_rad and height + dz < bottom):
                         continue
                 knots = np.r_[lo, z[(z > lo) & (z < hi)], hi]
                 widest = float(np.interp(knots, z, r).max())
-                if mode == "top" and widest > radius + 1e-9:
+                if (mode == "top" or cap) and widest > radius + 1e-9:
                     continue
                 if mode == "side":
                     # A wider shoulder or flange can block the open fingers on entry.
@@ -189,52 +198,103 @@ def _cad_pose(g, base, yaw, boxes, tilt=0.0):
     )
 
 
-def propose_grasps(
-    sku, bottom_xyz, approach="auto", yaw_rad=0.0, top_k=3, obstacles=(), *, pad_limit_n=NOMINAL_FORCE, catalog=_product
-):
-    """Return TCP poses and intended contact centres for an upright package.
+def _headings(base, measured, world_from_camera):
+    """Aim from the measured mounts and sample around the camera line."""
+    from .arm_fk import arm_fk
 
-    contact_xyz lies on the bottle axis midway up the reachable parallel band.
-    Aim the pads at opposite sides at this height. Only xyz is the closing TCP pose.
-    """
+    hands = arm_fk(dict(measured=measured, target=measured), world_from_camera)
+    origins = [world_from_camera[:3, 3], *(h["mount_xyz"] for h in hands.values())]
+    headings = [atan2(base[0] - p[0], p[1] - base[1]) for p in origins]
+    headings.extend(headings[0] + step * pi / 6 for step in (-1, 1, -2, 2, -3, 3))
+    return headings
+
+
+def propose_grasps(
+    sku,
+    bottom_xyz,
+    approach="auto",
+    yaw_rad=None,
+    top_k=3,
+    obstacles=(),
+    *,
+    pad_limit_n=NOMINAL_FORCE,
+    catalog=_product,
+    measured=None,
+    world_from_camera=None,
+):
+    """Return complete TCP poses and intended contact centres for an upright package."""
     product = catalog(sku)
     boxes = np.asarray(obstacles, dtype=float)
     if len(boxes) and np.any(boxes[:, :3] >= boxes[:, 3:]):
         raise ValueError("Obstacle minima must precede maxima")
     base = np.asarray(bottom_xyz, dtype=float)
-    yaw = Rotation.from_rotvec([0.0, 0.0, yaw_rad])
-    result = []
-    for g in candidates(product, approach, pad_limit_n):
-        pose = _cad_pose(g, base, yaw, boxes)
-        if pose is None:
-            continue
-        result.append(pose)
-        if len(result) == top_k:
-            break
-    return dict(status="completed", count=len(result), candidates=result)
+    horizontal = sku == "Coke375"
+    if horizontal and approach == "top":
+        raise ValueError("Coke375 uses horizontal grasps. Request approach='side' or omit approach.")
+    headings = [yaw_rad if yaw_rad is not None else 0.0]
+    if horizontal and yaw_rad is None and measured is not None:
+        headings = _headings(base, measured, world_from_camera)
+    bands = candidates(product, "side" if horizontal else approach, pad_limit_n, cap_side=horizontal)
+    options = []
+    for angle in headings:
+        yaw = Rotation.from_rotvec([0.0, 0.0, angle])
+        for g in bands:
+            pose = _cad_pose(g, base, yaw, boxes)
+            if pose is not None:
+                options.append(pose)
+    if measured is None:
+        selected = options[:top_k]
+    elif horizontal:
+        # Prefer a reachable entry, then show different heights before repeating a band.
+        options = [_annotate(g, measured, world_from_camera) for g in options]
+        selected = []
+        while options and len(selected) < top_k:
+            seen = [g["contact_xyz"] for g in selected]
+            choice = min(options, key=lambda g: (not g.get("nominal_ik_arms"), g["contact_xyz"] in seen))
+            selected.append(choice)
+            options.remove(choice)
+    else:
+        request = dict(
+            sku=sku, bottom_xyz=bottom_xyz, approach=approach, yaw_rad=headings[0], top_k=top_k, obstacles=obstacles
+        )
+        original = dict(status="completed", count=min(len(options), top_k), candidates=options[:top_k])
+        return augment_cad_grasps(
+            original,
+            request=request,
+            measured=measured,
+            world_from_camera=world_from_camera,
+            pad_limit_n=pad_limit_n,
+            product=product,
+        )
+    return dict(status="completed", count=len(selected), candidates=selected)
 
 
-def augment_cad_grasps(result, *, request, measured, world_from_camera, pad_limit_n=NOMINAL_FORCE):
-    """Annotate live CAD results with nominal two-stage IK. Never issue an action."""
+def _annotate(g, measured, world_from_camera, tilt=0.0):
     from .arm_fk import reachable
 
-    def annotate(g, tilt=0.0):
-        rot = Rotation.from_quat(g["quaternion_xyzw"])
-        arms = [
-            side
-            for side in ("left", "right")
-            if reachable(side, measured, world_from_camera, g["pre_xyz"], g["xyz"], rot)
-        ]
-        item = dict(g, nominal_ik_arms=arms, closing_axis=rot.apply([1, 0, 0]).tolist())
-        if g["approach"] == "side":
-            offset = np.linalg.norm(np.subtract(g["contact_xyz"], g["xyz"]))
-            item.update(tilt_rad=tilt, tcp_offset_m=round(float(offset), 9))
-        return item
+    rot = Rotation.from_quat(g["quaternion_xyzw"])
+    arms = [
+        side for side in ("left", "right") if reachable(side, measured, world_from_camera, g["pre_xyz"], g["xyz"], rot)
+    ]
+    item = dict(g, nominal_ik_arms=arms, closing_axis=rot.apply([1, 0, 0]).tolist())
+    if g["approach"] == "side":
+        offset = np.linalg.norm(np.subtract(g["contact_xyz"], g["xyz"]))
+        item.update(tilt_rad=tilt, tcp_offset_m=round(float(offset), 9))
+    return item
 
-    options = [annotate(g) for g in result["candidates"]]
+
+def augment_cad_grasps(result, *, request, measured, world_from_camera, pad_limit_n=NOMINAL_FORCE, product=None):
+    """Annotate live CAD results with nominal two-stage IK. Never issue an action."""
+    options = [_annotate(g, measured, world_from_camera) for g in result["candidates"]]
     limit = request.get("top_k", 3)
-    if request.get("approach") == "side" and len(options) < limit and (options or len(request.get("obstacles", ()))):
-        product = retail_cad.envelope(request["sku"])
+    if (
+        request["sku"] != "Coke375"
+        and request.get("approach") == "side"
+        and len(options) < limit
+        and (options or len(request.get("obstacles", ())))
+    ):
+        if product is None:
+            product = _product(request["sku"])
         base = np.asarray(request["bottom_xyz"], dtype=float)
         yaw = Rotation.from_rotvec([0, 0, request.get("yaw_rad", 0.0)])
         boxes = np.asarray(request.get("obstacles", ()), dtype=float)
@@ -252,7 +312,7 @@ def augment_cad_grasps(result, *, request, measured, world_from_camera, pad_limi
                 pose = _cad_pose(g, base, yaw, boxes, tilt)
                 if pose is None or pose["contact_xyz"] != contact:
                     continue
-                item = annotate(pose, tilt)
+                item = _annotate(pose, measured, world_from_camera, tilt)
                 if item["nominal_ik_arms"]:
                     options.append(item)
                     break
@@ -282,8 +342,28 @@ def _approaches(axis, camera_to_center):
         yield mat
 
 
-def _insertions(band, camera):
-    if band.end is not None:
+def _horizontal_approaches(axis, camera_to_center):
+    # The approach must be horizontal AND perpendicular to the fitted bottle.
+    # A near-vertical fit has an unstable azimuth. Sample around gravity there.
+    radial = np.cross(axis, [0, 0, 1])
+    length = np.linalg.norm(radial)
+    if length < 0.02:
+        angle = atan2(camera_to_center[1], camera_to_center[0])
+        angles = angle + np.array([0, 1, -1, 2, -2, 3, -3]) * (pi / 6)
+        directions = [[cos(t), sin(t), 0.0] for t in angles]
+    else:
+        radial /= length
+        directions = sorted([radial, -radial], key=lambda z: -z @ camera_to_center)
+    for z in directions:
+        if z @ camera_to_center < -1e-6:
+            continue
+        x = np.cross(axis, z)
+        x /= np.linalg.norm(x)
+        yield np.column_stack((x, np.cross(z, x), z))
+
+
+def _insertions(band, camera, *, horizontal_only=False):
+    if band.end is not None and not horizontal_only:
         along, r = band.end
         z = -band.axis
         x = np.cross(z, [0, 0, 1])
@@ -295,11 +375,12 @@ def _insertions(band, camera):
             mat = np.column_stack((direction, np.cross(z, direction), z))
             yield "top", mat, along * band.axis, r, TIP - 0.012
     offset = max(band.radius + 0.005, TIP - band.radius + 0.005)
-    for mat in _approaches(band.axis, band.center - camera[:3, 3]):
+    directions = _horizontal_approaches if horizontal_only else _approaches
+    for mat in directions(band.axis, band.center - camera[:3, 3]):
         yield "side", mat, np.zeros(3), band.radius, offset
 
 
-def observed_grasps(frame, box_xyxy, measured, arm=None, top_k=3):
+def observed_grasps(frame, box_xyxy, measured, arm=None, top_k=3, *, horizontal_only=False):
     """Read-only RGB-D proposals. No assumption about the SKU, mass or friction."""
     from ..perception.grasp import fit_band
     from .arm_fk import reachable
@@ -320,7 +401,7 @@ def observed_grasps(frame, box_xyxy, measured, arm=None, top_k=3):
     camera = frame.world_from_camera
     fits = False
     clear = False
-    for approach, mat, shift, radius, offset in _insertions(band, camera):
+    for approach, mat, shift, radius, offset in _insertions(band, camera, horizontal_only=horizontal_only):
         if 2 * radius + 0.004 >= OPEN:
             continue
         fits = True

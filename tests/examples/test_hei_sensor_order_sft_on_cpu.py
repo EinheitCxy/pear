@@ -12,7 +12,8 @@ from examples.hei_rebot.training.sensor_orders import compare_observation, teach
 BOTTLE = "hei_object_stock_Coke375_1"
 
 
-def accepted():
+def accepted(sku="Coke375"):
+    bottle = f"hei_object_stock_{sku}_1"
     checks = dict.fromkeys(CHECKS, True)
     score = dict(
         success=True,
@@ -20,8 +21,8 @@ def accepted():
         neighbors=dict(status="clean", events=[]),
         samples=WINDOW,
         checks=checks,
-        matched_object=BOTTLE,
-        supported_objects=[BOTTLE],
+        matched_object=bottle,
+        supported_objects=[bottle],
         max_quantity=1,
         peak_speed_m_s=0.002,
         peak_spin_rad_s=0.02,
@@ -37,9 +38,9 @@ def accepted():
         steps=400,
         elapsed_s=0.8,
         ledger_steps=400,
-        episode=dict(seed=4, sku="Coke375"),
-        order=work_order("Coke375"),
-        planogram=planogram("Coke375", 4),
+        episode=dict(seed=4, sku=sku),
+        order=work_order(sku),
+        planogram=planogram(sku, 4),
         order_score=score,
         checks=checks,
         reason=None,
@@ -56,7 +57,7 @@ def accepted():
     rows = [
         dict(
             tick=tick,
-            supported_objects=[BOTTLE],
+            supported_objects=[bottle],
             released=True,
             upright=0.999,
             in_region=True,
@@ -528,6 +529,46 @@ def test_terminal_label_does_not_teach_unexecuted_statements(tmp_path, prefix):
         f"i = 2\nfor i in range(3):\n    if i == 2:\n        {done}\n    {action}",
     ):
         assert labels(conditional) == {1: conditional}
+
+
+def test_horizontal_order_checks_each_close_including_recovery_and_handoff():
+    from examples.hei_rebot.training.sensor_orders import _check_horizontal_order
+
+    pose = dict(
+        approach="side",
+        xyz=[0, 0.03, 0.2],
+        pre_xyz=[0, 0.1, 0.2],
+        contact_xyz=[0, 0, 0.2],
+        quaternion_xyzw=[2**-0.5, 0, 0, 2**-0.5],
+    )
+    query = dict(tool="propose_grasps", arguments=dict(sku="Coke375"), result=dict(candidates=[pose]))
+    close = dict(
+        tool="set_gripper",
+        arguments=dict(arm="left", gripper=1),
+        result=dict(status="moved", close_sample=dict(gap_mm=30.1, approach_axis=[0, -1, 0])),
+    )
+
+    def verify(*calls):
+        _check_horizontal_order([dict(feedback=dict(call_results=[call])) for call in calls])
+
+    verify(query, close)
+    for tool in ("set_gripper", "move_pose", "move_delta"):
+        for axis in (None, [0, 0, -1], [0, -0.8660254, -0.5], [0, 0, 0]):
+            retry = dict(
+                close,
+                tool=tool,
+                arguments=dict(arm="right", gripper=1),
+                result=dict(status="moved", close_sample=dict(gap_mm=30.2, approach_axis=axis)),
+            )
+            with pytest.raises(ValueError, match="horizontal"):
+                verify(query, close, retry)
+    for change in (dict(approach="top"), dict(quaternion_xyzw=[1, 0, 0, 0]), dict(pre_xyz=[0, 0.03, 0.27])):
+        with pytest.raises(ValueError, match="horizontal"):
+            verify(dict(query, result=dict(candidates=[pose | change])), close)
+    with pytest.raises(ValueError, match="horizontal"):
+        verify(query)
+    with pytest.raises(ValueError, match="horizontal"):
+        verify(close)
 
 
 def test_live_cad_receipts_require_the_recorded_orientation_and_contact_geometry(tmp_path):
@@ -1196,7 +1237,9 @@ def test_sensor_replay_admits_only_teacher_with_three_ordered_cameras(tmp_path, 
         path.write_text(json.dumps(data))
 
     source, replay = tmp_path / "source", tmp_path / "replay"
-    report, rows = accepted()
+    # This synthetic camera/clock fixture has no grasp at all.
+    report, rows = accepted("REN2304-00381")
+    baseline = deepcopy(report)
     report.update(
         cells=2, source="student" if prefix else None, prefix_cells=prefix, inference_physics=True, wait_steps=400
     )
@@ -1281,7 +1324,7 @@ def test_sensor_replay_admits_only_teacher_with_three_ordered_cameras(tmp_path, 
                 dict(type="image", image="data:image/png;base64," + base64.b64encode(png.getvalue()).decode()),
             ]
         )
-    system = student_prompt(grasps=True, navigation=True, sensor_map=True)
+    system = student_prompt(grasps=True, navigation=True, sensor_map=True, sku=report["order"]["sku"])
 
     def request(items):
         return dict(max_tokens=512, messages=[dict(role="system", content=system), dict(role="user", content=items)])
@@ -1317,12 +1360,12 @@ def test_sensor_replay_admits_only_teacher_with_three_ordered_cameras(tmp_path, 
     expected = [dict(turn=2, body=final_request, code=code)]
     if not prefix:
         expected.insert(0, dict(turn=1, body=request(blocks), code=first))
-    write(replay / "report.json", dict(accepted()[0], cells=2, inference_physics=False, wait_steps=0))
+    write(replay / "report.json", dict(baseline, cells=2, inference_physics=False, wait_steps=0))
     write(replay / "ledger.json", [])
     with pytest.raises(ValueError, match="clock"):
         verified_sensor_order(source, replay)
     replay_report = dict(
-        accepted()[0], controller="saved_cells", model=None, cells=2, inference_physics=False, wait_steps=400
+        baseline, controller="saved_cells", model=None, cells=2, inference_physics=False, wait_steps=400
     )
     write(replay / "report.json", replay_report)
     replayed[0]["wait_steps"] = 400
@@ -1344,7 +1387,7 @@ def test_sensor_replay_admits_only_teacher_with_three_ordered_cameras(tmp_path, 
     write(replay / "report.json", dict(replay_report, wait_steps=0))
     with pytest.raises(ValueError, match="clock"):
         verified_sensor_order(source, replay)
-    write(replay / "report.json", dict(accepted()[0], cells=2, wait_steps=400))
+    write(replay / "report.json", dict(baseline, cells=2, wait_steps=400))
     assert verified_sensor_order(source, replay) == expected
     write(replay / "turns.json", [dict(replayed[0], wait_steps=399), dict(replayed[1], wait_steps=1)])
     write(wait_log, [wait_record(0, 399), wait_record(399, 1)])
@@ -1457,7 +1500,8 @@ def test_sensor_replay_admits_only_teacher_with_three_ordered_cameras(tmp_path, 
     else:
         with pytest.raises(ValueError, match="Duplicate"):
             sensor_orders.verified_full_orders(pairs)
-        separate = dict(report, episode=dict(report["episode"], seed=17), planogram=planogram("Coke375", 17))
+        sku = report["order"]["sku"]
+        separate = dict(report, episode=dict(report["episode"], seed=17), planogram=planogram(sku, 17))
         for folder in (other, other_replay):
             archived = json.loads((folder / "report.json").read_text())
             write(folder / "report.json", dict(archived, episode=separate["episode"], planogram=separate["planogram"]))
@@ -1469,7 +1513,7 @@ def test_sensor_replay_admits_only_teacher_with_three_ordered_cameras(tmp_path, 
         # Even two matching archives may be bound to the wrong shelf half.
         for folder in (other, other_replay):
             archived = json.loads((folder / "report.json").read_text())
-            archived.update(episode=dict(report["episode"], seed=7), planogram=planogram("Coke375", 7))
+            archived.update(episode=dict(report["episode"], seed=7), planogram=planogram(sku, 7))
             write(folder / "report.json", archived)
         with pytest.raises(ValueError, match="planogram"):
             verified_sensor_order(other, other_replay)

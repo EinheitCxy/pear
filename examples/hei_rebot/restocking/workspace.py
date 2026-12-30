@@ -6,10 +6,21 @@ from ..robot.arm_fk import PAD_SPAN_MM, VERTICAL_GRASP_SPAN_MM
 from ..robot.stl import nominal_clearance_mm
 
 
+def grasp_span(sku):
+    """Upper bound from a mount to an upright CAD contact, not a reachability test."""
+    if sku == "Coke375":
+        from ..robot.retail_cad import envelope
+
+        offset_mm = math.ceil(1000 * (envelope(sku).radius + 0.003))
+        return PAD_SPAN_MM + offset_mm, "horizontal side grasp including the pad-to-axis offset"
+    return VERTICAL_GRASP_SPAN_MM, "vertical top grasp"
+
+
 def carton_span(exploration, hands, sku):
     """Express a recent low fit in the same axes as move_base. Never pick a bottle."""
     if not hands:
         return ""
+    span, description = grasp_span(sku)
     lines = []
     for item in exploration["findings"]:
         if (
@@ -27,7 +38,7 @@ def carton_span(exploration, hands, sku):
             mount = hands[arm]["mount_xyz"][:2]
             delta = [round((x - y) * 1000) for x, y in zip(xy, mount, strict=True)]
             distance = round(1000 * math.dist(xy, mount))
-            outside &= distance > VERTICAL_GRASP_SPAN_MM
+            outside &= distance > span
             offsets.append(f"{arm} {delta}, distance {distance} mm.")
         if outside:
             lines.append(
@@ -37,7 +48,7 @@ def carton_span(exploration, hands, sku):
     if not lines:
         return ""
     lines.append(
-        f"The nominal horizontal limit for a top grasp is {VERTICAL_GRASP_SPAN_MM} mm. "
+        f"The nominal horizontal limit for a {description} is {span} mm. "
         "Refresh the target after motion. The larger absolute component tells you which map axis "
         "contributes more to the distance. Which measured change would reduce it? Leave room for the base."
     )

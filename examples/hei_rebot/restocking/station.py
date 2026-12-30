@@ -5,7 +5,7 @@ import json
 import random
 import secrets
 from copy import copy
-from functools import partial
+from functools import cached_property, partial
 
 import numpy as np
 
@@ -13,7 +13,7 @@ from ..evaluation.contacts import PadGaps
 from ..perception.spatial import capture_sim_rgbd
 from ..restock_memory import RestockMemory
 from ..robot import driver
-from ..robot.grasps import propose_grasps
+from ..robot.grasps import candidates
 from ..robot.gripper import DEFAULT_DRIVE
 from ..scenes import retail_mjcf
 from ..scenes.retail import build
@@ -134,12 +134,6 @@ class RestockStation(CartonPhysics):
         self.source_index = stock.index(self.obj)
         self.slot_z = self.shelf_top + catalog[sku] / 2
         self.lower_m = LIFT["lower"]
-        # The tip-to-bottom offset follows the SKU profile. The same grasp is
-        # carried through transfer, so lift travel between supports is unchanged.
-        options = propose_grasps(
-            sku, [0, 0, self.stock_top], approach="top", top_k=1, pad_limit_n=drive.pad_force(drive.current_limit)
-        )["candidates"]
-        self.approach_z = options[0]["xyz"][2] + LIFT["ready"] - LIFT["descend"] if options else None
         self.log.obj = self.obj
         self.initial = self.data.xpos[self.obj].copy()
         self.neighbors = [i for i in self.objects if i != self.obj]
@@ -181,6 +175,16 @@ class RestockStation(CartonPhysics):
             if "mitsuba" in self.features:
                 settings.update(spp=optical_spp, backend=optical_backend)
             self.episode["simulation"] = settings
+
+    @cached_property
+    def approach_z(self):
+        """Only the historical offline DOWN script needs a vertical reference."""
+        from ..robot.retail_cad import envelope
+
+        options = candidates(envelope(self.sku), "top", self.drive.pad_force(self.drive.current_limit))
+        if not options:
+            return None
+        return self.stock_top + options[0].tcp_offset + LIFT["ready"] - LIFT["descend"]
 
     def _start_script_memory(self, path, develop):
         """Only the offline script uses designated-object corrections."""

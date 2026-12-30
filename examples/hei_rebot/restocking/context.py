@@ -8,11 +8,10 @@ from textwrap import shorten
 
 from ..ari.schemas import MOBILE, MOTION, NAVIGATION
 from ..perception.camera import repeated_rgb
-from ..robot.arm_fk import VERTICAL_GRASP_SPAN_MM
 from ..robot.driver import lift_max_height_mm, lift_min_height_mm, lift_position_tolerance_mm
 from ..robot.stl import JAW_ZERO_OVERLAP_MM, nominal_clearance_mm
 from .odometry import gripper_gap_mm
-from .workspace import carton_span, shelf_span
+from .workspace import carton_span, grasp_span, shelf_span
 
 _MOVES = (MOBILE.keys() | MOTION.keys() | NAVIGATION.keys()) - {"finish"}
 
@@ -122,6 +121,7 @@ def _candidate_range(payload, history):
         return None
 
     lines = []
+    span, description = grasp_span(result["query"])
     references = {} if crop else _saved_references(history[-1], "find_object", "objects")
     for obj in result["objects"]:
         bottom = obj["bottom_xyz"]
@@ -135,11 +135,11 @@ def _candidate_range(payload, history):
             f"Estimated bottle axis at front pixel [{u}, {v}]: horizontal distance to arm mounts, "
             f"left {distances[0]} mm and right {distances[1]} mm. This fit cannot confirm the SKU."
         )
-        if min(distances) > VERTICAL_GRASP_SPAN_MM:
+        if min(distances) > span:
             lines.append(
-                "Both horizontal distances exceed the vertical top-grasp span "
-                f"by {distances[0] - VERTICAL_GRASP_SPAN_MM} mm on the left "
-                f"and {distances[1] - VERTICAL_GRASP_SPAN_MM} mm on the right. "
+                f"Both horizontal distances exceed the {description} span "
+                f"by {distances[0] - span} mm on the left "
+                f"and {distances[1] - span} mm on the right. "
                 "Lift and wrist yaw alone cannot shorten these distances. Changing the base pose moves both mounts."
             )
         for name, item in references.items():
@@ -153,7 +153,7 @@ def _candidate_range(payload, history):
             f"The last image is your {r - x}x{b - y} px crop from front. Repeating a crop does not increase the resolution.",
         )
     lines.append(
-        f"Nominal maximum horizontal span for a vertical top grasp is {VERTICAL_GRASP_SPAN_MM} mm before joint limits. "
+        f"Nominal maximum horizontal span for a {description} is {span} mm before joint limits. "
         "Check target orientation and approach clearance in RGB."
     )
     if references and len(calls) == 1:
@@ -588,7 +588,7 @@ def grip_note(payload):
         for arm, sample in ctx["since_close_mm"].items():
             proposal = sample.get("proposal_before_close", {})
             if (
-                proposal.get("approach") != "top"
+                proposal.get("approach") not in ("top", "side")
                 or proposal.get("arm") != arm
                 or "index" not in proposal
                 or not nominal_clearance_mm(sample.get("gap_now"))
@@ -600,7 +600,7 @@ def grip_note(payload):
             changes.append(
                 f"{arm} close executed at tick {sample['from_tick']}. "
                 f"Encoder gap {sample['gap_then']} mm then, {sample['gap_now']} mm now. "
-                f"Top proposal width {proposal['width_mm']:g} mm. "
+                f"{proposal['approach'].title()} proposal width {proposal['width_mm']:g} mm. "
                 f"Measured pad travel since closing in map XYZ mm {sample['pad_travel']}. "
                 "The contact_xyz describes the package. Only xyz was the grasp pose for the pad. "
                 "Does your previous hypothesis still fit? How could you test whether the bottle rises with the fingers?"
@@ -911,12 +911,13 @@ def _reach_after_motion(payload, history):
     if fit is None:
         return ""
     left, right = [round(1000 * math.dist(point[:2], hands[a]["mount_xyz"][:2])) for a in ("left", "right")]
-    if min(left, right) > VERTICAL_GRASP_SPAN_MM:
+    span, _ = grasp_span(args["sku"])
+    if min(left, right) > span:
         return ""
     return (
         f"Your previous IK result was for another pose. If the turn {fit['turn']} bottle has not moved, "
         f"its axis is now {left} mm horizontally from the left mount and {right} mm from the right. "
-        f"That is within the {VERTICAL_GRASP_SPAN_MM} mm horizontal bound for at least one arm. It does not guarantee IK. "
+        f"That is within the {span} mm horizontal bound for at least one arm. It does not guarantee IK. "
         "Check the current views before assuming a further drive is needed. A fresh find_object can update the fit "
         "and propose_grasps can test the current posture."
     )

@@ -62,7 +62,7 @@ def test_retail_mjcf_packages():
         ids = model.geom_bodyid == body.id
         assert np.count_nonzero(model.geom_contype[ids]) == 32
         assert not model.geom_contype[ids & (model.geom_group == 2)].any()
-        result = propose_grasps(sku, [0, 0, 0], approach="top")
+        result = propose_grasps(sku, [0, 0, 0], approach="side" if sku == "Coke375" else "top")
         assert result["count"] > 0
         assert 0 < result["candidates"][0]["contact_xyz"][2] < catalog()[sku]
     assert model.nmesh == expected_meshes

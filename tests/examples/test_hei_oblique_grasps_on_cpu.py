@@ -17,7 +17,7 @@ CAMERA = np.eye(4)
 CAMERA[:3, :3] = Rotation.from_euler("ZX", [-90, -125], degrees=True).as_matrix()
 CAMERA[:3, 3] = [0.1177, -0.0004, 1.3117]
 MEASURED = [0, -0.6, -0.6, 0.6, 0, 0, -4.5] * 2 + [0.0] * 4
-SIDE = dict(sku="Coke375", bottom_xyz=[0.52, 0.0, 0.65], approach="side", yaw_rad=np.deg2rad(160))
+SIDE = dict(sku="REN2304-00381", bottom_xyz=[0.52, 0.0, 0.633], approach="side", yaw_rad=np.deg2rad(160))
 
 
 def proposals(**changes):
@@ -45,7 +45,8 @@ def test_tilt_preserves_contact_and_uses_sequential_encoder_ik():
         np.testing.assert_allclose(g["closing_axis"], rot.apply([1, 0, 0]), atol=1e-10)
         assert g["closing_axis"][2] == pytest.approx(0)
         assert axis[2] < 0
-        np.testing.assert_allclose(g["xyz"] + g["tcp_offset_m"] * axis, g["contact_xyz"], atol=1e-10)
+        # tcp_offset_m is rounded to the nearest nanometre in the receipt.
+        np.testing.assert_allclose(g["xyz"] + g["tcp_offset_m"] * axis, g["contact_xyz"], atol=5e-10)
         np.testing.assert_allclose(g["pre_xyz"] + 0.070 * axis, g["xyz"], atol=1e-10)
         assert reachable("right", MEASURED, CAMERA, g["pre_xyz"], g["xyz"], rot)
     assert steep["passed"] == shallow["passed"] == steep["total"] == 27
@@ -68,8 +69,12 @@ def test_obstacle_and_unreachable_poses_do_not_add_a_tilt():
     assert grasps.augment_cad_grasps(empty, request=SIDE, measured=MEASURED, world_from_camera=CAMERA) == empty
 
 
-def test_each_side_orientation_checks_its_own_entry_when_horizontal_is_blocked():
+def test_each_side_orientation_checks_its_own_entry_when_horizontal_is_blocked(monkeypatch):
+    # A narrow cylinder leaves space between the horizontal and tilted finger sweeps.
+    monkeypatch.setitem(grasps.PRODUCTS, "cylinder", Package(0.256, 0.0285, 0.4, ((0, 1), (1, 1))))
+    monkeypatch.setitem(SIDE, "sku", "cylinder")
     _, unobstructed = proposals()
+    assert len(unobstructed) == 3
     low_lip = [0.47, 0.048, 0.74, 0.58, 0.070, 0.78]
     original, options = proposals(obstacles=[low_lip])
     assert not original and options == unobstructed[1:]
@@ -93,6 +98,20 @@ def test_body_band_support_and_force_are_checked_at_an_angle():
     rim = Package(0.2, 0.04, 0.3, ((0.0, 0.75), (0.75, 0.75), (0.76, 1.0), (1.0, 1.0)))
     assert grasps.candidates(rim, "side")
     assert not grasps.candidates(rim, "side", tilt_rad=np.deg2rad(30))
+
+
+def test_coke_planner_is_horizontal_even_outside_the_order_agent():
+    for mode in ("auto", "side"):
+        args = dict(SIDE, sku="Coke375", approach=mode)
+        result = grasps.propose_grasps(**args)
+        assert len(result["candidates"]) == 2
+        assert all(g["approach"] == "side" for g in result["candidates"])
+        assert all(g["xyz"][2] == pytest.approx(g["pre_xyz"][2]) for g in result["candidates"])
+        live = grasps.augment_cad_grasps(result, request=args, measured=MEASURED, world_from_camera=CAMERA)
+        assert all(g["tilt_rad"] == 0 for g in live["candidates"])
+    with pytest.raises(ValueError, match="horizontal"):
+        grasps.propose_grasps("Coke375", [0, 0, 0], approach="top")
+    assert grasps.propose_grasps("Coke375", [0, 0, 0], pad_limit_n=0.1)["count"] == 0
 
 
 def test_live_candidate_fields_survive_the_cell_interpreter():
@@ -122,15 +141,34 @@ def test_live_candidate_fields_survive_the_cell_interpreter():
     cells = Cells(("propose_grasps",))
     cells.execute(
         'p = robo.propose_grasps(sku="Coke375", bottom_xyz=[0.52, 0.0, 0.65], approach="side", yaw_rad=2.7925268)\n'
-        'g = p["candidates"][1]\narm = g["nominal_ik_arms"][0]\npre = g["pre_xyz"]',
+        'g = p["candidates"][0]\npre = g["pre_xyz"]',
         lambda tool, args: getattr(student, tool)(**args),
     )
-    assert cells._locals["arm"] == "right"
     options = cells._locals["p"]["candidates"]
-    assert cells._locals["pre"] == options[1]["pre_xyz"]
+    assert cells._locals["pre"] == options[0]["pre_xyz"]
     summary = _grasp_summary(options)
-    assert summary.count("contact_xyz") == 3
-    assert "nominal_ik_arms ['right']" in summary and "tilt_rad 0.436" in summary
+    assert summary.count("contact_xyz") == 2
+    assert "nominal_ik_arms" in summary and "tilt_rad 0.436" not in summary
+    assert sorted(round(g["width_m"] * 1000) for g in options) == [32, 57]
+    assert sorted(round((g["contact_xyz"][2] - 0.65) * 1000) for g in options) == [111, 196]
+    for g in options:
+        assert g["tilt_rad"] == 0 and g["approach"] == "side"
+        np.testing.assert_allclose(g["closing_axis"], [np.cos(2.7925268), np.sin(2.7925268), 0], atol=1e-6)
+    # The oblique fixture at 0.65 m is unreachable horizontally at this lift.
+    assert not any(g["nominal_ik_arms"] for g in options)
+    for approach in ("auto", "side"):
+        args = dict(sku="Coke375", bottom_xyz=[0.52, 0, 0.85], approach=approach)
+        options = student.propose_grasps(**args)["candidates"]
+        assert options and any(g["nominal_ik_arms"] for g in options)
+        for g in options:
+            rot = Rotation.from_quat(g["quaternion_xyzw"])
+            assert g["approach"] == "side" and abs(rot.as_matrix()[2, 2]) < 1e-8
+            assert g["pre_xyz"][2] == pytest.approx(g["xyz"][2])
+            assert g["contact_xyz"][2] == pytest.approx(g["xyz"][2])
+            for side in g["nominal_ik_arms"]:
+                assert reachable(side, MEASURED, CAMERA, g["pre_xyz"], g["xyz"], rot)
+    with pytest.raises(ValueError, match="horizontal"):
+        student.propose_grasps(**(args | {"approach": "top"}))
 
 
 def test_retail_cad_uses_only_the_catalog_and_supplier_surfaces(monkeypatch):

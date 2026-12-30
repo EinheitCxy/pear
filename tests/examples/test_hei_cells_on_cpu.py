@@ -97,7 +97,7 @@ def test_print_measurements_does_not_prevent_the_next_proposal():
     session.execute(
         "bottom_est = [0.02208, -0.55462, 0.21892 - 0.2105]\n"
         'print("bottom estimate:", bottom_est)\n'
-        'result = robo.propose_grasps(sku="Coke375", bottom_xyz=bottom_est, approach="top", top_k=3)\n'
+        'result = robo.propose_grasps(sku="Coke375", bottom_xyz=bottom_est, approach="side", top_k=3)\n'
         'print("items", result["count"], "z", bottom_est[2])',
         lambda name, kwargs: calls.append((name, kwargs)) or {"count": 1},
     )

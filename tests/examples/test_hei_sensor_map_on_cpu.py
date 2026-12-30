@@ -348,7 +348,8 @@ def test_close_and_lift_in_one_cell_keep_the_close_sample(status, steps, active)
     controls = StudentControls(s, navigation=SimpleNamespace(sensors=rig))
     close = controls.set_gripper(arm="left", gripper=1)
     sample = close["close_sample"]
-    assert set(sample) == {"tick", "gap_mm", "pad_xyz"}
+    assert set(sample) == {"tick", "gap_mm", "pad_xyz", "approach_axis"}
+    assert np.linalg.norm(sample["approach_axis"]) == pytest.approx(1.0, abs=1e-5)
     assert sample["tick"] == 0 and sample["gap_mm"] == pytest.approx(20)
     assert "close_sample" not in controls.set_gripper(arm="left", gripper=-1)
     context = EpisodeContext()
@@ -394,6 +395,7 @@ def test_no_map_pose_keeps_encoder_gap_without_fabricating_a_hand_position(lost_
         rig._wheel_origin = None
     close = controls.set_gripper(arm="left", gripper=1)
     assert (close["close_sample"]["pad_xyz"] is None) == lost_before_close
+    assert (close["close_sample"]["approach_axis"] is None) == lost_before_close
     rig._wheel_origin = None
     ctx = EpisodeContext()
     call = dict(tool="set_gripper", arguments=dict(arm="left", gripper=1), result=close)

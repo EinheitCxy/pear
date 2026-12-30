@@ -49,6 +49,20 @@ def view(tilt=0, radius=0.028, center=CENTER, yaw=0, capped=False, cap_radius=No
 
 
 @pytest.mark.parametrize("angle", [0, 32, 90])
+def test_horizontal_regrasp_crosses_the_bottle_axis(angle):
+    from examples.hei_rebot.robot.grasps import observed_grasps
+
+    frame, box, axis = view(angle, capped=True, center=CENTER + [0, 0, 0.2])
+    out = observed_grasps(frame, box, MEASURED, horizontal_only=True)
+    assert out["count"] > 0, out
+    for g in out["candidates"]:
+        approach = Rotation.from_quat(g["quaternion_xyzw"]).as_matrix()[:, 2]
+        assert g["approach"] == "side" and abs(approach[2]) < 1e-8
+        assert abs(approach @ axis) < 0.025
+        np.testing.assert_allclose(g["xyz"] - 0.070 * approach, g["pre_xyz"], atol=1e-8)
+
+
+@pytest.mark.parametrize("angle", [0, 32, 90])
 def test_unknown_package_tracks_axis_and_tcp(angle):
     from examples.hei_rebot.robot.grasps import observed_grasps
 
@@ -103,7 +117,7 @@ def test_live_cell_uses_only_selected_frame_and_replays_measurements(angle):
     from examples.hei_rebot.agent import Agent
     from examples.hei_rebot.restocking.samples import _check_measurement, _student_payload
 
-    frame, box, _ = view(angle)
+    frame, box, _ = view(angle, center=CENTER + [0, 0, 0.2])
     sim = Inputs()
     original = sim.state()
     sim.state = lambda: dict(original, measured=MEASURED.copy())
@@ -117,14 +131,15 @@ def test_live_cell_uses_only_selected_frame_and_replays_measurements(angle):
     body = fixture_observation(agent)
     assert "execute_grasp" not in agent.cells.tools
     pixel = [(box[0] + box[2]) // 2, (box[1] + box[3]) // 2]
-    cmd = f'p=robo.propose_grasps(frame_id=f["frame_id"],box_xyxy={box},arm="left",top_k=1)'
+    cmd = f'p=robo.propose_grasps(frame_id=f["frame_id"],box_xyxy={box},arm="right",top_k=1)'
     receipt = agent.execute(f'f=robo.pixel_to_world(camera="front",pixel_xy={pixel})\n{cmd}')
     assert not receipt["exception"], receipt
     assert "box_xyxy" in body["messages"][0]["content"].split("robo.propose_grasps")[-1]
     call = receipt["call_results"][-1]
     p = call["result"]
     assert p["count"] == 1 and p["capture_tick"] == 42 and p["depth_source"] == "rgbd"
-    assert p["candidates"][0]["arm"] == "left"
+    assert p["candidates"][0]["arm"] == "right"
+    assert p["candidates"][0]["approach"] == "side"
     assert captures == ["front", "left_wrist", "right_wrist"]
     assert not agent.bridge.ledger.records[-1].stateful and sim.ticks == 42
     assert sim.secret not in json.dumps(receipt, allow_nan=False)

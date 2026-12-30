@@ -506,7 +506,7 @@ def test_close_records_only_the_single_proposal_preceding_that_command():
         return context.observe(["f", "l", "r"], robot, sensors)["since_close_mm"]
 
     def proposal(*widths):
-        pose = propose_grasps("Coke375", [0.1, 0.2, 0.0], approach="top")["candidates"][0]
+        pose = propose_grasps("Coke375", [0.1, 0.2, 0.0], approach="side")["candidates"][0]
         return dict(
             tool="propose_grasps",
             arguments={"sku": "Coke375"},
@@ -548,7 +548,7 @@ def test_recent_grasp_preserves_pose_and_width_across_cells_without_selecting_an
 
     agent = Agent(front_rgbd)
     prompt, _ = observe(agent)
-    query = 'result = robo.propose_grasps(sku="Coke375", bottom_xyz=[0.0219,-0.5548,0.0084], approach="top")'
+    query = 'result = robo.propose_grasps(sku="Coke375", bottom_xyz=[0.0219,-0.5548,0.0084], approach="side", top_k=1)'
     reply = agent.execute(query)
     assert not reply["exception"]
     original = deepcopy(reply["call_results"][0]["result"])
@@ -556,22 +556,22 @@ def test_recent_grasp_preserves_pose_and_width_across_cells_without_selecting_an
     agent.execute("print(result)")
     recent = observe(agent)[1]["episode_context"]["recent"]
     summary = recent[-2]["feedback"]
-    (top,) = original["candidates"]
-    assert "top width_mm 32.0" in summary
-    assert "[0] top" in summary and "contact_xyz [0.0219, -0.5548, 0.2044]" in summary
-    assert "quaternion_xyzw [1.0, 0.0, 0.0, 0.0]" in summary
+    (side,) = original["candidates"]
+    assert "side width_mm 57.0" in summary
+    assert "[0] side" in summary and "contact_xyz [0.0219, -0.5548, 0.1191]" in summary
+    assert "quaternion_xyzw [0.7071, 0.0, 0.0, 0.7071]" in summary
     for key in ("xyz", "pre_xyz"):
-        assert f" {key} {[round(x, 4) for x in top[key]]}" in summary
+        assert f" {key} {[round(x, 4) for x in side[key]]}" in summary
     assert "test lift" in prompt and "width_mm" in prompt and "Omitting quaternion_xyzw" in prompt
     assert agent.cells._locals["result"] == original
     assert all(word in prompt for word in ("contact_xyz", "cap", "body", "opposite", "torque", "slip"))
-    agent.execute(query.replace('"top"', '"auto"'))
+    agent.execute(query.replace('approach="side", top_k=1', 'approach="auto"'))
     body = fixture_observation(agent)
     data = _student_payload(body, agent.bridge.student.order, agent.history)
     options = data["episode_context"]["recent"][-1]["feedback"]
     assert "2 candidates" in options
     assert "[0] side width_mm 57.0 contact_xyz [0.0219, -0.5548, 0.1191]" in options
-    assert "[1] top width_mm 32.0 contact_xyz [0.0219, -0.5548, 0.2044]" in options
+    assert "[1] side width_mm 32.0 contact_xyz [0.0219, -0.5548, 0.2044]" in options
     assert options in _inputs(body, tmp_path)[0]
 
 
@@ -628,7 +628,7 @@ def test_grasp_uses_one_original_candidate_for_approach_and_contact(front_rgbd):
     )
     assert not reply["exception"]
     g = reply["call_results"][0]["result"]["candidates"][1]
-    assert g["approach"] == "top" and g["contact_xyz"] != g["xyz"]
+    assert g["approach"] == "side" and g["contact_xyz"] != g["xyz"]
     assert g["xyz"][2] != round(g["xyz"][2], 4)
     for field in ("pre_xyz", "xyz"):
         body = fixture_observation(agent)
@@ -647,7 +647,7 @@ def test_recent_keeps_the_actual_saved_grasp_name_after_a_long_cell(front_rgbd, 
     agent = Agent(front_rgbd)
     prompt, _ = observe(agent)
     previous = 'note = "Inspect the wrist and adjust position before the next grasp"\n' * count
-    query = 'bottle_poses = robo.propose_grasps(sku="Coke375", bottom_xyz=[0.0172,-0.5444,0.0085], approach="top")'
+    query = 'bottle_poses = robo.propose_grasps(sku="Coke375", bottom_xyz=[0.0172,-0.5444,0.0085], approach="side")'
     assert not agent.execute(previous + query)["exception"]
     last = observe(agent)[1]["episode_context"]["recent"][-1]
     assert query in last["code"] and len(last["code"]) <= 512
@@ -695,7 +695,7 @@ def test_grasp_note_points_to_saved_candidates_without_selecting_one(front_rgbd,
     assert 'g["arm"]' not in note["text"]
     assert note["text"] in _inputs(body, tmp_path)[0]
     _student_payload(body, agent.bridge.student.order, agent.history)
-    side = query[:-1] + ', approach="side")'
+    side = query[:-1] + ', approach="side", top_k=1)'
     assert not agent.execute(f"if 1:\n    side = {side}\nall_poses = {query}")["exception"]
     references = fixture_observation(agent)["messages"][1]["content"][-1]["text"]
     assert 'side["candidates"][0]' in references and 'side["candidates"][1]' not in references
@@ -1478,7 +1478,7 @@ def test_candidate_range_uses_the_current_front_fit_and_mounts_in_both_prompts(f
     for arm in ("left", "right"):
         distance = np.linalg.norm(np.subtract(mounts[arm]["mount_xyz"][:2], [1.25, 1.75]))
         assert f"{arm} {round(1000 * distance)} mm" in text
-    assert "543 mm" in text and "front pixel [1, 1]" in text
+    assert "772 mm" in text and "front pixel [1, 1]" in text
     assert "cannot confirm the SKU" in text and "robo." not in text
     assert not agent.execute("robo.show(box_xyxy=[1, 1, 4, 3])")["exception"]
     crop = fixture_observation(agent)
@@ -1493,7 +1493,7 @@ def test_candidate_range_uses_the_current_front_fit_and_mounts_in_both_prompts(f
     assert not agent.execute("robo.show(box_xyxy=[1, 1, 4, 3])")["exception"]
     repeated = fixture_observation(agent)
     text = repeated["messages"][1]["content"][-1]["text"]
-    assert "already inspected front crop" in text and "543 mm" not in text
+    assert "already inspected front crop" in text and "772 mm" not in text
     _student_payload(repeated, task, agent.history)
 
 
@@ -1615,7 +1615,7 @@ def test_find_and_propose_in_one_cell_keeps_measured_horizontal_reach():
         episode_context=dict(last_reach_mm=None, since_close_mm={}, exploration=dict(findings=[])),
     )
     text = measurement_note(data, [turn])["text"]
-    assert "left 595 mm and right 559 mm" in text and "543 mm" in text
+    assert "left 595 mm and right 559 mm" in text and "772 mm" in text
     assert 'g["candidates"][0]' in text and 'h["objects"][0]["bottom_xyz"]' in text
     assert "can assess reach before moving" not in text
     for invalid in ([search, cad, dict(tool="set_lift", result={})], [search, search, cad]):
@@ -1800,12 +1800,12 @@ def test_map_axes_use_only_recent_same_sku_fits_and_current_mounts():
 
     hands = dict(left=dict(mount_xyz=[0.39, 0.018, 0.26]), right=dict(mount_xyz=[-0.07, 0.016, 0.26]))
     fit = dict(
-        turn=13, camera="front", query="Coke375", bottom_xyz=[0.265, -0.71, 0.009], support_hint="possible_floor_carton"
+        turn=13, camera="front", query="Coke375", bottom_xyz=[0.265, -0.81, 0.009], support_hint="possible_floor_carton"
     )
     evidence = dict(turn=14, findings=[fit])
     text = carton_span(evidence, hands, "Coke375")
-    assert "left [-125, -728]" in text and "right [335, -726]" in text and "Turn 13" in text
-    assert "543 mm" in text and "robo." not in text and "still valid" in text
+    assert "left [-125, -828]" in text and "right [335, -826]" in text and "Turn 13" in text
+    assert "772 mm" in text and "robo." not in text and "still valid" in text
     assert not carton_span(evidence, hands, "other")
     assert not carton_span(dict(evidence, turn=20), hands, "Coke375")
     assert not carton_span(dict(evidence, findings=[dict(fit, support_hint="likely_shelf")]), hands, "Coke375")
@@ -2425,7 +2425,7 @@ def test_grasp_approach_is_distinct_from_insertion_for_the_explicitly_commanded_
     assert not _approach_note(payload, history)
 
 
-def test_repeated_front_fits_keep_sensor_estimates_and_report_vertical_reach_without_selecting():
+def test_repeated_front_fits_keep_sensor_estimates_and_report_horizontal_reach_without_selecting():
     from examples.hei_rebot.restocking.context import measurement_note
 
     bottle = dict(bottom_xyz=[0.256, -0.7103, 0.0088], pixel_xy=[357, 376], support_hint="possible_floor_carton")
@@ -2440,7 +2440,7 @@ def test_repeated_front_fits_keep_sensor_estimates_and_report_vertical_reach_wit
             gripper_gap_mm={},
             navigation=dict(pose=[0, 0, 0]),
             cameras=dict(front={}),
-            arm_fk=dict(left=dict(mount_xyz=[0.531, -0.1822, 0.36]), right=dict(mount_xyz=[0.071, -0.1821, 0.36])),
+            arm_fk=dict(left=dict(mount_xyz=[0.531, 0.06, 0.36]), right=dict(mount_xyz=[0.071, 0.06, 0.36])),
         ),
         prior=[call],
         episode_context=dict(
@@ -3584,7 +3584,7 @@ def test_positive_gap_after_a_matched_top_close_is_evidence_not_a_grasp_verdict(
     assert grip_note(data) is None
     proposal["arm"] = "left"
     proposal["approach"] = "side"
-    assert grip_note(data) is None
+    assert "Side proposal width" in grip_note(data)["text"]
     proposal["approach"] = "top"
     del proposal["index"]
     assert grip_note(data) is None
@@ -3759,7 +3759,7 @@ def test_handoff_uses_the_executed_pose_from_the_same_cells_earlier_query():
     assert chosen["index"] == 1 and chosen["turn"] == 1
     assert chosen["contact_xyz"] == pose["contact_xyz"]
     assert chosen["pad_above_bottom_mm"] == round(1000 * (pose["xyz"][2] - bottom[2]), 1)
-    latest = propose_grasps("Coke375", bottom, approach="top")["candidates"][0]
+    latest = propose_grasps("Coke375", bottom, approach="side")["candidates"][1]
     _, chosen = run(query(pose), query(latest))
     assert chosen["width_mm"] != 1000 * latest["width_m"]
     payload = dict(

@@ -6,7 +6,7 @@ import numpy as np
 from rpent.code_policy.feedback import project_call_results
 
 from ..ari.prompts import OBSERVE_PROMPT
-from ..robot.arm_fk import VERTICAL_GRASP_SPAN_MM
+from ..robot.arm_fk import PAD_SPAN_MM, VERTICAL_GRASP_SPAN_MM
 
 GRASP_CHOICE_PROMPT = """Use CAD for a known upright product with an accurately located bottom centre.
 A box may also be available. In that case still pass sku and bottom_xyz.
@@ -19,8 +19,18 @@ yaw_rad and obstacles as [xmin,ymin,zmin,xmax,ymax,zmax] boxes. It does not find
 passed/total tests the grasp on the package only. For a vertical top grasp on level ground the
 nominal horizontal mount-to-pad distance is at most {VERTICAL_GRASP_SPAN_MM / 1000:g} m even before joint limits. Compare
 each mount_xyz with the candidate in world XY. The lift changes height, not horizontal span.
-A shorter distance does not guarantee IK. You can change viewpoint and request a fresh target.
-Use the original propose_grasps output as the source of truth for grasp geometry.
+A shorter distance does not guarantee IK. You can change viewpoint and request a fresh target."""
+
+HORIZONTAL_PROMPT = f"""Coke375: horizontal side grasps only, including regrasp and changing hands.
+robo.propose_grasps(sku="Coke375",bottom_xyz=[x,y,z],approach="side",top_k=3) ranks CAD grasps
+on the straight middle of the body or cap wall. Omit yaw_rad for automatic headings. If specified, yaw_rad
+sets the closing axis angle from world +X, with approach [sin(yaw),-cos(yaw),0]. Optional obstacles
+are [xmin,ymin,zmin,xmax,ymax,zmax] boxes. passed/total tests the package only. The nominal
+mount-to-pad span is at most {PAD_SPAN_MM} mm. Compare mount_xyz to xyz and pre_xyz, not the bottle axis.
+Keep the wrist horizontal. Enter from the side at the same height with room for the open fingers.
+If another bottle or the carton wall blocks the path, reconsider the view, band, bottle or base pose."""
+
+GRASP_EXECUTION_PROMPT = """Use the original propose_grasps output as the source of truth for grasp geometry.
 Request a proposal for the current target before grasping. Save the tool return in a
 separate statement before indexing it. Read the actual variable name in recent code and
 reuse it. Input fields prior and episode_context are not Python variables. Only use names
@@ -60,7 +70,7 @@ Do not mix with sku, bottom_xyz, yaw_rad, obstacles or approach. Optional arm="l
 The tool fits a cylindrical band, screens visible open-jaw clearance and estimates sequential
 pre-grasp and closing IK. axis_xyz is an unsigned axis, fit_residual_mm measures surface fit.
 Use the same original-candidate rule for RGB-D. Pass arm=g["arm"] in both move_pose calls.
-Top follows the estimated axis, side crosses it. Centre both contacts at the same position
+A side grasp crosses the estimated axis. Centre both contacts at the same position
 along that axis, even when tilted. Inspect the wrist, support and occluded space. This cannot prove a clear
 arm path, identify the product or predict grip strength. If count is zero, inspect reason and
 reobserve as needed. Frames expire on motion or recapture. Proposals never move the robot."""
@@ -223,7 +233,7 @@ angle alone cannot count revolutions. yaw_cycles_from_wheels, when present, give
 whole turns assumed from wheel odometry in addition to tracking.visual yaw. If only wheel odometry
 is available, visual_reason says why. Wheels can spin while the chassis barely moves. If the map
 is unavailable, do not treat wheel travel as a position. Read sensors.last_fine_motion for the source.
-close_sample records encoder gap_mm and pad_xyz at closure even before another motion in the same cell.
+close_sample records encoder gap_mm, pad_xyz and approach_axis at closure even before another motion in the same cell.
 Robot x.vel, y.vel, theta.vel are wheel-derived body m/s, m/s, rad/s. base_from_start_m_rad
 is the change in map x,y,yaw. Exploration views use map positions and headings.
 Reobserve before using an old estimate. No trajectory library is attached to this experiment."""
@@ -232,8 +242,7 @@ Reobserve before using an old estimate. No trajectory library is attached to thi
 CAD_IK_PROMPT = """For CAD grasps nominal_ik_arms lists the arms with a pre_xyz to xyz joint solution at the
 current base and lift. An empty list means no solution was found from this posture. Recheck after moving.
 IK cannot check obstacles or prove contact. closing_axis is the line joining the opposing finger pads.
-For a known upright bottle, approach="side" may also return tilted options about that axis at the same
-middle contact. tilt_rad is the downward tilt from horizontal. tcp_offset_m is the distance from xyz
+For side grasps tilt_rad is the downward tilt from horizontal. tcp_offset_m is the distance from xyz
 to contact_xyz along the approach axis. Allow room for the whole arm, fingers and bottle.
 When changing hands, check alignment, support and both wrist views before deciding whether to release."""
 
@@ -243,7 +252,7 @@ and original shelf spot. Use front RGB-D robo.propose_grasps to regrasp it, then
 in small, checked moves. Verify the restored display and the order before finish."""
 
 
-def student_prompt(*, grasps, navigation=False, sensor_map=False):
+def student_prompt(*, grasps, navigation=False, sensor_map=False, sku=None):
     instructions = STUDENT_PROMPT.format(
         view_frame="map XY, yaw in degrees from map +X" if sensor_map else "relative XY, heading in degrees from start",
         bearing_frame="from map +X" if sensor_map else "relative to your start",
@@ -252,7 +261,8 @@ def student_prompt(*, grasps, navigation=False, sensor_map=False):
     if navigation:
         parts.append(NAVIGATION_PROMPT)
     if grasps:
-        parts.extend([GRASP_CHOICE_PROMPT, GRASP_PROMPT, DEPTH_GRASP_PROMPT])
+        cad = HORIZONTAL_PROMPT if sku == "Coke375" else GRASP_PROMPT
+        parts.extend([GRASP_CHOICE_PROMPT, cad, GRASP_EXECUTION_PROMPT, DEPTH_GRASP_PROMPT])
         if sensor_map:
             parts.extend([CAD_IK_PROMPT, NEIGHBOR_PROMPT])
     return "\n".join(parts)

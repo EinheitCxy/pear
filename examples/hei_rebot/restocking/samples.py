@@ -327,7 +327,11 @@ class _SensorCADPose(_CADPose):
                 raise ValueError("Missing or invalid side-grasp geometry")
             roll = math.pi / 2 + self.tilt_rad
         # Roll changes the insertion direction while leaving the closing axis fixed.
-        expected = Rotation.from_euler("ZX", [args.yaw_rad, roll])
+        yaw = args.yaw_rad
+        if args.sku == "Coke375" and "yaw_rad" not in args.model_fields_set:
+            # The measured mounts may supply a different heading per candidate.
+            yaw = math.atan2(self.closing_axis[1], self.closing_axis[0])
+        expected = Rotation.from_euler("ZX", [yaw, roll])
         if (
             not math.isclose(math.hypot(*self.quaternion_xyzw), 1, abs_tol=1e-5)
             or not expected.approx_equal(Rotation.from_quat(self.quaternion_xyzw), atol=1e-6)
@@ -461,7 +465,7 @@ def _student_payload(body, task, history=()):
     if (
         set(body) != {"messages", "max_tokens"}
         or len(messages) != 2
-        or messages[0] != dict(role="system", content=student_prompt(grasps=True))
+        or messages[0] != dict(role="system", content=student_prompt(grasps=True, sku=task["sku"]))
         or set(messages[1]) != {"role", "content"}
         or messages[1]["role"] != "user"
     ):

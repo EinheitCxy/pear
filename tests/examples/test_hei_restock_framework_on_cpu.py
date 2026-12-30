@@ -440,12 +440,17 @@ def test_repeated_empty_close_and_release_leave_policy_in_control(agent):
 def make_episode(monkeypatch):
     monkeypatch.setattr(station.retail_mjcf, "catalog", lambda: {"Coke375": 0.2105, "Other": 0.23})
 
-    def grasps(sku, bottom_xyz, approach, top_k, pad_limit_n):
-        return dict(candidates=[dict(xyz=[0, 0, 0.245459])])
+    from examples.hei_rebot.robot import retail_cad
 
-    monkeypatch.setattr(station, "propose_grasps", grasps)
+    def bands(sku, approach, pad_limit_n):
+        assert sku == "Other" and approach == "top"
+        return [SimpleNamespace(tcp_offset=0.237459)]
+
+    monkeypatch.setattr(retail_cad, "envelope", lambda sku: sku)
+    monkeypatch.setattr(station, "candidates", bands)
 
     def init(sim, model, drive, slot):
+        sim.drive = drive
         sim.model = SimpleNamespace(
             opt=SimpleNamespace(impratio=10, solver=2, noslip_iterations=0), body_mass=np.ones(15)
         )
@@ -488,6 +493,7 @@ def test_named_sku_binds_selected_carton_body_and_shelf_height(make_episode):
     sim = make_episode(sku="Other", episode_seed=0, scene_seed=14)
     assert sim.obj == sim.log.obj == 10
     assert sim.sku == sim.episode["sku"] == "Other"
+    assert "approach_z" not in vars(sim)
     assert sim.source_index == sim.episode["source_index"] == 2
     assert sim.episode["scene_seed"] == 14
     assert sim.slot_z == pytest.approx(0.615)

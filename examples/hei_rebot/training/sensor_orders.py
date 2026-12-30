@@ -3,6 +3,7 @@
 import ast
 import base64
 import json
+import math
 from io import BytesIO
 from typing import Annotated, Literal
 
@@ -29,7 +30,9 @@ from ..restocking.samples import (
     _Sensors,
     _verified_order,
 )
+from ..robot.arm_fk import IK_TOLERANCE_M
 from ..robot.channels import GRIPPER_INDEX
+from ..robot.stl import nominal_clearance_mm
 
 _TOOLS = set(GRASPS | MOBILE | MOTION | NAVIGATION | SPATIAL) | {"get_planogram"}
 _PUBLIC_DEPTH = dict(front="rgbd", left_wrist="none", right_wrist="none")
@@ -441,6 +444,7 @@ class _CloseSample(Args):
     tick: int = Field(ge=0)
     gap_mm: float | None = Field(ge=0, le=72)
     pad_xyz: XYZ | None
+    approach_axis: XYZ | None = None
 
 
 def _check_close(call, tick):
@@ -477,6 +481,8 @@ def _compare_close(close, reading, sensors=None):
         hand = (sensors.get("arm_fk") or {}).get(arm)
         if (hand["pad_xyz"] if hand else None) != sample["pad_xyz"]:
             raise ValueError("Different close position at the same tick")
+        if sample.get("approach_axis") != (hand.get("approach_axis") if hand else None):
+            raise ValueError("Different close orientation at the same tick")
 
 
 def _compare_motor_samples(call, start, end):
@@ -803,6 +809,46 @@ def _check_focus(blocks, previous, focus):
             raise ValueError("Wrong focus image for recaptured pixel")
 
 
+def _check_horizontal_order(turns):
+    """Check the whole Coke375 trace, including any prefix, failed attempts and regrasp."""
+    from scipy.spatial.transform import Rotation
+
+    proposed = False
+    nonempty = False
+    for turn in turns:
+        for call in turn["feedback"]["call_results"]:
+            tool, args, result = call["tool"], call["arguments"], call["result"]
+            if tool == "propose_grasps":
+                for g in result["candidates"]:
+                    axis = Rotation.from_quat(g["quaternion_xyzw"]).as_matrix()[:, 2]
+                    if (
+                        g["approach"] != "side"
+                        or abs(axis[2]) > 1e-6
+                        or not np.allclose(np.subtract(g["xyz"], g["pre_xyz"]), 0.070 * axis, atol=1e-6, rtol=0)
+                        or abs(g["contact_xyz"][2] - g["xyz"][2]) > 1e-6
+                    ):
+                        raise ValueError("Expected horizontal Coke375 proposals")
+                    proposed = True
+            if tool not in ("set_gripper", "move_pose", "move_delta") or result.get("status") != "moved":
+                continue
+            grip = args.get("gripper")
+            if type(grip) not in (int, float) or grip <= 0:
+                continue
+            sample = result.get("close_sample") or {}
+            axis = sample.get("approach_axis")
+            # At most one IK position tolerance of vertical drift per 70 mm of insertion.
+            if (
+                not proposed
+                or axis is None
+                or not math.isclose(math.hypot(*axis), 1, abs_tol=1e-5)
+                or 0.070 * abs(axis[2]) > IK_TOLERANCE_M
+            ):
+                raise ValueError("Missing or non-horizontal Coke375 closure")
+            nonempty |= bool(nominal_clearance_mm(sample.get("gap_mm")))
+    if not nonempty:
+        raise ValueError("Expected a measured horizontal Coke375 closure with positive clearance")
+
+
 def verified_sensor_order(folder, replay):
     """Read a full, independent public-tool replay before returning any training pair."""
     if folder.samefile(replay):
@@ -853,13 +899,15 @@ def verified_sensor_order(folder, replay):
         folder, turns, report, focus_by_turn=focus_by_turn, navigation_steps=navigation_steps, waits=waits
     )
     replay_ticks = _observation_ticks(replay, reproduced, second, navigation_steps=replay_navigation, waits=waits)
+    if task["sku"] == "Coke375":
+        _check_horizontal_order(turns)
     # Navigation receipts omit duration. Equal per-turn totals could mask different intermediate motion times.
     if ticks != replay_ticks or navigation_steps != replay_navigation:
         raise ValueError("Replay clock disagrees with source")
     dt = round(report["elapsed_s"] / report["steps"], 6)
     if prefix and "ticks" in fork and _steps(fork["ticks"]) != ticks[prefix]:
         raise ValueError("Handoff clock disagrees with prefix")
-    system = dict(role="system", content=student_prompt(grasps=True, navigation=True, sensor_map=True))
+    system = dict(role="system", content=student_prompt(grasps=True, navigation=True, sensor_map=True, sku=task["sku"]))
     examples = []
     context = EpisodeContext()
     history = []

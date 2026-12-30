@@ -3,7 +3,7 @@ from rpent.dashboard.events import NullDashboardEventSink
 from rpent.tools.base import Tool, ToolResult
 from rpent.tools.toolkit import Toolkit
 
-from .schemas import INVENTORY, SPATIAL, VISION
+from .schemas import INVENTORY, SPATIAL, VISION, StudentGrasps
 
 
 def archived_feedback(cells, exception):
@@ -63,7 +63,8 @@ class CellToolkit(Toolkit):
         args = tool.args_schema.model_validate(input_dict)
         with self.tool_operation(readonly=tool.readonly):
             self.raise_if_cancelled()
-            return tool(**args.model_dump()).data
+            # Omitted yaw lets the grasp planner use live mount positions. An explicit zero fixes the axis.
+            return tool(**args.model_dump(exclude_unset=isinstance(args, StudentGrasps))).data
 
     def env_steps(self):
         return self.steps() if self.steps else None

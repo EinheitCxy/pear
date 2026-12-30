@@ -139,10 +139,15 @@ class SensorRig:
         from ..restocking.odometry import gripper_gap_mm
         from ..robot.arm_fk import arm_fk
 
-        pad_xyz = None
+        hand = None
         if self.displacement() is not None:
-            pad_xyz = arm_fk(state, self.extrinsics(state["measured"]))[arm]["pad_xyz"]
-        return dict(tick=state["ticks"], gap_mm=gripper_gap_mm(state)[arm]["measured"], pad_xyz=pad_xyz)
+            hand = arm_fk(state, self.extrinsics(state["measured"]))[arm]
+        return dict(
+            tick=state["ticks"],
+            gap_mm=gripper_gap_mm(state)[arm]["measured"],
+            pad_xyz=hand["pad_xyz"] if hand else None,
+            approach_axis=hand["approach_axis"] if hand else None,
+        )
 
     def move_arm(self, arm, *, robot=None, target=None, gripper="hold", **request):
         if target is not None:
