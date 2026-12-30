@@ -1,6 +1,8 @@
 # 从 Python 策略到货架上的一瓶可乐
 ## LoopROS、PEAR、RPent、PyRUA-Lean 四框架对比与 HEI 运动 ARI 设计依据
 
+> 文中的 PEAR 运动实验已过时，仅保留作历史对照。[升降驱动 v3 复测](hei_restock_results.md#lift-v3)
+
 2026-12-17 · 基线为 PEAR 工作树 `c0f0bef` 及本地依赖 · 本文先描述已核对的能力，再提出工程方案。第 9 节记录实施后的接口、夹持动力学和验收结果。
 
 **2026-12-24 阅读说明**　本文保留 12 月 17 日的设计与脚本基线。当前学生只用运动原语，命名段属于特权对照。前置 RGB-D 支持随瓶轴变化的抓取提案，手臂和动作由模型选择。请结合[现行架构](hei_architecture.md)、[任务流程](hei_task_loop.md)和[最新实验报告](hei_restock_results.md)阅读。

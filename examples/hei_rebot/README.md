@@ -10,6 +10,11 @@ This simulation recipe uses [RPent](https://github.com/RLinf/RPent) for toolkit 
 
 ## Evidence and limits
 
+**Historical experiments are out of date for lift control.** The bus simulation
+now records `hei-sdk-v3` in `episode.json` and `report.json`. Keep runs with
+older or missing profiles separate when comparing motion, contact, placement or
+latency. See the [paired recovery test](../../knowledge/hei_restock_results.md#lift-v3).
+
 [December 29 navigation, contact, recovery and training audit (中文)](../../knowledge/hei_order_audit.md)
 describes the fixed RetailMJCF friction, the bus drive model and the independent neighbor check.
 Treat the earlier studies below as historical results under their original physics and scoring.
@@ -1604,6 +1609,18 @@ It reports the remaining error if each receipt and the latest encoder still
 miss the requested height by at least 1 mm and the motor target agrees.
 Intervening queries do not count as retries. Another motion resets the count.
 This note does not diagnose contact, change the receipt or block retries.
+
+When the map pose, RGB-D shelf view and motor tick agree, the observation also
+checks the carriage's downward sweep against the measured decks. It projects
+the HEI URDF carriage onto each shelf's width and depth, with half a map cell
+of margin. A warning gives the estimated front gap, crossing height and
+outward direction in map XY. For an unfinished descent with a matching fresh
+lift receipt, it reconstructs the starting encoder height as the requested
+height minus the requested delta. A rise beyond this point is unverified.
+During a warning the model still sees reach
+measurements but does not receive a competing suggestion to move closer.
+Only the model chooses a motion. A missing warning does not establish a clear
+path. This check covers the carriage, not the arms, payload or moving objects.
 
 Every three-camera request uses the motor tick of that observation. A
 failed batch invalidates all three cached frames. A crop from an older

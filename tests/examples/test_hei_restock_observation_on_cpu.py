@@ -1840,6 +1840,7 @@ def test_repeat_lift_feedback_distinguishes_sent_target_from_actual_travel():
 
 
 def test_map_axes_use_only_recent_same_sku_fits_and_current_mounts():
+    from examples.hei_rebot.restocking.context import _active_view
     from examples.hei_rebot.restocking.workspace import carton_span
 
     hands = dict(left=dict(mount_xyz=[0.39, 0.018, 0.26]), right=dict(mount_xyz=[-0.07, 0.016, 0.26]))
@@ -1854,6 +1855,15 @@ def test_map_axes_use_only_recent_same_sku_fits_and_current_mounts():
     assert not carton_span(dict(evidence, turn=20), hands, "Coke375")
     assert not carton_span(dict(evidence, findings=[dict(fit, support_hint="likely_shelf")]), hands, "Coke375")
     assert not carton_span(evidence, None, "Coke375")
+    payload = dict(
+        task=dict(task="restock", sku="Coke375"),
+        prior=[dict(tool="move_base")],
+        sensors=dict(operation_frame="map", navigation=dict(pose=[0, 0, 0]), cameras=dict(front={}), arm_fk=hands),
+        episode_context=dict(since_close_mm={}, unchanged_observations=0, exploration=dict(evidence, views=[])),
+    )
+    assert "Which measured change" in _active_view(payload, [])
+    at_shelf = _active_view(payload, [], lift_risk=True)
+    assert "left [-125, -828]" in at_shelf and "Which measured change" not in at_shelf
 
 
 @pytest.fixture
@@ -1895,10 +1905,66 @@ def shelf_views():
     return first, second
 
 
+def test_sideways_carriage_near_shelf_warns_before_lowering_and_after_stall(shelf_views):
+    from examples.hei_rebot.restocking.context import EpisodeContext
+    from examples.hei_rebot.restocking.workspace import lift_clearance_note
+
+    request, _ = shelf_views
+    nav = request["sensors"]["navigation"]
+    # On this heading the shoulder beam extends 303 mm toward the mapped edge.
+    nav["pose"] = [0.25, -0.12, 0.0]
+    robot = request["robot"]
+    robot["measured"][-1] = robot["target"][-1] = -500.0
+
+    def warning():
+        _, notes = EpisodeContext().student_observation(history=[], **request)
+        return " ".join(n["text"] for n in notes if "carriage" in n["text"])
+
+    text = warning()
+    assert "17 mm" in text and "58 mm" in text and "middle" in text
+    assert "outward map XY [0.0, -1.0]" in text
+    assert "negative dy" in text and "negative dx" not in text
+    assert "robo." not in text and "contact confirmed" not in text
+    robot["measured"][-1], robot["target"][-1] = -558, -600
+    stalled = warning()
+    assert "42 mm" in stalled and "raise" in stalled and "same obstruction" in stalled
+    track = dict(source="lift_encoder_mm", requested=[-100], measured=[-58])
+    descent = dict(tool="set_lift", arguments=dict(height_mm=-600), result=dict(status="moved", tracking=track))
+    assert "started at -500 mm" in lift_clearance_note(nav, robot, [descent])["text"]
+    assert "started at" not in lift_clearance_note(nav, robot, [descent, dict(tool="move_base")])["text"]
+    track["source"] = "unavailable"
+    assert "started at" not in lift_clearance_note(nav, robot, [descent])["text"]
+    nav["pose"] = [0.25, -0.12, np.pi / 2]
+    assert not warning()
+    # Rotate shelf and robot a quarter turn about the map origin.
+    shelf = nav["shelf_map"]["shelves"][0]
+    original = shelf.copy()
+    shelf.update(origin=[-0.2, 0.1, 0.4], yaw=np.pi / 2, right_xy=[0.0, 1.0], inward_xy=[-1.0, 0.0])
+    nav["pose"] = [0.12, 0.25, np.pi / 2]
+    assert "positive dx" in warning()
+    shelf.update(original)
+    nav["pose"] = [0.25, -0.22, 0.0]
+    assert not warning()
+    nav["pose"] = [1.0, -0.12, 0.0]
+    assert not warning()
+    nav["pose"] = [0.25, -0.12, 0.0]
+    nav["map"]["revision"] = "r2"
+    assert not warning()
+    nav["map"]["revision"] = "r1"
+    nav["shelf_map"]["view"]["tick"] -= 1
+    assert not warning()
+    nav["shelf_map"]["view"]["tick"] += 1
+    nav["pose"] = None
+    assert not warning()
+
+
 def test_shelf_change_uses_only_the_previous_committed_view_and_rebuilds_for_sft(shelf_views):
     from examples.hei_rebot.restocking.context import EpisodeContext
 
     first, second = shelf_views
+    # Keep the carriage clear so this test isolates changes in shelf occupancy.
+    for frame in shelf_views:
+        frame["sensors"]["navigation"]["pose"] = [0.0, -0.3, 0.0]
     turn = dict(code="pass", feedback=dict(call_results=[], exception=None))
     ctx = EpisodeContext()
     assert not ctx.student_observation(history=[], **first)[1]

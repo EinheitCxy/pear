@@ -184,12 +184,28 @@ footer{border-top:1px solid var(--line);padding:20px 0 26px;font-size:13px}
     <div class="identity"><b>RetailEye</b> HEI 商超补货系统架构</div>
     <div class="tools"><a href="hei_map.html">架构图 ↗</a><button id="print" type="button">打印一页摘要</button></div>
   </div>
-  <p class="edition">研发进展　/　仿真阶段　　2026.12.28</p>
-  <h1>从取瓶到放稳，<span>已有 6 单完整示范</span></h1>
-  <p class="lead">Astra 6.3 Medium 全程决策，推理时仿真暂停。货架左右区各 3 单通过独立复验。Qwen 尚未独立完成整单。</p>
+  <p class="edition">研发进展　/　仿真阶段　　2026.12.30</p>
+  <h1>滑台受阻后，<span>已能按指令回升</span></h1>
+  <p class="lead">同一撞架工况下，回升结束时的误差从 57.29 mm 降至 0.88 mm。<a href="#lift-v3">查看驱动对照</a></p>
+  <p><strong>旧版实验已过时。</strong> 下列 6 单 Astra 示范、导航、持瓶和耗时均为历史记录。hei-sdk-v3 的自主整单成功率待测。</p>
+  <details id="lift-v3" class="fold sub evidence">
+    <summary><h3><small>12 月 30 日</small>滑台为什么卡住，怎样退出来？</h3></summary>
+    <p>滑台被层板挡住后，旧仿真驱动仍在累计下降距离。新驱动限制了这段误差，碰撞和机械限位保持有效。</p>
+    <table>
+      <thead><tr><th>同一起点，先受阻再回升</th><th>旧版</th><th>新版</th></tr></thead>
+      <tbody>
+        <tr><td>位置参考与编码器的最大差距</td><td>242.49 mm</td><td>17.19 mm</td></tr>
+        <tr><td>实际回升 10 mm 所需时间</td><td>9.85 s</td><td>1.99 s</td></tr>
+        <tr><td>7.48 秒后的高度误差</td><td>57.29 mm</td><td>0.88 mm</td></tr>
+      </tbody>
+    </table>
+    <p><strong>下降前。</strong> 在旧 01 号订单第 28 轮画面上，Qwen 看到滑台净空提示后选择向架外退 20 cm。单独验证该参数时，实测退了 19.40 cm，随后下降到目标附近，全段未碰架。</p>
+    <p><strong>已经受阻。</strong> 在旧第 29 轮画面上，模型起初要求回升到 −300 mm，复现时左腕又碰到了货架。把上一次下降的编码器起点补充给模型后，它选择回升到 −400 mm，实测达到 −400.88 mm。</p>
+    <p>两帧独立测试，模型选择和物理执行分别核验。整单自主避障与真机表现仍待验证。<a href="hei_restock_results.md#lift-v3">实验方法与限制</a></p>
+  </details>
 </header>
 <section class="order" id="order" aria-label="Astra 右区 E 单仿真回放">
-  <h2>整单回放 · 从地面补货箱到中央货架中层右前方</h2>
+  <h2>旧版整单回放 · 从地面补货箱到中央货架中层右前方</h2>
   <ol>
     <li><strong>找对商品</strong>选中 375 mL 零度可乐<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/report-site/hei-loaded/teaching/sft28-right-e/seed-1818086610/03-0.png" aria-label="查看第 3 轮 · 前置原图">第 3 轮 · 前置 ↗</a></li>
     <li><strong>右手取瓶</strong>夹住瓶盖，提离纸箱<a href="../../_assets/runs/hei-explore-qwen-5jRiaVux-study/benchmark/report-site/hei-loaded/teaching/sft28-right-e/seed-1818086610/10-0.png" aria-label="查看第 10 轮 · 前置原图">第 10 轮 · 前置 ↗</a></li>
@@ -317,7 +333,7 @@ footer{border-top:1px solid var(--line);padding:20px 0 26px;font-size:13px}
     </details>
   </details>
   <details id="decisions" class="fold">
-    <summary><h2>实验结果与下一步<small>整单示范、导航、掉瓶与货位</small></h2></summary>
+    <summary><h2>历史实验与下一步<small>旧版已过时 · 整单示范、导航、掉瓶与货位</small></h2></summary>
     <details id="order-review" class="fold sub">
       <summary><h3><small>12 月 28 日</small>这 6 单验证了什么？</h3></summary>
       <p><strong>右区 E 单。</strong> E 单共 41,330 个物理步，最后 250 步用于验收。第 19 轮左手合拢，第 20 轮右手松开。底盘分段短移，未调用 Nav2。模型思考时仿真暂停，抓取辅助关闭。执行中有过固定结构接触，放稳不代表全程无碰撞。</p>
@@ -440,7 +456,7 @@ footer{border-top:1px solid var(--line);padding:20px 0 26px;font-size:13px}
 <p><a href="hei_map.html#nav2">查看单机导航图</a> · <a href="#stack">12 项技术选型</a> · <a href="#nav2-checks">为何打开横移仍可能走不动</a> · <a href="#nav2-integration">HEI 接入条件与对照实验</a></p>
     </details>
     <details id="results" class="fold sub">
-      <summary><h3><small>明细</small>抓取实验、整单验收与性能记录</h3></summary>
+      <summary><h3><small>旧版实验已过时</small>抓取实验、整单验收与性能记录</h3></summary>
     <p><strong>空载导航。</strong> 自选站距时 8 个起点均首次到站并停稳，终点误差中位数 9.71 mm。固定首站距离时 8 个目标都计算正确，首次到达 5 个，最终到达 7 个。04 号正确计算左移 200 mm。06 在 0.96 m 和 1.09 m 均出现 106。<a href="../../_assets/runs/hei-carry-20261227/assess/controller.md">原生控制记录与误差</a> · <a href="hei_restock_results.md#loaded-navigation">持瓶与自主补货实测</a></p>
     <p><strong>12 月 23 日至 24 日的早期实验。</strong> Qwen 在 18 个开发样例中都选对了查询方式，仍有 4 次没有候选。独立的 Astra 接管实验有 8 条路线，最终放稳 0 条，可导出监督样本 0 条。接管实验早于提示更新，不能用它评价新版的闭环收益。</p>
 

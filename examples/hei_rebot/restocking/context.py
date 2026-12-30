@@ -11,7 +11,7 @@ from ..perception.camera import repeated_rgb
 from ..robot.driver import lift_max_height_mm, lift_min_height_mm, lift_position_tolerance_mm
 from ..robot.stl import JAW_ZERO_OVERLAP_MM, nominal_clearance_mm
 from .odometry import gripper_gap_mm
-from .workspace import carton_span, grasp_span, shelf_span
+from .workspace import carton_span, grasp_span, lift_clearance_note, shelf_span
 
 _MOVES = (MOBILE.keys() | MOTION.keys() | NAVIGATION.keys()) - {"finish"}
 
@@ -1043,7 +1043,7 @@ def _lift_travel(robot):
     return f"Lift {height:.0f} mm, remaining travel {down:.0f} mm down and {up:.0f} mm up."
 
 
-def _active_view(payload, history):
+def _active_view(payload, history, *, lift_risk=False):
     """Report camera limits and remaining measurement gaps without selecting a motion."""
     s, ctx = payload["sensors"], payload["episode_context"]
     if s.get("operation_frame") != "map":
@@ -1099,6 +1099,11 @@ def _active_view(payload, history):
     elif payload.get("prior") and payload["prior"][-1].get("tool") in ("move_base", "find_object"):
         if span := carton_span(ctx["exploration"], s.get("arm_fk"), task["sku"]):
             notes.append(span)
+            if not lift_risk:
+                notes.append(
+                    "The larger absolute component tells you which map axis contributes more to the distance. "
+                    "Which measured change would reduce it? Leave room for the base."
+                )
     if (n := ctx["unchanged_observations"]) >= 2:
         notes.append(f"Observation unchanged for {n} turns. Which new measurement would resolve the uncertainty?")
         repeated = _repeated_query(payload, history)
@@ -1215,12 +1220,16 @@ def _approach_note(payload, history):
     return ""
 
 
-def measurement_note(payload, history):
+def measurement_note(payload, history, *, lift_risk=False):
     """Keep the original Python references alongside the public measurement after the images."""
     note = _measurement_note(payload, history)
     if history and "navigation" in payload["sensors"] and (text := _navigation_note(history[-1])):
         note = dict(type="text", text=f"{note['text']} {text}" if note else text)
-    for extra in (_active_view(payload, history), _approach_note(payload, history), _lift_after_close(payload)):
+    for extra in (
+        _active_view(payload, history, lift_risk=lift_risk),
+        _approach_note(payload, history),
+        _lift_after_close(payload),
+    ):
         if extra:
             note = dict(type="text", text=f"{note['text']} {extra}" if note else extra)
     sensors = payload["sensors"]
@@ -1243,9 +1252,10 @@ def measurement_note(payload, history):
         geometry = _grip_geometry(payload)
         if geometry and (not note or geometry not in note["text"]):
             parts.append(geometry)
-        parts.append(
-            "How can the robot reduce the gap to the shelf? Use your observations to choose a physical action and remeasure."
-        )
+        if not lift_risk:
+            parts.append(
+                "How can the robot reduce the gap to the shelf? Use your observations to choose a physical action and remeasure."
+            )
         note = dict(type="text", text=" ".join(parts))
     if not history or not (refs := _saved_references(history[-1], "propose_grasps", "candidates")):
         return note
@@ -1810,12 +1820,14 @@ class EpisodeContext:
             episode_context=state,
         )
         payload["episode_context"]["recent"] = _motion_echo(payload, history)
+        lift_note = lift_clearance_note(sensors["navigation"], robot, payload["prior"]) if self._current_shelf else None
         notes = [
             clearance_note(sensors.get("navigation", {})),
-            measurement_note(payload, history),
+            measurement_note(payload, history, lift_risk=lift_note is not None),
             grip_note(payload) or height_note(payload) or self.bearing_note(payload),
             translation_note(payload, history),
             _shelf_change(self._previous_shelf, self._current_shelf, sensors),
+            lift_note,
         ]
         return payload, [note for note in notes if note]
 

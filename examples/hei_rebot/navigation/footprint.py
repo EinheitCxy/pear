@@ -79,6 +79,17 @@ def _model():
     return parts
 
 
+@cache
+def carriage_at_zero():
+    """HEI carriage hull in the chassis frame at zero lift, from the static URDF."""
+    poses = {"base_footprint": np.eye(4)}
+    for parent, child, origin, _, _, meshes in _model():
+        transform = poses[child] = poses[parent] @ origin
+        if child == "lift_carriage_link":
+            return np.vstack(meshes) @ transform[:3, :3].T + transform[:3, 3]
+    raise ValueError("Missing HEI lift carriage")
+
+
 def _vertices(measured):
     poses = {"base_footprint": np.eye(4)}
     points = []
