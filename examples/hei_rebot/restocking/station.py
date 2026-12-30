@@ -14,7 +14,7 @@ from ..perception.spatial import capture_sim_rgbd
 from ..restock_memory import RestockMemory
 from ..robot import driver
 from ..robot.grasps import candidates
-from ..robot.gripper import DEFAULT_DRIVE
+from ..robot.gripper import DEFAULT_DRIVE, RADIUS
 from ..scenes import retail_mjcf
 from ..scenes.retail import build
 from .decision import Decisions
@@ -40,6 +40,7 @@ from .realism import FEATURES, MotorBus, vary_scene
 
 class RestockStation(CartonPhysics):
     restock = True
+    motion_frame = None
     # Fixed horizontal base-to-TCP offset used only by the offline reference.
     script_reach_xy = (0.59, 0.23)
 
@@ -324,12 +325,31 @@ class RestockStation(CartonPhysics):
             executed_steps=0,
         )
 
+    @cached_property
+    def motion_check(self):
+        from ..robot.clearance import Clearance
+
+        return Clearance()
+
+    def motion_sample(self, tick):
+        """Unmapped bench. Only joint channels are needed for self clearance."""
+        measured = []
+        for side in ("right", "left"):
+            measured.extend(self.data.qpos[self.model.jnt_qposadr[self.arms[side]]])
+            measured.append(-self._measured_opening(side) / RADIUS)
+        measured.extend([0, 0, 0, self.measured_height_mm])
+        return measured
+
     def _execute(self, name, motions, params=None, reference="primitive"):
         self.pending = None
         try:
             self._guard()
             if params is None:
                 preflight(self, motions)
+            pose = self.motion_frame() if self.motion_frame is not None else None
+            sample = self.motion_sample(self.ticks)
+            if risk := self.motion_check.motions(sample, pose, motions, self.opening, self.base_goal):
+                return self._reject(risk)
         except ValueError as exc:
             return self._reject(str(exc))
         begin = self.ticks

@@ -1571,3 +1571,40 @@ def test_sku_sightings_outside_top_three_remain_searchable_without_a_cad_fit(tmp
         assert not previous["current"] and previous["history"] == [hit]
         session.shelves.reset()
         assert not retrieve_memory(session.shelves.summary(), sku="900004")["history"]
+
+
+def test_predicted_collision_cancels_before_velocity_and_allows_retry_after_park(tmp_path):
+    from examples.hei_rebot.navigation.control import PredictedCollision
+
+    rig, ros, live = setup(tmp_path, "canceled")
+
+    def reject(command):
+        if any(command):
+            raise PredictedCollision("shelf_collision_predicted (left wrist)")
+        return lambda steps: rig.advance(command, steps)
+
+    rig.prepare = reject
+    with closing(live):
+        reply = live.navigate(x=0.4, y=0, yaw=0)
+        assert reply["status"] == "canceled" and reply["stopped"]
+        assert reply["reason"] == "shelf_collision_predicted (left wrist)"
+        assert ros.frames[-1]["cancel"] and not rig.pose.any()
+        live.check_released()
+    replay_out = tmp_path / "replay"
+    replay_out.mkdir()
+    rig = Rig()
+    rig.prepare = reject
+    with closing(NavigationSession(rig, live.config, replay_out, replay=live.out / "navigation.jsonl")) as session:
+        assert session.navigate(x=0.4, y=0, yaw=0) == reply
+        session.check_released()
+        assert not rig.pose.any()
+    rows = [json.loads(line) for line in (live.out / "navigation.jsonl").read_text().splitlines()]
+    blocked = next(row["response"] for row in rows if "motion_risk" in (row.get("response") or {}))
+    blocked.update(raw_wall_age_ms=160, advance_cpu_ms=0, other_wall_ms=160)
+    expired = tmp_path / "expired.jsonl"
+    expired.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    modified = tmp_path / "modified"
+    modified.mkdir()
+    with closing(NavigationSession(Rig(), live.config, modified, replay=expired)) as session:
+        with pytest.raises(ValueError, match="No valid velocity"):
+            session.navigate(x=0.4, y=0, yaw=0)

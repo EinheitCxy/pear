@@ -33,6 +33,7 @@ class SensorRig:
         self.raw_sources = {}
         self.initial = None
         self.survey = None
+        self.motion_check = None
         self._wheel_origin = np.zeros(3)
         self._pending_fixes = []
         self.fine_motion = None
@@ -282,6 +283,10 @@ class SensorRig:
         self.odometry.begin_motion(start)
         try:
             before = self._exposure()
+            if not lost and self.motion_check is not None:
+                measured = self.encoders_at(start)
+                if risk := self.motion_check.sweep(measured, measured, self.pose(), request):
+                    return dict(status="execution_failed", reason=risk, executed_steps=0)
         except (OSError, ValueError) as exc:
             return self._interrupted_exposure(request, start, exc)
         sim.stage = sim.phase = "move_base"

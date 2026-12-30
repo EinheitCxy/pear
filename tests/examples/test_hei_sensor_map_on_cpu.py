@@ -940,3 +940,26 @@ def test_lost_map_can_show_local_rotation_without_recovering_a_pose(monkeypatch,
         assert "disputed_depth" in text
     else:
         assert "0.5" in text and "0.0002" in text and "RGB-D" in text
+
+
+def test_sensor_move_and_nav_share_rotated_measured_shelf_before_first_step(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from examples.hei_rebot.navigation.control import PredictedCollision
+    from examples.hei_rebot.navigation.hei import StationNavigation
+    from examples.hei_rebot.navigation.trial import controlled_map
+
+    rig = moving_station(monkeypatch)
+    path = controlled_map(tmp_path, initial=rig.initial)
+    config = json.loads(path.read_text())
+    # At yaw +pi/2 the left fingertips project to map Y=3.317 m, X near 1.77 m.
+    config["shelves"][0].update(origin=[1.71, 3.355, 0.917], width=0.11, depth=0.04, yaw=0)
+    path.write_text(json.dumps(config))
+    nav = StationNavigation(rig.sim, path, tmp_path, sensors=rig)
+    with closing(nav.session):
+        blocked = rig.move_base(0, 0.12, 0)
+        assert blocked["reason"].startswith("shelf_collision")
+        assert blocked["executed_steps"] == rig.sim.ticks == 0
+        with pytest.raises(PredictedCollision, match="shelf_collision"):
+            nav.session.drive.prepare((0.30, 0, 0))
+        assert rig.sim.ticks == 0 and not rig.sim.base_velocity.any()

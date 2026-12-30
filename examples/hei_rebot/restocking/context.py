@@ -670,13 +670,21 @@ def height_note(payload):
 
 def clearance_note(nav):
     """Render the same measured distances after the images, once per distinct shelf face."""
-    if "static_envelope_m" not in nav or not nav["shelf_map"]["shelves"]:
+    if nav.get("localization") == "unavailable":
+        return dict(
+            type="text", text="Map pose unavailable. Shelf clearance is unknown. Arm self checks remain active."
+        )
+    if "static_envelope_m" not in nav:
         return None
+    if not nav["shelf_map"]["shelves"]:
+        return dict(type="text", text="No measured deck extents. Clearance beyond observed structure is unknown.")
     lines = [
         f"Surveyed free space for the current {nav['static_envelope_m']:.3f} m robot rotation radius. "
         "Perpendicular standoffs in metres from each front point, ignoring moving obstacles and carried items."
     ]
     seen = set()
+    if any(shelf.get("unknown_cells", 0) for shelf in nav["shelf_map"]["shelves"]):
+        lines.append("Some shelf cells are unseen. Their contents and clearance are unknown even after a motion check.")
     for shelf in nav["shelf_map"]["shelves"]:
         name = shelf["name"]
         for label, ranges in shelf["static_standoff_m"].items():

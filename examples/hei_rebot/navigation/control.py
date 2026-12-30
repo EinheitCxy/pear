@@ -18,6 +18,10 @@ class MotorFeedbackUnavailable(ValueError):
     """The current HEI sample cannot be used for geometry or motion."""
 
 
+class PredictedCollision(ValueError):
+    """A requested velocity would sweep the HEI through measured structure."""
+
+
 def _finite(value):
     try:
         return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)

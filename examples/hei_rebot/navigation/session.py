@@ -13,7 +13,7 @@ from uuid import uuid4
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .control import MAX_AGE, ZERO, MotorFeedbackUnavailable, VelocityLease, receipt
+from .control import MAX_AGE, ZERO, MotorFeedbackUnavailable, PredictedCollision, VelocityLease, receipt
 from .maps import Shelf, ShelfMap, StaticMap, depth_clouds
 from .params import padded, polygon
 
@@ -65,10 +65,10 @@ def _owned(response, action_id):
     return isinstance(current, str) and bool(current.strip()) and action_id in (None, current)
 
 
-def _outcome(action):
+def _outcome(action, risk=None):
     status = action["status"]
     if action["cancel_at"] is not None:
-        return ("canceled" if status == "canceled" else "failed"), "timeout"
+        return ("canceled" if status == "canceled" else "failed"), risk or "timeout"
     return status, action.get("reason")
 
 
@@ -146,7 +146,7 @@ class NavigationSession:
             raise ValueError("Invalid navigation timeout")
         self.timeout = timeout
         self.grid = StaticMap.load(self.config.parent / spec["map"], name=spec["name"], revision=spec["revision"])
-        shelves = [Shelf(**s) for s in spec["shelves"]]
+        self.decks = shelves = [Shelf(**s) for s in spec["shelves"]]
         self.shelves = ShelfMap(self.grid.name, self.grid.revision, shelves)
         self.binding = dict(map=self.grid.summary(), initial=self.initial, dt=drive.dt)
         self.transport, self.lease = transport, VelocityLease()
@@ -349,6 +349,7 @@ class NavigationSession:
         quiet, stop_polls, action_id = 0, 0, None
         raw_stamp = None
         canceling = False
+        risk = None
         while True:
             event = self._event("control", "finish")
             if event["event"] == "finish":
@@ -365,7 +366,7 @@ class NavigationSession:
                 if terminal:
                     if not _confirmed(action) or action["goal_id"] != goal_id or not _owned(action, action_id):
                         raise ValueError("Inconsistent terminal action")
-                    status, reason = _outcome(action)
+                    status, reason = _outcome(action, risk)
                 else:
                     status, reason = "failed", result["reason"]
                 return status, reason, terminal, stopped, result
@@ -384,10 +385,22 @@ class NavigationSession:
                 action_id = response.get("action_id")
                 if "delivery" not in response or "raw_wall_age_ms" not in response:
                     raise ValueError("Incomplete delivery record")
+                updated, raw_stamp = self._offer(goal_id, response, raw_stamp)
+                if "motion_risk" in response:
+                    _, original = self._delivery(updated, raw_stamp, _recorded_expiry(response), canceling)
+                    if not any(original):
+                        raise ValueError("No valid velocity for collision prediction")
+                    try:
+                        self.drive.prepare(original)
+                    except PredictedCollision as exc:
+                        risk = str(exc)
+                    else:
+                        raise ValueError("Navigation collision prediction did not reproduce")
+                    if risk != response["motion_risk"] or response["delivery"] != "canceling":
+                        raise ValueError("Inconsistent navigation collision prediction")
                 canceling |= response["delivery"] == "canceling"
                 if canceling:
                     self.lease.revoke()
-                updated, raw_stamp = self._offer(goal_id, response, raw_stamp)
                 mode, command = self._delivery(updated, raw_stamp, _recorded_expiry(response), canceling)
                 if mode != response["delivery"] or list(command) != event["velocity"]:
                     raise ValueError("Navigation command and delivery mismatch")
@@ -489,6 +502,7 @@ class NavigationSession:
                 # The constructor cannot submit a goal. A failed exchange below can.
                 return "failed", "transport_unavailable", False
         start, index, canceled = self.drive.tick, 0, None
+        risk = None
         action_id = None
         sent = deque(maxlen=8)
         raw_stamp = issued = None
@@ -534,7 +548,7 @@ class NavigationSession:
             if terminal:
                 self._active_goal = None
                 self._terminal = dict(response, cancel_at=canceled)
-                return *_outcome(self._terminal), True
+                return *_outcome(self._terminal, risk), True
             updated, raw_stamp = self._offer(goal_id, response, raw_stamp)
             if raw_stamp is None:
                 issued = None
@@ -553,10 +567,18 @@ class NavigationSession:
             prepared = None
             if any(command):
                 # The station needs one more whole-robot sample to preserve the other motor targets.
-                prepared = self.drive.prepare(command)
-                expired, ages = self._command_age(issued)
-                if expired:
-                    delivery, command, prepared = "expired_wall", ZERO, None
+                try:
+                    prepared = self.drive.prepare(command)
+                except PredictedCollision as exc:
+                    risk = str(exc)
+                    canceled = self.now
+                    self.lease.revoke()
+                    delivery, command = "canceling", ZERO
+                    ages["motion_risk"] = risk
+                else:
+                    expired, ages = self._command_age(issued)
+                    if expired:
+                        delivery, command, prepared = "expired_wall", ZERO, None
             valid = min(steps, self._valid_steps(raw_stamp)) if any(command) else steps
             self._apply(command, valid, dict(response, delivery=delivery, **ages), sample, prepared=prepared)
             if self.drive.tick != next_tick - steps + valid:

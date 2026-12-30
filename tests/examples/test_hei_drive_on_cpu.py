@@ -356,3 +356,21 @@ def test_contact_evidence_handles_order_duplicates_and_inactive_pairs():
     sim.data.contact.geom[0] = [1, 4]
     sim._contacts()
     assert sim.other_pad_contact
+
+
+def test_preflight_rejects_arm_self_collision_before_motor_bus(drive_bench):
+    from examples.hei_rebot.restocking import RestockStation
+
+    sim = RestockStation(model=drive_bench, episode_seed=0, optical_backend="mujoco", features=("bus",))
+    try:
+        sim.start_decisions()
+        before = sim.data.qpos.copy()
+        goal = np.array([-0.46, -1.25, -0.02, 1.5, -0.16, 2.73])
+        reply = sim._drive("left", goal, "hold", 1)
+        assert reply["status"] == "execution_failed" and reply["reason"].startswith("self_collision")
+        assert sim.ticks == reply["executed_steps"] == 0
+        np.testing.assert_array_equal(before, sim.data.qpos)
+        assert not sim.bus.history and not sim.failure
+        assert sim.set_lift(-10)["status"] == "moved"
+    finally:
+        sim.close()

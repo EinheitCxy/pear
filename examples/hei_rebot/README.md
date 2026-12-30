@@ -10,6 +10,13 @@ This simulation recipe uses [RPent](https://github.com/RLinf/RPent) for toolkit 
 
 ## Evidence and limits
 
+**Whole-body motion checks, 30 December.** The supermarket station now checks
+the swept HEI CAD before arm, gripper and lift commands. With a measured map it
+also checks shelf geometry during base motion and each Nav2 velocity interval.
+Read the [collision and recovery rules](navigation/README.md#整机运动防碰撞).
+An earlier run tagged `hei-sdk-v3` may predate these checks. Its trajectories and
+success rates should be compared separately. The motor model did not change.
+
 **Historical experiments are out of date for lift control.** The bus simulation
 now records `hei-sdk-v3` in `episode.json` and `report.json`. Keep runs with
 older or missing profiles separate when comparing motion, contact, placement or

@@ -221,6 +221,8 @@ Never use a product location as the chassis goal.
 static_standoff_m gives conservative [min,max] intervals for the robot envelope along each front normal.
 Read left, right or whole for the relevant part. Empty means no confirmed interval.
 Use move_base for relative deltas and navigate for absolute map poses.
+Predicted self or shelf collisions can reject a motion or cancel navigation. Check the reason and
+choose another path. Unseen space is unknown. Even a passed check can miss shelves, posts or a carried item.
 Read status (reached, failed, canceled or unavailable), reason, receipt_id, frame and stopped.
 target, measured and error use [x,y,yaw]. Error is target minus measured with the shortest yaw difference.
 Null means unknown. Recheck fresh images, localization and clearance after travel.

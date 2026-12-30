@@ -12,7 +12,7 @@ from ..restocking.motion import observed_step
 from ..robot.arm_fk import _chains, _origin
 from ..robot.channels import CHANNELS, world_velocity
 from ..sim import URDF
-from .control import ZERO, host_action
+from .control import ZERO, PredictedCollision, host_action
 from .footprint import ARM_MARGIN, LocalFootprint
 from .self_mask import link_mask
 
@@ -93,6 +93,7 @@ class StationDrive:
     def __init__(self, sim, capture=None, *, sensors=None):
         self.sim = sim
         self.sensors = sensors
+        self.motion_check = None
         if sensors is not None:
             if capture is not None:
                 raise ValueError("Sensor navigation owns both state and camera capture")
@@ -152,6 +153,9 @@ class StationDrive:
         state = self._state()
         if tuple(state["names"]) != CHANNELS:
             raise ValueError("Unexpected HEI channel order")
+        if self.motion_check is not None:
+            if risk := self.motion_check.velocity(state["measured"], self.sim.motion_frame(), command):
+                raise PredictedCollision(risk)
         action = host_action(dict(zip(CHANNELS, state["target"], strict=True)), command)
         return partial(self._advance, action)
 
@@ -182,17 +186,31 @@ class StationNavigation:
     """Keep navigation events in the same station timeline as manipulation."""
 
     def __init__(self, sim, config, out, *, capture=None, replay=None, sensors=None):
+        from ..robot.clearance import Clearance
         from .session import NavigationSession
+        from .structures import surveyed_clearance
 
         self.sim = sim
         self.sensors = sensors
         drive = StationDrive(sim, capture, sensors=sensors)
         self.session = NavigationSession(drive, config, out, replay=replay)
+        if sensors is not None and sensors.survey is not None:
+            screen = surveyed_clearance(sensors.survey)
+        else:
+            screen = Clearance(self.session.decks)
+        if sensors is not None:
+            sensors.motion_check = screen
+            sim.motion_sample = sensors.encoders_at
+        sim.motion_check = drive.motion_check = screen
+        sim.motion_frame = self.motion_frame
         self.idle_base = self.session.drive.idle_base
         self.observe = self.session.observe
         self.candidates = self.session.candidates
         self.record = self.session.record
         self.check_released = self.session.check_released
+
+    def motion_frame(self):
+        return self.session._read()[0]
 
     def arm_mask(self, frame):
         """Reuse the encoder-based mask only for the current front exposure."""
