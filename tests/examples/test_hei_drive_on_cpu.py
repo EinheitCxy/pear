@@ -8,7 +8,7 @@ pytest.importorskip("hei_robot_mujoco_physics_scene")
 
 import mujoco as mj
 
-from examples.hei_rebot.restocking.drive import BaseDrive, add_base_motors
+from examples.hei_rebot.restocking.drive import BaseDrive, JointDrive, add_base_motors
 from examples.hei_rebot.restocking.motion import base_path
 
 
@@ -167,6 +167,47 @@ def test_base_traction_and_wall(wall):
         else:
             assert data.qpos[0] == pytest.approx(start[0] + delta, abs=0.001)
     assert not data.xfrc_applied.any() and not data.qfrc_applied.any()
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_lift_reverses_after_pushing_against_a_shelf(sign):
+    # The physical stop is 40 mm from home in the commanded direction.
+    model = mj.MjModel.from_xml_string(f"""
+    <mujoco>
+      <option timestep="0.002" integrator="implicitfast" gravity="0 0 0"/>
+      <worldbody>
+        <geom type="box" pos="0 0 {-0.35 + sign * 0.06}" size=".1 .1 .01"/>
+        <body>
+          <joint name="lift_joint" type="slide" axis="0 0 1"/>
+          <geom type="box" size=".01 .01 .01" mass="6"/>
+        </body>
+      </worldbody>
+      <actuator><position name="hei_physics_lift_joint" joint="lift_joint" kp="1200"
+                          forcerange="-1500 1500"/></actuator>
+    </mujoco>
+    """)
+    data = mj.MjData(model)
+    data.qpos[0] = -0.35
+    packet = np.zeros(13)
+    packet[-1] = data.qpos[0]
+    drive = JointDrive(packet, model.opt.timestep)
+    drive.configure_lift(model)
+    sent = 0
+    for tick in range(11500):
+        packet[-1] = -0.35 + (sign * 0.08 if tick < 8000 else 0)
+        elapsed = None
+        if tick * 30 // 500 > sent:
+            sent += 1
+            elapsed = 1 / 30
+        drive.step(packet, 30, data.qpos[0] * 1000, elapsed, 1.0)
+        data.ctrl[0] = drive.reference[-1]
+        mj.mj_step(model, data)
+        if tick == 7999:
+            assert data.ncon > 0 and sign * data.actuator_force[0] > 0
+            assert data.qpos[0] == pytest.approx(-0.35 + sign * 0.04, abs=0.002)
+        if tick == 8999:
+            assert data.ncon == 0
+    assert data.qpos[0] == pytest.approx(-0.35, abs=0.001)
 
 
 def test_static_fixture_clearance_matches_dense_overlaps():

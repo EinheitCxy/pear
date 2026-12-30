@@ -34,7 +34,7 @@ max_loop_freq_hz = 30
 
 
 def profile(*, bus_enabled: bool) -> str:
-    return "hei-sdk-v2" if bus_enabled else "hei-sdk-v1"
+    return "hei-sdk-v3" if bus_enabled else "hei-sdk-v1"
 
 
 def arm_bounds(arm):

@@ -9,6 +9,10 @@ from .wheels import ROLLING, WheelDrive
 
 _WHEEL_TO_BODY = np.linalg.pinv(ROLLING)
 
+# Simulation only. Allow one full-speed braking interval of following error
+# so the velocity bridge cannot store seconds of motion against a stop.
+_LIFT_LEAD_MM = abs(driver.lift_mm_per_rad) * driver.lift_max_speed_rad_s**2 / driver.lift_max_accel_rad_s2
+
 
 class JointDrive:
     """Causal reference for the two POS_VEL arms and the VEL lift on the motor bus."""
@@ -57,7 +61,15 @@ class JointDrive:
         position += velocity * self.dt
 
         # Integrate the held motor speed into the upstream lift position actuator.
-        z = self.reference[-1] * 1000 + self.lift_rad_s * driver.lift_mm_per_rad * self.dt
+        previous = self.reference[-1] * 1000
+        delta = self.lift_rad_s * driver.lift_mm_per_rad * self.dt
+        z = previous + delta
+        # Suppress only excess travel. Never jump to a displaced encoder or
+        # impede unwinding when external forces move the carriage.
+        if delta > 0:
+            z = min(z, max(previous, measured_mm + _LIFT_LEAD_MM))
+        elif delta < 0:
+            z = max(z, min(previous, measured_mm - _LIFT_LEAD_MM))
         self.reference[-1] = max(driver.lift_min_height_mm, min(driver.lift_max_height_mm, z)) / 1000
 
 

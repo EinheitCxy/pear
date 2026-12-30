@@ -140,6 +140,7 @@ class RestockStation(CartonPhysics):
         self.origins = self.data.xpos[self.neighbors].copy()
         self.episode = dict(
             seed=seed,
+            driver_profile=driver.profile(bus_enabled=self.bus is not None),
             scene_seed=scene_seed,
             upper_z=upper_z,
             sku=sku,

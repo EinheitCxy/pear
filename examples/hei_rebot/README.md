@@ -2241,8 +2241,13 @@ uv run --no-project python -m examples.hei_rebot.restock --episode-seed 0 --scen
   tick. Local feedback still runs every tick. `command_sent_s` records the send
   time of the applied packet, with -1 for initial hold. This operates separately
   from `--inference-physics`. It does not simulate packet loss or a watchdog.
-  The `hei-sdk-v2` simulation profiles arm position references, uses encoder
+  The `hei-sdk-v3` simulation profiles arm position references, uses encoder
   feedback for lift velocity and limits individual wheel commands with `wheels`.
+  The simulated lift converts velocity to a position reference. It can advance
+  ahead of the encoder by at most one full-speed braking interval of travel
+  (28.65 mm/s × 0.60 s ≈ 17.19 mm). External displacement never snaps the
+  reference to the encoder. This simulation assumption limits sustained servo
+  loading during a stall. Hardware stall force has not been calibrated.
   In `controls.npz`, `drive_trace[t]` holds four rows for host target, received
   target, drive reference and post-step measurement. Each row has six left
   and six right joints (rad), then lift (m). `lift_motor_rad_s` records the
