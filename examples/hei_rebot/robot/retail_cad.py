@@ -1,7 +1,9 @@
 """Quantize the outside of supplier CAD into axial bands, with no physics meshes."""
 
 import csv
+import re
 from functools import lru_cache
+from io import BytesIO
 
 import numpy as np
 
@@ -25,13 +27,19 @@ def _shell(path, height, radii):
     vertices, triangles = [], []
     with path.open("rb") as stream:
         for line in stream:
-            if line.startswith(b"v "):
+            if line[:2] == b"v ":
                 vertices.append(line[2:])
-            elif line.startswith(b"f "):
-                triangles.append([int(i.split(b"/", 1)[0]) - 1 for i in line.split()[1:]])
+            elif line[:2] == b"f ":
+                triangles.append(line[2:])
     points = np.fromstring(b" ".join(vertices), sep=" ").reshape(-1, 3)
-    faces = np.asarray(triangles)
-    if not len(points) or not len(faces) or faces.shape[1] != 3 or np.any(faces < 0):
+    # Drop OBJ texture/normal suffixes in bulk. Keep rows so a quad cannot become two triangles.
+    indices = b"".join(triangles)
+    if b"/" in indices:
+        indices = re.sub(rb"(?<=\d)/\S*", b"", indices)
+    if not len(points) or not triangles or indices.translate(None, b"0123456789+- \t\r\n"):
+        raise ValueError(f"Expected a triangular CAD shell in {path}")
+    faces = np.loadtxt(BytesIO(indices), comments=None, dtype=np.int64, ndmin=2) - 1
+    if faces.shape != (len(triangles), 3) or np.any(faces < 0):
         raise ValueError(f"Expected a triangular CAD shell in {path}")
     # Each slab's outermost radius occurs at a vertex or an intersected triangle edge.
     scale = (len(radii) - 1) / height
@@ -43,8 +51,9 @@ def _shell(path, height, radii):
     cuts_band = index[a] != index[b]
     a, b = a[cuts_band], b[cuts_band]
     up = index[a] < index[b]
-    edges = np.column_stack((np.where(up, a, b), np.where(up, b, a)))
-    a, b = np.unique(edges, axis=0).T
+    # One integer per edge avoids a structured sort of vertex pairs.
+    edges = np.where(up, a, b) * len(points) + np.where(up, b, a)
+    a, b = np.divmod(np.unique(edges), len(points))
     cuts = index[b] - index[a]
     # Group the cuts by edge. Each height boundary contributes to both adjacent slabs.
     origin = np.repeat(np.arange(len(a)), cuts)

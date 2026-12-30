@@ -6,6 +6,21 @@ import pytest
 from examples.hei_rebot.scenes.cola import PRODUCTS, Package
 
 
+def test_cad_profile_keeps_face_boundaries_and_ignores_uv_and_normal_indices(tmp_path):
+    from examples.hei_rebot.robot.retail_cad import _shell
+
+    path = tmp_path / "label.obj"
+    vertices = "v .03 0 0\nv .03 0 .1\nv .01 0 .1\nv .01 0 0\n"
+    path.write_text(vertices + "f 1/5 2//7 3/8/9\nf 1 3 4")
+    radii = np.zeros(101)
+    _shell(path, 0.1, radii)
+    np.testing.assert_allclose(radii, 0.03)
+    for malformed in ("f 1 2 3 4\nf 1 2", "f 1 2.5 3", "f 1 /8 2 3", "f 0 2 3", "f -1 2 3", ""):
+        path.write_text(vertices + malformed)
+        with pytest.raises(ValueError):
+            _shell(path, 0.1, radii.copy())
+
+
 def test_grasp_nominal_bound_uses_the_supplied_pad_material():
     from dataclasses import replace
 
