@@ -912,9 +912,45 @@ even if three later tools ran in that cell. Each candidate keeps its zero-based
 index, approach, `contact_xyz` (metres, rounded to 0.1 mm) and `width_mm`.
 A single candidate also retains its TCP poses and rotation. After closure,
 `since_close_mm[arm].proposal_before_close` can retain a uniquely matched
-candidate from the model's last grasp command. A single proposal can also be
-kept without a matching index. Neither confirms which object was contacted.
+candidate from the model's last grasp command. A new observation or query
+does not erase a pose already commanded. After a pre-grasp, the original
+candidate can still match a subsequent grasp pose by the same arm at its exact
+XYZ and quaternion. A conflicting source, an intervening base or lift motion,
+or a pre-grasp alone cannot establish that match. The turn and contact point
+describe the command's source. Use current sensors to check the object.
+A single proposal can also be kept without a matching index. Neither confirms
+which object was contacted.
 Actual contact forces are available only in offline analysis.
+
+#### Tracking a bottle after closing
+
+The sensor-map loop adds `sensors.bottle_pose[arm]` to each new decision view
+after a unique commanded grasp matches the arm, pad position and quaternion.
+Both `propose_grasps` forms use the same [estimator](perception/in_hand.py).
+The CAD query supplies a signed upright prior. A front-box query starts with
+an unsigned axis and tests both ends against the ordered package profile.
+`profile_sku` identifies the shape assumption. It cannot authenticate a SKU.
+With no known profile the local RGB-D grasp still works and the base is unknown.
+
+| Source | What the estimate means |
+|---|---|
+| `front_rgbd` | The current depth fitted the package near the measured pads. The encoder mask removes the arm. A wide flat patch is excluded near the shelf. `residual_mm` measures the profile fit. |
+| `rigid_prediction` | The last depth fit moved with the measured hand for one observation, at most 1,000 ticks later. The rack clearance changed by at most 2 mm and the wrist patch remained similar. |
+| `unavailable` | The position fields are null. Read `reason` and the new images. Opening ends the track. |
+
+`bottom_xyz` is the centre of the base in map metres. `axis_xyz` points
+toward the cap. `tilt_deg` measures deviation from upright. `lowest_z_m`
+uses the entire tilted CAD profile and can lie below the centre of the base.
+Check shelf overlap in XY before interpreting the height difference.
+`reference_tick` identifies the depth measurement behind either estimate.
+The wrist signal compares a textured RGB patch projected from the intended
+contact with nominal HEI wrist calibration. A change can also reflect lighting
+or occlusion. These estimates neither verify contact nor command motion.
+Qwen still chooses the arm, poses, release timing and `navigate(x, y, yaw)`.
+
+The SFT check compares independently replayed requests and reconstructs the
+hand history from the public depth fits, wrist images and encoder samples.
+The compact log alone cannot reproduce a fit without the original depth.
 
 After a successful query the next observation can also show the exact Python
 references, such as `poses["candidates"][0]` and `poses["candidates"][1]`.
@@ -1624,10 +1660,9 @@ finger gap near the proposed width after closing is ambiguous. The policy may
 compare images across a small lift to check whether the selected item moves.
 At closure a unique match to the commanded `xyz`, `quaternion_xyzw` and arm
 retains the candidate index, approach, nominal width and intended contact
-midpoint. Moving to `pre_xyz` alone cannot establish this match. With a CAD
-bottom estimate, the observation can also compare the current pad height
-minus its nominal offset with the measured shelf. The resulting bottom
-height assumes an upright grasp with no slip. It is a hypothesis. Later
+midpoint. Moving to `pre_xyz` alone cannot establish this match. The
+[bottle estimate](#tracking-a-bottle-after-closing) supersedes the upright
+offset when tracking is active, including when the estimate is unavailable. Later
 queries do not rewrite the reference for a closed hand. Lift feedback compares
 encoder travel, pad displacement and the gap with the proposed local width.
 The conditional bottle height and shelf distance require positive nominal

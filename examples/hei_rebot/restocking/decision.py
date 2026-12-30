@@ -237,6 +237,11 @@ whole turns assumed from wheel odometry in addition to tracking.visual yaw. If o
 is available, visual_reason says why. Wheels can spin while the chassis barely moves. If the map
 is unavailable, do not treat wheel travel as a position. Read sensors.last_fine_motion for the source.
 close_sample records encoder gap_mm, pad_xyz and approach_axis at closure even before another motion in the same cell.
+arm_fk.closing_axis spans the jaws. After a matched grasp, sensors.bottle_pose[arm] estimates the bottom
+centre in map metres and axis from bottom to cap, assuming profile_sku. tilt_deg is from upright.
+lowest_z_m is the lowest point on that tilted profile. Check XY alignment before comparing shelf heights.
+front_rgbd fits this view. rigid_prediction moves a previous fit with the hand for one occluded view.
+unavailable has no position. A changed wrist patch may indicate slip. None proves contact, identity or support.
 Robot x.vel, y.vel, theta.vel are wheel-derived body m/s, m/s, rad/s. base_from_start_m_rad
 is the change in map x,y,yaw. Exploration views use map positions and headings.
 Reobserve before using an old estimate. No trajectory library is attached to this experiment."""

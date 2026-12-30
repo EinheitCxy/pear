@@ -26,12 +26,27 @@ def _origin(joint):
 
 
 @cache
+def _joints():
+    from ..sim import URDF
+
+    return {node.attrib["name"]: node for node in parse(URDF).findall("joint")}
+
+
+@cache
+def wrist_from_pad(side):
+    """The wrist camera and the midpoint between both racks share the last arm link."""
+    joints = _joints()
+    camera = _origin(joints[f"{side}_wrist_camera_joint"]) @ _origin(joints[f"{side}_wrist_camera_optical_joint"])
+    return np.linalg.inv(camera) @ _chains()[side][2]
+
+
+@cache
 def _chains():
     # Only read the static robot description. Both mounts and the front camera
     # are fixed to the carriage, so the transform needs no base or lift truth.
-    from ..sim import PREFIX, URDF
+    from ..sim import PREFIX
 
-    joints = {node.attrib["name"]: node for node in parse(URDF).findall("joint")}
+    joints = _joints()
     camera = _origin(joints["front_camera_joint"]) @ _origin(joints["front_camera_optical_joint"])
     chains = {}
     for side, prefix in PREFIX.items():
@@ -68,6 +83,7 @@ def arm_fk(robot, world_from_camera):
         result[side] = dict(
             mount_xyz=mount[:3, 3].round(4).tolist(),
             pad_xyz=measured[:3, 3].round(4).tolist(),
+            closing_axis=measured[:3, 0].round(5).tolist(),
             approach_axis=measured[:3, 2].round(5).tolist(),
             target_error_mm=((target[:3, 3] - measured[:3, 3]) * 1000).round(2).tolist(),
         )

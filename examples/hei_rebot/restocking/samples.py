@@ -111,6 +111,7 @@ class _CameraInfo(Args):
 class _ArmFK(Args):
     mount_xyz: XYZ
     pad_xyz: XYZ
+    closing_axis: XYZ
     approach_axis: XYZ
     target_error_mm: XYZ
 
@@ -131,7 +132,12 @@ def _public_sensors(data, blocks, sources, robot):
             return False
         if sensors.arm_fk is not None and (
             set(sensors.arm_fk) != {"left", "right"}
-            or any(not math.isclose(math.hypot(*a.approach_axis), 1, abs_tol=1e-4) for a in sensors.arm_fk.values())
+            or any(
+                abs(math.hypot(*a.approach_axis) - 1) > 1e-4
+                or abs(math.hypot(*a.closing_axis) - 1) > 1e-4
+                or abs(sum(x * z for x, z in zip(a.closing_axis, a.approach_axis, strict=True))) > 1e-4
+                for a in sensors.arm_fk.values()
+            )
         ):
             return False
         for camera, block in zip(CAMERAS, blocks[2:7:2], strict=True):

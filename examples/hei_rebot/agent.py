@@ -99,10 +99,13 @@ class Agent:
             )
             if rig.fine_motion is not None:
                 sensors["last_fine_motion"] = rig.fine_motion
+        self_mask = None
         if student.navigation is not None:
             sensors["navigation"] = student.navigation.observe(front, robot, frame_id=frame_id)
+            if rig is not None and self.episode_context.tracking_grasp:
+                self_mask = student.navigation.arm_mask(front)
         payload, notes = self.episode_context.student_observation(
-            task, robot, sensors, self.history, images, views.depth_sources
+            task, robot, sensors, self.history, images, views.depth_sources, front=front, self_mask=self_mask
         )
         text = observation_text(payload)
         blocks = [dict(type="text", text=text)]

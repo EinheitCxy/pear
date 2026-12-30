@@ -98,7 +98,9 @@ def test_front_fit_and_grasp_share_the_request_motor_sample():
         return motor
 
     rig.state = motors
-    nav = SimpleNamespace(sensors=rig, candidates=None, observe=lambda *a, **k: dict(pose=rig.initial))
+    nav = SimpleNamespace(
+        sensors=rig, candidates=None, session=SimpleNamespace(view=None), observe=lambda *a, **k: dict(pose=rig.initial)
+    )
     agent = Agent(sim, navigation=nav)
     obs = json.loads(agent.request()["messages"][1]["content"][0]["text"])
     views = agent.bridge.views

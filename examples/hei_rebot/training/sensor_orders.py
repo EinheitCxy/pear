@@ -17,6 +17,7 @@ from ..astra import Astra, sensor_layout
 from ..cells import Cells, _validate
 from ..navigation.control import receipt as navigation_receipt
 from ..perception.camera import CAMERAS
+from ..perception.in_hand import MAX_PREDICTION_TICKS
 from ..restocking.context import EpisodeContext
 from ..restocking.decision import student_prompt
 from ..restocking.odometry import gripper_gap_mm, possible_close_gaps_mm
@@ -37,6 +38,7 @@ from ..robot.stl import nominal_clearance_mm
 _TOOLS = set(GRASPS | MOBILE | MOTION | NAVIGATION | SPATIAL) | {"get_planogram"}
 _PUBLIC_DEPTH = dict(front="rgbd", left_wrist="none", right_wrist="none")
 _PUBLIC_SENSORS = {
+    "bottle_pose",
     "cameras",
     "base_from_start_m_rad",
     "gripper_gap_mm",
@@ -402,6 +404,65 @@ def _public_navigation(nav, tick, dt):
     return reading.localization == "front_rgbd_survey_wheel_odometry"
 
 
+class _BottlePose(Args):
+    profile_sku: str | None
+    source: Literal["front_rgbd", "rigid_prediction", "unavailable"]
+    bottom_xyz: XYZ | None
+    lowest_z_m: float | None
+    axis_xyz: XYZ | None
+    tilt_deg: float | None = Field(ge=0, le=180)
+    reference_tick: int | None = Field(ge=0)
+    wrist: Literal["baseline", "similar", "changed", "unavailable"]
+    residual_mm: float | None = Field(default=None, ge=0, le=2.5)
+    reason: (
+        Literal[
+            "no_map_pose",
+            "inconsistent_gap",
+            "no_profile",
+            "outside_grasp",
+            "no_unique_fit",
+            "unconfirmed_grip",
+            "stale_measurement",
+        ]
+        | None
+    ) = None
+
+
+def _public_bottle_poses(poses, tick):
+    if not isinstance(poses, dict) or not poses or not poses.keys() <= {"left", "right"}:
+        return False
+    for value in poses.values():
+        try:
+            pose = _BottlePose.model_validate(value)
+        except ValueError:
+            return False
+        fields = (pose.bottom_xyz, pose.lowest_z_m, pose.axis_xyz, pose.reference_tick, pose.tilt_deg)
+        if pose.source == "unavailable":
+            if any(f is not None for f in fields) or pose.reason is None or "residual_mm" in value:
+                return False
+            continue
+        if any(f is None for f in fields) or "reason" in value or not pose.profile_sku:
+            return False
+        axis = pose.axis_xyz
+        tilt = math.degrees(math.atan2(math.hypot(*axis[:2]), axis[2]))
+        if (
+            pose.lowest_z_m > pose.bottom_xyz[2]
+            or abs(math.hypot(*axis) - 1) > 1e-4
+            or abs(tilt - pose.tilt_deg) > 0.006
+        ):
+            return False
+        if pose.source == "front_rgbd":
+            if pose.reference_tick != tick or pose.residual_mm is None:
+                return False
+        elif (
+            pose.wrist != "similar"
+            or "residual_mm" in value
+            or not 0 < tick - pose.reference_tick <= MAX_PREDICTION_TICKS
+        ):
+            return False
+    return True
+
+
 def _survey_observation(data, blocks, sample, dt):
     """Require synchronized public readings, including the missing-map case."""
     s = data["sensors"]
@@ -416,6 +477,7 @@ def _survey_observation(data, blocks, sample, dt):
             return False
     if (
         not s.keys() <= _PUBLIC_SENSORS
+        or ("bottle_pose" in s and not _public_bottle_poses(s["bottle_pose"], sample["ticks"]))
         or not _public_navigation(nav, sample["ticks"], dt)
         or s.get("operation_frame") != "map"
         or s.get("body_twist_source") != "wheel_encoders"

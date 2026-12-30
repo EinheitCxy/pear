@@ -194,6 +194,13 @@ class StationNavigation:
         self.record = self.session.record
         self.check_released = self.session.check_released
 
+    def arm_mask(self, frame):
+        """Reuse the encoder-based mask only for the current front exposure."""
+        view = self.session.view
+        if view is None or view[0] is not frame:
+            return None
+        return view[3]
+
     def navigate(self, *, x, y, yaw):
         sim = self.sim
         sim._guard()

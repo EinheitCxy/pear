@@ -255,7 +255,7 @@ def _repeated_query(payload, history):
 
 
 def _grip_geometry(payload):
-    """Use only an explicitly commanded grasp and a conditional upright, rigid grasp assumption."""
+    """Keep the measured or predicted centre distinct from a deck clearance."""
     s = payload["sensors"]
     nav = s.get("navigation", {})
     parts = []
@@ -267,6 +267,16 @@ def _grip_geometry(payload):
             f"{arm} gap since closing {grip['gap_then']} to {grip['gap_now']} mm, "
             f"proposed {g['approach']} width {g['width_mm']:g} mm."
         )
+        track = s.get("bottle_pose", {}).get(arm)
+        if track is not None:
+            if track["bottom_xyz"] is not None:
+                for shelf in nav.get("shelf_map", {}).get("shelves", []):
+                    delta = 1000 * (track["lowest_z_m"] - shelf["origin"][2])
+                    parts.append(
+                        f"{track['source']} lowest profile Z minus {shelf['name']} level {shelf['level']} deck "
+                        f"{delta:+.1f} mm. Check XY overlap separately."
+                    )
+            continue
         if (
             "pad_above_bottom_mm" not in g
             or nav.get("pose") is None
@@ -1128,17 +1138,21 @@ def _grasp_queries(calls, end):
     return group
 
 
-def _matched_pose(queries, move, key):
-    """Resolve an exact ARI pose, without choosing by rank or proximity."""
+def _matched_pose(queries, move, keys, *, turn=None, previous=None):
+    """Only bind an exact arm, position and orientation with one possible source."""
     if not move or not move.get("quaternion_xyzw"):
         return None
+    options = [(turn, query, i, g) for query in queries for i, g in enumerate(query["result"].get("candidates", []))]
+    if previous is not None:
+        _, source, _, _ = previous
+        if not any(query is source for query in queries):
+            options.append(previous)
     matches = [
-        (query, i, g)
-        for query in queries
-        for i, g in enumerate(query["result"].get("candidates", []))
+        (origin, query, i, g)
+        for origin, query, i, g in options
         if g.get("arm", move["arm"]) == move["arm"]
-        and g[key] == move.get("xyz")
         and g["quaternion_xyzw"] == move["quaternion_xyzw"]
+        and any(g[key] == move.get("xyz") for key in keys)
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -1162,10 +1176,10 @@ def _approach_note(payload, history):
                 move = call["arguments"]
             if tool != "propose_grasps":
                 continue
-            match = _matched_pose(_grasp_queries(calls, i), move, "pre_xyz")
+            match = _matched_pose(_grasp_queries(calls, i), move, ("pre_xyz",))
             if match is None:
                 return ""
-            _, _, g = match
+            _, _, _, g = match
             arm = move["arm"]
             pad = s["arm_fk"][arm]["pad_xyz"]
             pre = 1000 * math.dist(g["pre_xyz"], pad)
@@ -1575,11 +1589,16 @@ class EpisodeContext:
         self.view_key = self.view = self.tick = None
         self._late_searches = []
         self.hands = self.reach = None
-        self._grasp_query = self._last_pose = None
+        self._grasp_query = self._last_pose = self._positioned = None
         self._closing = {}
         self._closed_at = {}
+        self._bottles = {}
         self._pending_open = {}
         self.turn = self.queries = 0
+
+    @property
+    def tracking_grasp(self):
+        return bool(self._bottles)
 
     def _since_close(self, sensors):
         """Measure pad travel from closure. No contact or grasp state is inferred."""
@@ -1609,15 +1628,21 @@ class EpisodeContext:
                 result[arm]["proposal_before_close"] = deepcopy(proposal)
         return result
 
+    def _bind_pose(self, move):
+        # A search can refresh the scene between pre-grasp, approach and close.
+        # Only an exact command by the same arm can carry a candidate across queries.
+        turn, queries = self._grasp_query or (None, ())
+        prior = self._positioned if self._last_pose and self._last_pose["arm"] == move["arm"] else None
+        self._positioned = _matched_pose(queries, move, ("pre_xyz", "xyz"), turn=turn, previous=prior)
+        self._last_pose = move
+
     def _proposal_at_close(self, arm):
-        if self._grasp_query is None:
-            return None
-        turn, queries = self._grasp_query
-        match = _matched_pose(queries, self._last_pose, "xyz")
-        if match:
-            if self._last_pose["arm"] != arm:
+        self._bottles.pop(arm, None)
+        turn, queries = self._grasp_query or (None, ())
+        if self._positioned:
+            turn, query, index, g = self._positioned
+            if self._last_pose["arm"] != arm or self._last_pose["xyz"] != g["xyz"]:
                 return None
-            query, index, g = match
         elif self._last_pose is None and len(queries) == 1 and len(queries[0]["result"].get("candidates", [])) == 1:
             (query,) = queries
             (g,) = query["result"]["candidates"]
@@ -1631,7 +1656,10 @@ class EpisodeContext:
         )
         if "arm" in g:
             proposal.update(arm=g["arm"], frame_id=query["result"]["frame_id"])
-        if match:
+        if self._positioned:
+            from ..perception.in_hand import BottleTrack
+
+            self._bottles[arm] = BottleTrack(query, g)
             proposal.update(index=index, arm=arm, approach=g["approach"])
             if args.get("bottom_xyz") is not None:
                 proposal["pad_above_bottom_mm"] = round(1000 * (g["xyz"][2] - args["bottom_xyz"][2]), 1)
@@ -1672,6 +1700,8 @@ class EpisodeContext:
         sample = result.get("close_sample")
         self._check_opening(arm, sample["gap_mm"] if sample is not None else end)
         if grip < 0:
+            if arm in self._bottles and self._last_pose and self._last_pose["arm"] == arm:
+                self._last_pose = self._positioned = None
             self._pending_open.pop(arm, None)
             # A short pulse can be superseded between motor updates. Keep the original close until
             # the encoders show widening, including a delayed response before the next close command.
@@ -1694,7 +1724,7 @@ class EpisodeContext:
                 self._pending_open[arm] = baseline, sample["tick"]
             else:
                 self._pending_open.pop(arm)
-        if arm not in self._closed_at:
+        if arm not in self._closed_at and arm not in self._closing:
             # Reasserting the same target must not erase an earlier test lift.
             proposal = self._proposal_at_close(arm)
             if sample is None:
@@ -1756,17 +1786,28 @@ class EpisodeContext:
             ),
         )
 
-    def student_observation(self, task, robot, sensors, history, images, depth_sources):
+    def student_observation(self, task, robot, sensors, history, images, depth_sources, *, front=None, self_mask=None):
         """Build the same causal history and notes for live decisions and independent SFT checks."""
         from .decision import Decisions
 
+        state = self.observe(images, robot, sensors)
+        for arm in self._bottles.keys() - state["since_close_mm"].keys():
+            del self._bottles[arm]
+        if self._bottles and sensors.get("operation_frame") == "map":
+            poses = {
+                arm: track.observe(arm, task.get("sku"), self.tick, sensors, images, front, self_mask)
+                for arm, track in self._bottles.items()
+            }
+            sensors = dict(sensors, bottle_pose=poses)
+        elif "bottle_pose" in sensors:
+            raise ValueError("Bottle pose without a matched grasp")
         payload = dict(
             task=task,
             robot=robot,
             prior=Decisions.prior(history),
             depth_sources=depth_sources,
             sensors=sensors,
-            episode_context=self.observe(images, robot, sensors),
+            episode_context=state,
         )
         payload["episode_context"]["recent"] = _motion_echo(payload, history)
         notes = [
@@ -1872,6 +1913,8 @@ class EpisodeContext:
         _remember(self.findings, key, item, 6)
 
     def record(self, turn):
+        for track in self._bottles.values():
+            track.commit()
         self.turn += 1
         self._late_searches.clear()
         self._bearings.append((self.view_key, self.view["yaw_deg"] if self.view is not None else None))
@@ -1903,18 +1946,15 @@ class EpisodeContext:
             if call["tool"] == "propose_grasps":
                 last_proposal = call
                 self._grasp_query = self.turn, _grasp_queries(calls, i)
-                self._last_pose = None
             if call["tool"] == "find_object":
-                self._grasp_query = self._last_pose = None
+                self._grasp_query = None
+            if call["tool"] in ("find_object", "propose_grasps") and self._positioned is None:
+                self._last_pose = None
             if call["tool"] in _MOVES:
-                if call["tool"] != "set_gripper":
-                    self._last_pose = (
-                        call["arguments"]
-                        if call["tool"] == "move_pose" and call["result"].get("status") == "moved"
-                        else None
-                    )
-                    if self._last_pose is None:
-                        self._grasp_query = None
+                if call["tool"] == "move_pose" and call["result"].get("status") == "moved":
+                    self._bind_pose(call["arguments"])
+                elif call["tool"] != "set_gripper":
+                    self._grasp_query = self._last_pose = self._positioned = None
                 motions.append(call)
                 self._record_grip(call)
         for result in searches.values():

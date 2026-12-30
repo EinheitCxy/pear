@@ -1248,7 +1248,9 @@ def test_same_sensor_request_retry_keeps_the_causal_frame_sequence(front_rgbd, t
         displacement=lambda: None,
         fine_motion=None,
     )
-    student.navigation = SimpleNamespace(observe=Mock(return_value=dict(pose=None)), record=Mock())
+    student.navigation = SimpleNamespace(
+        observe=Mock(return_value=dict(pose=None)), record=Mock(), session=SimpleNamespace(view=None)
+    )
     views = agent.bridge.views
     first = agent.request()
     first["max_tokens"] = 5120
@@ -2342,7 +2344,7 @@ def test_arm_choice_is_tied_to_the_executed_candidate_and_never_inferred_from_ra
     ctx.observe(["f", "l", "r"], robot, sensors)
     g = propose_grasps("Coke375", [0.1, 0.2, 0.05], approach="side")["candidates"][0]
     g = dict(g, nominal_ik_arms=["right"], closing_axis=[0, 1, 0])
-    a = dict(g, nominal_ik_arms=[], xyz=[0, 0, 0])
+    a = dict(g, nominal_ik_arms=[], xyz=[0, 0, 0], pre_xyz=[0, 0.07, 0])
     call = dict(
         tool="propose_grasps",
         arguments=dict(sku="Coke375", bottom_xyz=[0.1, 0.2, 0.05]),
@@ -2391,6 +2393,46 @@ def test_arm_choice_is_tied_to_the_executed_candidate_and_never_inferred_from_ra
     cell(call, pose)
     cell(dict(tool="move_base", arguments={}, result=dict(status="moved")))
     assert "proposal_before_close" not in cell(close)[1]["since_close_mm"]["right"]
+
+    # A query can refresh the scene without moving the hand. Record what the hand actually targeted.
+    update = dict(
+        tool="find_object",
+        result=dict(hint_only=True, objects=[], camera="front", query="Coke375", frame_id=7, capture_tick=10),
+    )
+    other = propose_grasps("Coke375", [0.101, 0.2, 0.05], approach="side")["candidates"][0]
+    check = dict(call, result=dict(status="completed", candidates=[other, a]))
+    pre = dict(pose, arguments=dict(pose["arguments"], xyz=g["pre_xyz"]))
+    for before, after in (([pose], []), ([pre], [pose, pose])):
+        cell(opening)
+        cell(call)
+        source = ctx.turn
+        cell(*before)
+        cell(update, check)
+        for step in after:
+            cell(step)
+        pick = cell(close)[1]["since_close_mm"]["right"]["proposal_before_close"]
+        assert (pick["turn"], pick["index"], pick["contact_xyz"]) == (source, 1, g["contact_xyz"])
+
+    # Reusing the original variable or selecting a new candidate are both valid.
+    cell(opening, call, pre)
+    cell(update, check)
+    refreshed = ctx.turn
+    cell(dict(pose, arguments=dict(pose["arguments"], xyz=other["xyz"], quaternion_xyzw=other["quaternion_xyzw"])))
+    pick = cell(close)[1]["since_close_mm"]["right"]["proposal_before_close"]
+    assert (pick["turn"], pick["index"]) == (refreshed, 0)
+
+    # If two independent proposals both explain the new command, do not guess the source.
+    cell(opening, call, pre)
+    cell(update, dict(call))
+    cell(pose)
+    assert "proposal_before_close" not in cell(close)[1]["since_close_mm"]["right"]
+
+    for changed in (wrong, dict(tool="set_lift", arguments={}, result=dict(status="moved"))):
+        cell(opening)
+        cell(call, pre)
+        cell(update, check)
+        cell(changed, pose)
+        assert "proposal_before_close" not in cell(close)[1]["since_close_mm"]["right"]
 
 
 def test_grasp_approach_is_distinct_from_insertion_for_the_explicitly_commanded_candidate():
