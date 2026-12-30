@@ -810,23 +810,56 @@ def _lift_after_close(payload):
     return " ".join(lines)
 
 
+def _still_lift(call):
+    result = call.get("result") or {}
+    track = result.get("tracking") or {}
+    if result.get("status") != "moved" or track.get("source") != "lift_encoder_mm" or not track.get("measured"):
+        return None
+    return track if abs(track["measured"][0]) < 0.01 else None
+
+
+def _repeated_lift(payload, history):
+    """Only a new lift receipt can trigger a repeated-command notice."""
+    if not history or not any(c["tool"] == "set_lift" for c in history[-1]["feedback"]["call_results"]):
+        return ""
+    goal, count = None, 0
+    calls = (c for t in reversed(history[-6:]) for c in reversed(t["feedback"]["call_results"]))
+    for call in calls:
+        if call["tool"] not in _MOVES:
+            continue
+        if call["tool"] != "set_lift" or not (track := _still_lift(call)):
+            break
+        end = call.get("arguments", {}).get("height_mm")
+        if end is None or (count and end != goal):
+            break
+        if not track.get("error") or abs(track["error"][0]) < lift_position_tolerance_mm:
+            break
+        goal, count = end, count + 1
+    if count < 2:
+        return ""
+    robot = payload["robot"]
+    error = goal - robot["measured"][-1]
+    if abs(error) < lift_position_tolerance_mm or abs(goal - robot["target"][-1]) >= lift_position_tolerance_mm:
+        return ""
+    return (
+        f"Last {count} lift commands to {goal:g} mm each changed the encoder by less than 0.01 mm. "
+        f"Requested height minus current encoder {error:+.2f} mm. Check clearance before repeating."
+    )
+
+
 def _lift_limit(payload, history):
     """A camera query must not turn a motor deadband into usable camera travel."""
     cells = (turn["feedback"]["call_results"] for turn in reversed(history))
     calls = (call for cell in cells for call in reversed(cell))
     call = next((c for c in calls if c["tool"] == "set_lift"), None)
-    if call is None:
+    if call is None or not (track := _still_lift(call)):
         return ""
     end = call.get("arguments", {}).get("height_mm")
     if end not in (lift_min_height_mm, lift_max_height_mm):
         return ""
-    result = call.get("result") or {}
-    track = result.get("tracking") or {}
-    if result.get("status") != "moved" or track.get("source") != "lift_encoder_mm" or not track.get("measured"):
-        return ""
     target = payload["robot"]["target"][-1]
     change = track["measured"][0]
-    if abs(end - target) >= lift_position_tolerance_mm or abs(change) >= 0.01:
+    if abs(end - target) >= lift_position_tolerance_mm:
         return ""
     limit = "lower" if end == lift_min_height_mm else "upper"
     lift = payload["robot"]["measured"][-1]
@@ -1006,11 +1039,14 @@ def _active_view(payload, history):
     if s.get("operation_frame") != "map":
         return ""
     task = payload["task"]
-    if task.get("task") != "restock" or s["navigation"]["pose"] is None:
+    if task.get("task") != "restock":
         return ""
+    lift = _repeated_lift(payload, history)
+    if s["navigation"]["pose"] is None:
+        return lift
     stall = _stalled_drives(history)
     if ctx["since_close_mm"]:
-        return stall
+        return " ".join(filter(None, (stall, lift)))
     notes = [stall] if stall else []
     views = ctx["exploration"]["views"]
     last = views[-1].get("last_search") if views else None
@@ -1033,7 +1069,7 @@ def _active_view(payload, history):
             "This is height evidence, not an identity verdict. A repeated crop shows only the same pixels. "
             "Which change of viewpoint could expose more of the low bottles?"
         )
-    limit = _lift_limit(payload, history)
+    limit = lift or _lift_limit(payload, history)
     if limit:
         notes.append(limit)
     floor = s["cameras"]["front"].get("floor_view") or {}

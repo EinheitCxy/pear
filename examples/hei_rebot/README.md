@@ -1562,6 +1562,12 @@ Missing coverage leaves a marked wheel estimate. Contradictory geometry
 invalidates the map pose. No corrections occur during an active Nav2 action.
 A gap in encoder samples makes odometry unavailable. Lift changes use the
 encoder in mm relative to its reading just before the command.
+When the same lift target is reissued, the decision note counts consecutive
+attempts in the last six cells with less than 0.01 mm encoder travel each.
+It reports the remaining error if each receipt and the latest encoder still
+miss the requested height by at least 1 mm and the motor target agrees.
+Intervening queries do not count as retries. Another motion resets the count.
+This note does not diagnose contact, change the receipt or block retries.
 
 Every three-camera request uses the motor tick of that observation. A
 failed batch invalidates all three cached frames. A crop from an older
@@ -1821,6 +1827,10 @@ and `depth_source`.
 An inference delay preserves the original exposure. A motion expires it.
 Wait for the next request or call `robo.image(camera=...)` to refresh. Pass the
 optional `frame_id` to either tool or `show` to require that exact exposure.
+For example, after moving in the same cell for a Coke375 order, run
+`f = robo.image(camera="front")` and then
+`h = robo.find_object(query="Coke375", frame_id=f["frame_id"])`.
+An expired query leaves earlier motion in effect. Check its receipt before retrying.
 For a depth pixel, height comparisons use the receipt from that exposure
 and eligible earlier fits. A later recapture cannot supply an earlier
 support estimate, even if exploration merges nearby fits. Pixels from

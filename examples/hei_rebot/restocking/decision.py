@@ -109,7 +109,7 @@ item from the floor carton. Move to look again if the carton is out of view.
 robo.get_planogram() reads the requested shelf, level, depth and side. Left and right are relative
 to the centre of the shelf as you face it, independent of the camera crop. Choose a vacant spot
 in that region from current images. Price tags do not identify products. Do not displace other items.
-Use robo.find_object(query="<order SKU>",camera="front") to refresh the target.
+Use robo.find_object(query={order_sku},camera="front") to refresh the target.
 Local SAM 3.1 and the SKU service identify and select the target. Use the resulting position for motion.
 If count is zero, change the viewpoint or rescan. Otherwise use objects[0]. A match of
 spec_match agrees on variant and nominal size. variant_only leaves size uncertain.
@@ -136,8 +136,11 @@ For no_depth, select the item or pixel again in a depth view. Never reuse pixels
 Similar labels can occur on different sizes. Compare an upright bottle's cap height above its
 support with task.package_height_m from the catalog. A label pixel is on the near wall, not the
 cap or bottle axis. Even a good geometry fit on the shelf can be the wrong source.
-Both use the latest exposure of that camera. Read depth_source and capture_tick. New cells and motion refresh frames.
-robo.image takes a new frame. Optional frame_id binds either query or show to that exact capture.
+Read depth_source and capture_tick. Motion expires all images. End the cell for new views or recapture
+before querying in the same cell. After moving, these two lines get a new observation of the order SKU.
+f = robo.image(camera="front")
+h = robo.find_object(query={order_sku}, frame_id=f["frame_id"])
+Recapturing replaces that camera's frame. Use its new frame_id for pixel queries and show too.
 Depth spread and fit residual measure consistency only. A missing uncertainty is not zero.
 State includes measured and target motor values in names order.
 Use sensors.cameras width and height for full-frame pixels. show ends may equal width and height
@@ -254,6 +257,7 @@ in small, checked moves. Verify the restored display and the order before finish
 
 def student_prompt(*, grasps, navigation=False, sensor_map=False, sku=None):
     instructions = STUDENT_PROMPT.format(
+        order_sku=json.dumps(sku or "<order SKU>"),
         view_frame="map XY, yaw in degrees from map +X" if sensor_map else "relative XY, heading in degrees from start",
         bearing_frame="from map +X" if sensor_map else "relative to your start",
     )

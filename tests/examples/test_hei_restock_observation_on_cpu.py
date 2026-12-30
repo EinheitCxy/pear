@@ -1795,6 +1795,48 @@ def test_stalled_lift_does_not_advertise_motor_deadband_as_camera_travel(end, si
     assert "driver tolerance" not in _active_view(data, last_lift)
 
 
+def test_repeat_lift_feedback_distinguishes_sent_target_from_actual_travel():
+    from examples.hei_rebot.restocking.context import _active_view
+
+    robot = dict(measured=[-457.508], target=[-499.1])
+    payload = dict(
+        robot=robot,
+        task=dict(task="restock"),
+        sensors=dict(operation_frame="map", navigation=dict(pose=[0, 0, 0]), cameras=dict(front={})),
+        episode_context=dict(since_close_mm={}, unchanged_observations=0, exploration=dict(views=[])),
+    )
+
+    def lift(goal=-500, change=0.0, source="lift_encoder_mm", error=-42.492):
+        tracking = dict(source=source, measured=[change], error=[error])
+        result = dict(status="moved", tracking=tracking)
+        call = dict(tool="set_lift", arguments=dict(height_mm=goal), result=result)
+        return dict(feedback=dict(call_results=[call]))
+
+    query = dict(feedback=dict(call_results=[dict(tool="show")]))
+    history = [lift(), query, lift(change=-0.001)]
+    before = deepcopy(history)
+    note = _active_view(payload, history)
+    assert "2 lift commands" in note and "-500 mm" in note and "-42.49 mm" in note
+    assert "encoder" in note and "0.01 mm" in note and "robo." not in note
+    assert history == before
+    assert "6 lift commands" in _active_view(payload, [lift()] * 8)
+    assert not _active_view(payload, [*history, query])
+    assert not _active_view(payload, [lift(), *[query] * 5, lift()])
+    other_motion = dict(feedback=dict(call_results=[dict(tool="home")]))
+    assert not _active_view(payload, [lift(), other_motion, lift()])
+    payload["sensors"]["navigation"]["pose"] = None
+    assert "2 lift commands" in _active_view(payload, history)
+    payload["sensors"]["navigation"]["pose"] = [0, 0, 0]
+    payload["episode_context"]["since_close_mm"] = {"left": {}}
+    assert "2 lift commands" in _active_view(payload, history)
+    for other in (lift(-501), lift(change=0.01), lift(source="unavailable"), lift(error=-0.9)):
+        assert not _active_view(payload, [lift(), other, lift()])
+    robot["target"] = [-490]
+    assert not _active_view(payload, history)
+    robot.update(measured=[-499.1], target=[-500])
+    assert not _active_view(payload, history)
+
+
 def test_map_axes_use_only_recent_same_sku_fits_and_current_mounts():
     from examples.hei_rebot.restocking.workspace import carton_span
 
@@ -3030,6 +3072,39 @@ def test_student_frame_survives_inference_delay_but_not_movement():
         "exception"
     ]
     assert agent.cells._locals["p2"]["world_xyz"] == [22.5, 22.5, 45]
+
+
+def test_motion_then_find_object_requires_new_exposure_in_same_cell():
+    from examples.hei_rebot.perception.spatial import Frame
+
+    sim = Inputs()
+
+    def move(**kwargs):
+        sim.ticks += 1
+        return dict(status="moved")
+
+    sim.move_base = move
+    agent = Agent(
+        sim,
+        capture=lambda cam: Frame(sim.rgb(cam), sim.ticks),
+        segment=lambda rgb, prompt: dict(prompt=prompt, outlines=[]),
+    )
+    prompt, _ = observe(agent)
+    query = 'robo.find_object(query="Coke375")'
+    failed = agent.execute("robo.move_base(dx=0.02)\n" + query)
+    assert [c["tool"] for c in failed["call_results"]] == ["move_base"]
+    assert sim.ticks == 43
+    assert "robo.image" in failed["exception"]["message"]
+    assert "Earlier motions still count" in failed["exception"]["message"]
+    assert "motion refresh frames" not in prompt
+    # Use the documented sequence after a second motion, without waiting for another model turn.
+    cell = 'f = robo.image(camera="front")\nh = robo.find_object(query="Coke375", frame_id=f["frame_id"])'
+    assert cell in prompt
+    result = agent.execute("robo.move_base(dx=0.02)\n" + cell)
+    assert not result["exception"]
+    _, image, found = result["call_results"]
+    assert found["result"]["frame_id"] == image["result"]["frame_id"]
+    assert found["result"]["capture_tick"] == sim.ticks == 44
 
 
 def test_capture_rejects_mixed_sources_and_wrong_tick():

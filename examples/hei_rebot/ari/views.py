@@ -8,8 +8,8 @@ from ..perception.spatial import Frame, support_hint
 from ..tasks.services import RetailServices
 
 EXPIRED_IMAGE = (
-    "Unknown or expired image. Use a frame_id from the same camera in the same cell. "
-    "A new observation, motion or recapture expires it."
+    "Unknown or expired image. Earlier motions still count. Call robo.image for that camera "
+    "in the same cell and use its new frame_id."
 )
 
 
